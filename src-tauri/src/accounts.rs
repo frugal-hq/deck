@@ -437,9 +437,20 @@ impl Accounts {
             let Some(entry) = data["accounts"].as_array_mut().and_then(|a| a.iter_mut().find(|e| e["id"] == id)) else { return Ok(()); };
             let limits = if reading.is_null() { self.cap_reading(entry, &s) } else { reading.clone() };
             if limits.is_null() { return Ok(()); }
-            let until = cap_exhausted_until(&limits, &account_caps(id, &s), &entry["exhausted_until"], at);
-            if until.is_null() { return Ok(()); }
-            entry["exhausted_until"] = until;
+            let caps = account_caps(id, &s);
+            // cap_until records the mark set by a cap, so only that one is lifted and frugal's own limit marks stay.
+            if cap_exhausted_until(&limits, &caps, &Value::Null, at).is_null() {
+                if entry["cap_until"].is_null() { return Ok(()); }
+                let ours = number(&entry["exhausted_until"]) == number(&entry["cap_until"]);
+                let fields = object(entry);
+                if ours { fields.remove("exhausted_until"); }
+                fields.remove("cap_until");
+            } else {
+                let until = cap_exhausted_until(&limits, &caps, &entry["exhausted_until"], at);
+                if until.is_null() { return Ok(()); }
+                entry["exhausted_until"] = until.clone();
+                entry["cap_until"] = until;
+            }
             write_json(&file, &data)
         }); // An unreadable accounts.json is left alone.
     }
@@ -1547,6 +1558,20 @@ pub(crate) mod tests {
             assert_eq!(a.load()["caps"]["x"]["fiveHour"], json!(expected));
         }
         assert_eq!(read_json(&a.frugal_file(), Value::Null)["keep"], true);
+    }
+
+    #[test]
+    fn caps_lift_only_their_own_mark() {
+        let dir = TempDir::new();
+        let a = dir.accounts();
+        let at = 1794250000000.0;
+        write_json(&a.frugal_file(), &json!({"accounts": [{"id": "x", "kind": "claude"}, {"id": "y", "kind": "claude", "exhausted_until": 1794260000}]})).unwrap();
+        for id in ["x", "y"] { assert!(a.set_account_cap(id, "fiveHour", &json!(75)).unwrap()); }
+        let pool = || read_json(&a.frugal_file(), Value::Null)["accounts"].clone();
+        a.save_reading("x", &json!({"fiveHour": {"pct": 80, "resetsAt": 1794255884}}), at).unwrap();
+        assert_eq!((&pool()[0]["exhausted_until"], &pool()[0]["cap_until"]), (&json!(1794255884.0), &json!(1794255884.0)));
+        for id in ["x", "y"] { a.save_reading(id, &json!({"fiveHour": {"pct": 3, "resetsAt": 1794273884}}), at + 1.0).unwrap(); }
+        assert_eq!(pool(), json!([{"id": "x", "kind": "claude"}, {"id": "y", "kind": "claude", "exhausted_until": 1794260000}]));
     }
 
     // accounts.js:24-31,305-310,315-348,368-377: supplemental malformed-file safety.
