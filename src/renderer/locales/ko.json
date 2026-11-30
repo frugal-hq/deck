@@ -1099,6 +1099,7 @@
   "usage.context.tip": "이 채팅에서 사용한 컨텍스트",
   "usage.delegates.label": "위임 계정",
   "usage.errors-until": "{time}까지 오류",
+  "usage.config-until": "{time}까지 설정 파일 읽기 불가",
   "usage.five-hour": "5시간 한도",
   "usage.label": "사용량",
   "usage.limit-percent": "한도 {percent}%",

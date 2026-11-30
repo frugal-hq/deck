@@ -1099,6 +1099,7 @@
   "usage.context.tip": "此聊天使用的上下文",
   "usage.delegates.label": "委派",
   "usage.errors-until": "错误直到 {time}",
+  "usage.config-until": "配置文件无法读取直到 {time}",
   "usage.five-hour": "5 小时限额",
   "usage.label": "用量",
   "usage.limit-percent": "限额 {percent}%",

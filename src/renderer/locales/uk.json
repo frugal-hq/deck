@@ -1243,6 +1243,7 @@
   "usage.context.tip": "Контекст, використаний цим чатом",
   "usage.delegates.label": "Виконавці",
   "usage.errors-until": "Збої до {time}",
+  "usage.config-until": "Файл конфігурації не читається до {time}",
   "usage.five-hour": "Ліміт на 5 годин",
   "usage.label": "Використання",
   "usage.limit-percent": "Ліміт {percent}%",

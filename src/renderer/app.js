@@ -223,6 +223,7 @@ const failureLabels = {
   causes: { account: t('clean.col.account'), env: t('task.cause.environment'), brief: t('task.cause.brief'), code: t('task.cause.code'), frugal: 'Frugal' },
   limit: (time) => t('usage.limit-until', { time }),
   errors: (time) => t('usage.errors-until', { time }),
+  config: (time) => t('usage.config-until', { time }),
   benched: (ready, count) => tp('usage.benched-count', count, { ready }),
 };
 const benchTime = resetDay;
@@ -756,7 +757,7 @@ function accountBlock(account, featured) {
 function delegateSummary(delegates) {
   const benched = delegates.filter((delegate) => delegate.exhaustedUntil);
   const ready = tp('usage.ready-count', delegates.length - benched.length);
-  return benched.some((delegate) => delegate.benchReason === 'errors')
+  return benched.some((delegate) => delegate.benchReason === 'errors' || delegate.benchReason === 'config')
     ? failureLabels.benched(ready, benched.length)
     : benched.length ? tp('usage.at-limit-count', benched.length, { ready }) : ready;
 }
@@ -766,7 +767,7 @@ function delegateState(other) {
   if (other.exhaustedUntil) {
     const until = other.exhaustedUntil * 1000;
     const reason = other.benchReason;
-    state = reason === 'limit' || reason === 'errors'
+    state = reason === 'limit' || reason === 'errors' || reason === 'config'
       ? failureLabels[reason](benchTime.format(until))
       : t('usage.until', { time: resetDay.format(until) });
   }

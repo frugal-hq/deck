@@ -1099,6 +1099,7 @@
   "usage.context.tip": "このチャットで使用中のコンテキスト",
   "usage.delegates.label": "委任",
   "usage.errors-until": "{time} までエラー",
+  "usage.config-until": "{time} まで設定ファイル読み取り不可",
   "usage.five-hour": "5 時間の制限",
   "usage.label": "使用量",
   "usage.limit-percent": "制限 {percent}%",

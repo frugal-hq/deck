@@ -1243,6 +1243,7 @@
   "usage.context.tip": "Kontekst wykorzystany przez ten czat",
   "usage.delegates.label": "Konta do zleconych zadań",
   "usage.errors-until": "Błędy do {time}",
+  "usage.config-until": "Nieczytelny plik konfiguracji do {time}",
   "usage.five-hour": "Limit 5-godzinny",
   "usage.label": "Użycie",
   "usage.limit-percent": "Limit {percent}%",

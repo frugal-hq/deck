@@ -1147,6 +1147,7 @@
   "usage.context.tip": "Contexte utilisé par ce chat",
   "usage.delegates.label": "Délégués",
   "usage.errors-until": "Erreurs jusqu'à {time}",
+  "usage.config-until": "Fichier de configuration illisible jusqu'à {time}",
   "usage.five-hour": "Limite 5 heures",
   "usage.label": "Utilisation",
   "usage.limit-percent": "Limite {percent} %",
