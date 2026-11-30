@@ -101,7 +101,6 @@
   "badge.admin.tip": "Reiniciar este chat con permisos de administrador de Windows",
   "badge.bypass.label": "Omitir permisos",
   "badge.bypass.tip": "Reiniciar este chat con Claude Code ejecutando todas las herramientas sin preguntar",
-  "badge.frugal.tip": "Escribe /frugal:frugal en el prompt, para que el siguiente mensaje se ejecute en modo Frugal",
   "bar.close.tip": "Cerrar Frugal Deck",
   "bar.maximize.label": "Maximizar",
   "bar.maximize.tip": "Maximizar la ventana",

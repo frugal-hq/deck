@@ -101,7 +101,6 @@
   "badge.admin.tip": "Riavvia questa chat con i privilegi di amministratore di Windows",
   "badge.bypass.label": "Ignora autorizzazioni",
   "badge.bypass.tip": "Riavvia questa chat e consenti a Claude Code di eseguire qualsiasi strumento senza chiedere conferma",
-  "badge.frugal.tip": "Digita /frugal:frugal nel prompt per usare la modalità Frugal con il prossimo messaggio",
   "bar.close.tip": "Chiudi Frugal Deck",
   "bar.maximize.label": "Ingrandisci",
   "bar.maximize.tip": "Ingrandisci la finestra",

@@ -103,7 +103,6 @@
   "badge.admin.tip": "Перезапустить этот чат с правами администратора Windows",
   "badge.bypass.label": "Обход разрешений",
   "badge.bypass.tip": "Перезапустить этот чат так, чтобы Claude Code запускал все инструменты без запроса",
-  "badge.frugal.tip": "Ввести /frugal:frugal в промпт, чтобы следующее сообщение выполнялось в режиме Frugal",
   "bar.close.tip": "Закрыть Frugal Deck",
   "bar.maximize.label": "Развернуть",
   "bar.maximize.tip": "Развернуть окно",

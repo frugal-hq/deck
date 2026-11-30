@@ -100,7 +100,6 @@
   "badge.admin.tip": "Windows 관리자 권한으로 이 채팅 다시 시작",
   "badge.bypass.label": "권한 확인 건너뛰기",
   "badge.bypass.tip": "Claude Code가 묻지 않고 모든 도구를 실행하도록 이 채팅 다시 시작",
-  "badge.frugal.tip": "프롬프트에 /frugal:frugal을 입력하여 다음 메시지를 Frugal 모드로 실행합니다",
   "bar.close.tip": "Frugal Deck 닫기",
   "bar.maximize.label": "최대화",
   "bar.maximize.tip": "창 최대화",

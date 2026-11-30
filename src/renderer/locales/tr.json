@@ -101,7 +101,6 @@
   "badge.admin.tip": "Bu sohbeti Windows yönetici haklarıyla yeniden başlat",
   "badge.bypass.label": "İzinleri atla",
   "badge.bypass.tip": "Claude Code'u her aracı onay almadan çalıştıran bu sohbeti yeniden başlat",
-  "badge.frugal.tip": "Bir sonraki mesaj Frugal modunda çalışsın diye komut istemine /frugal:frugal yazın",
   "bar.close.tip": "Frugal Deck'i kapat",
   "bar.maximize.label": "Büyüt",
   "bar.maximize.tip": "Pencereyi büyüt",

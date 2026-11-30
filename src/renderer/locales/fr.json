@@ -101,7 +101,6 @@
   "badge.admin.tip": "Redémarrer ce chat avec les droits administrateur Windows",
   "badge.bypass.label": "Ignorer les autorisations",
   "badge.bypass.tip": "Redémarrer ce chat avec Claude Code exécutant tous les outils sans demander",
-  "badge.frugal.tip": "Tapez /frugal:frugal dans le prompt, pour que le prochain message s'exécute en mode Frugal",
   "bar.close.tip": "Fermer Frugal Deck",
   "bar.maximize.label": "Agrandir",
   "bar.maximize.tip": "Agrandir la fenêtre",

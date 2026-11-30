@@ -101,7 +101,6 @@
   "badge.admin.tip": "Deze chat opnieuw starten met Windows-administratorrechten",
   "badge.bypass.label": "Toestemmingen omzeilen",
   "badge.bypass.tip": "Deze chat opnieuw starten, waarbij Claude Code elke tool uitvoert zonder te vragen",
-  "badge.frugal.tip": "Typ /frugal:frugal in de prompt, zodat het volgende bericht in de Frugal-modus wordt uitgevoerd",
   "bar.close.tip": "Frugal Deck sluiten",
   "bar.maximize.label": "Maximaliseren",
   "bar.maximize.tip": "Het venster maximaliseren",

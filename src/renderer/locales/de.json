@@ -101,7 +101,6 @@
   "badge.admin.tip": "Diesen Chat mit Windows-Administratorrechten neu starten",
   "badge.bypass.label": "Berechtigungen umgehen",
   "badge.bypass.tip": "Diesen Chat neu starten, sodass Claude Code jedes Tool ohne Nachfrage ausführt",
-  "badge.frugal.tip": "Tippt /frugal:frugal in den Prompt, damit die nächste Nachricht im Frugal-Modus läuft",
   "bar.close.tip": "Frugal Deck schließen",
   "bar.maximize.label": "Maximieren",
   "bar.maximize.tip": "Fenster maximieren",

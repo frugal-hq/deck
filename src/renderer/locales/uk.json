@@ -103,7 +103,6 @@
   "badge.admin.tip": "Перезапустити цей чат із правами адміністратора Windows",
   "badge.bypass.label": "Обійти перевірку дозволів",
   "badge.bypass.tip": "Перезапустити цей чат, щоб Claude Code запускав усі інструменти без підтвердження",
-  "badge.frugal.tip": "Введіть /frugal:frugal у запиті, щоб наступне повідомлення було оброблено в режимі Frugal",
   "bar.close.tip": "Закрити Frugal Deck",
   "bar.maximize.label": "Розгорнути",
   "bar.maximize.tip": "Розгорнути вікно",

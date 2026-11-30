@@ -1250,12 +1250,6 @@ function drawInfo(chat) {
     canSwitch && !chat.bypassOn && !bypassOn() && infoAction('shield', t('badge.bypass.tip'), () => toggleBypass(chat)),
     canSwitch && !chat.adminOn && !adminOn() && infoAction('lock', t('badge.admin.tip'), () => toggleAdmin(chat)),
   ].filter(Boolean);
-  const frugalActions = canSwitch && !chat.frugal ? [infoAction('plus', t('badge.frugal.tip'), () => {
-    chat.term.paste('/frugal:frugal ');
-    chat.term.focus();
-    chat.frugal = true;
-    drawChat(chat);
-  })] : [];
   const rows = [
     ['topic', t('info.task'), [chat.name, title !== chat.name && title].filter(Boolean).join('\n')],
     ['activity', t('info.state'), STATE_LABEL[chat.state](chat)],
@@ -1264,7 +1258,6 @@ function drawInfo(chat) {
     ['sparkle', t('account.model.label'), chat.model],
     ['gauge', t('sort.effort.label'), chat.effort],
     ['shield', t('settings.permissions.title'), permissions, null, permissionActions],
-    ['logo', 'Frugal', chat.frugal ? t('plugins.state.on') : t('settings.voice.input.off'), null, frugalActions],
     ['clock', t('info.elapsed'), elapsed(chat), 'info-elapsed'],
     ['context', t('usage.context.label'), context],
     ['hash', t('info.tokens'), tokens],

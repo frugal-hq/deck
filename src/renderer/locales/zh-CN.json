@@ -100,7 +100,6 @@
   "badge.admin.tip": "以 Windows 管理员权限重启此聊天",
   "badge.bypass.label": "绕过权限",
   "badge.bypass.tip": "以 Claude Code 运行所有工具且不询问的方式重启此聊天",
-  "badge.frugal.tip": "在提示中输入 /frugal:frugal，以便下一条消息以 Frugal 模式运行",
   "bar.close.tip": "关闭 Frugal Deck",
   "bar.maximize.label": "最大化",
   "bar.maximize.tip": "最大化窗口",

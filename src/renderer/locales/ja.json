@@ -100,7 +100,6 @@
   "badge.admin.tip": "Windows 管理者権限でこのチャットを再起動します",
   "badge.bypass.label": "権限をバイパス",
   "badge.bypass.tip": "Claude Code がすべてのツールを確認なしで実行する状態でこのチャットを再起動します",
-  "badge.frugal.tip": "プロンプトに /frugal:frugal と入力すると、次のメッセージが Frugal モードで実行されます",
   "bar.close.tip": "Frugal Deck を閉じる",
   "bar.maximize.label": "最大化",
   "bar.maximize.tip": "ウィンドウを最大化",
