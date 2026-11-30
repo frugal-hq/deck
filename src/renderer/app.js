@@ -952,7 +952,7 @@ function drawOrder() {
 }
 
 // Model training: frugal skips accounts whose provider may train on their traffic until the user allows them here.
-const training = { state: null, error: '', applyError: '', busy: false, someView: false };
+const training = { state: null, error: '', applyError: '', busy: false, someView: false, seq: 0 };
 // "Allow only on selected" with nothing checked is stored as off; someView keeps the list on screen.
 const trainingMode = () => (training.state?.mode === 'off' && training.someView ? 'some' : training.state?.mode ?? 'off');
 
@@ -963,13 +963,16 @@ function trainingBlocked(account) {
 }
 
 async function loadTraining() {
+  const seq = ++training.seq;  // overlapping loads (open, add, apply): only the newest one draws
   training.error = '';
   if (!training.state) drawTraining();
   try {
     const result = await deck.accountCli(['training']);
+    if (seq !== training.seq) return;
     if (!result?.training) throw new Error(t('error.update-frugal-for-training'));
     training.state = result.training;
   } catch (error) {
+    if (seq !== training.seq) return;
     training.state = null;
     training.error = t('settings.accounts.training.error.load', { error: error?.message ?? String(error) });
   }
@@ -2084,6 +2087,7 @@ async function accountReady(run) {
   run.step = 2;
   accountStep(2, 'running');
   setAccounts(await deck.getAccounts());
+  loadTraining();
   if (accountAdd !== run) return;
   accountStep(2, 'done');
   run.busy = false;
@@ -4493,6 +4497,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
     if (section === 'accounts') {
       loadAccounts(true);
       loadOrder();
+      loadTraining();
     }
     loadSettingsPanel(section);
     settingsDialog.querySelector(`[data-group="${group}"]`)?.scrollIntoView();
