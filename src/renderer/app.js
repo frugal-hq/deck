@@ -1783,9 +1783,11 @@ function showEarlier(chat) {
   const panel = node('section', 'earlier');
   panel.setAttribute('aria-label', t('earlier.label'));
   const top = node('div', 'earlier__top');
-  panel.append(top);
+  // The observer watches this, not the status row: a hidden element never intersects, so older sessions would stop loading.
+  const sentinel = node('div', 'earlier__sentinel');
+  panel.append(sentinel, top);
   chat.shell.prepend(panel);
-  const earlier = { panel, top, next: chat.chain.length - 1, loading: false };
+  const earlier = { panel, top, sentinel, next: chat.chain.length - 1, loading: false };
   // Within a screen of the top, the next older session loads; observing again after each load asks again while it is still near.
   earlier.observer = new IntersectionObserver((entries) => {
     if (entries.some((entry) => entry.isIntersecting)) loadEarlier(chat);
@@ -1919,7 +1921,7 @@ async function loadEarlier(chat) {
   const { earlier, shell } = chat;
   if (earlier.loading || earlier.next < 0) return;
   earlier.loading = true;
-  earlier.observer.unobserve(earlier.top);
+  earlier.observer.unobserve(earlier.sentinel);
   const at = earlier.next;
   earlierStatus(earlier, t('common.loading'));
   try {
@@ -1936,7 +1938,7 @@ async function loadEarlier(chat) {
     if (at === chat.chain.length - 1 && !chat.root.hidden) shell.scrollTop = shell.scrollHeight;
     else if (!chat.root.hidden) shell.scrollTop += shell.scrollHeight - before;
     earlierStatus(earlier, '');
-    if (earlier.next >= 0) earlier.observer.observe(earlier.top);
+    if (earlier.next >= 0) earlier.observer.observe(earlier.sentinel);
   } catch (error) {
     deck.debugLog('history', `${chat.chain[at]}: could not load: ${error}`);
     earlierStatus(earlier, t('earlier.error'), () => loadEarlier(chat));

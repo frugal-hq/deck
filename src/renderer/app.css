@@ -334,6 +334,7 @@ details[open] > summary > .disclosure { transform: rotate(90deg); }
 .earlier { display: grid; gap: var(--space-lg); padding: var(--space-md); }
 .earlier__top { display: grid; justify-items: start; gap: var(--space-xs); }
 .earlier__top[hidden] { display: none; }
+.earlier__sentinel { height: 1px; margin-block-end: calc(-1 * var(--space-md) - 1px); }
 .earlier__session { display: grid; gap: var(--space-md); }
 .earlier__note { margin: 0; color: var(--color-muted); font-size: var(--text-sm); }
 /* The session header and the handoff card are divider lines with a label in the middle. */
