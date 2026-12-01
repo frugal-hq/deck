@@ -6163,7 +6163,13 @@ function recordingRow(item) {
     if (result.error) return fail(t('recordings.send-failed', { error: result.error }));
     recordingsDialog.close();
     if (settingsDialog.open) settingsDialog.close();
-    attach(chat, result.files);
+    // One readable line: what it is, then the timeline and the key frames it lists.
+    const [timeline, ...frames] = result.files;
+    const said = result.transcript ? 'Timeline and what was said' : 'Timeline (no speech transcript)';
+    if (chat.state === 'running') {
+      chat.term.paste(`Screen recording from ${result.recorded} (${result.length}). ${said}: ${attachment(timeline)} Key frames, in order: ${frames.map(attachment).join(' ')} `);
+      chat.term.focus();
+    }
     // Typed, not sent: the user can still add to it before pressing Enter.
     if (summary) chat.term.paste('Summarize this screen recording from its timeline and key frames: what happens on screen and every point I make, in order. ');
     if (!result.transcript) showUndo(t('recordings.no-transcript'), null, true);

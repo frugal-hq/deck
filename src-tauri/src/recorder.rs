@@ -971,7 +971,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     fs::write(&file, timeline(&recorded, meta["duration"].as_u64().unwrap_or(0), &chosen, &speech, &audio, &links)).map_err(text)?;
     let mut files = vec![file];
     files.extend(chosen.iter().map(|f| folder.join("frames").join(file_name(&f.file))));
-    Ok(json!({"files": files, "transcript": transcribed}))
+    Ok(json!({"files": files, "transcript": transcribed, "recorded": recorded, "length": clock(meta["duration"].as_u64().unwrap_or(0))}))
 }
 
 async fn blocking(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {
