@@ -715,6 +715,7 @@
   "earlier.empty": "このセッションにメッセージはありません。",
   "earlier.you": "あなた",
   "earlier.claude": "Claude",
+  "earlier.tools.other": "ツール呼び出し {count} 件",
   "earlier.back": "ターミナルに戻る",
   "earlier.cite": "チャットに引用",
   "earlier.copy": "テキストをコピー",

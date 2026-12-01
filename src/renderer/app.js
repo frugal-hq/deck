@@ -2,6 +2,7 @@ import { Terminal } from '../../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { matchSessions } from './palette.mjs';
 import { groupChats, buildTree } from './chats.mjs';
+import { parseMarkdown } from './markdown.mjs';
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage } from './i18n.mjs';
@@ -1891,7 +1892,7 @@ function wireCite(chat, panel) {
     // A selection outside every message, as in the handoff prompt, belongs to the session around it.
     const section = (row ?? event.target).closest('.earlier__session');
     if (!section || (!row && !selected)) return;
-    const text = selected || (row.querySelector('.earlier__text') ?? row).textContent;
+    const text = selected || (earlierRaw.get(row) ?? row.textContent);
     const who = row?.classList.contains('earlier__msg--user') ? 'You' : 'Claude';
     openMenu(event.clientX, event.clientY, [
       { label: t('earlier.cite'), run: () => citeEarlier(chat, section, who, text) },
@@ -1944,6 +1945,106 @@ async function loadEarlier(chat) {
   }
 }
 
+// The markdown tree as DOM nodes. Text goes in as text nodes, never as markup, and a link shows its address instead of opening it.
+function inlineNodes(items) {
+  const out = [];
+  for (const item of items) {
+    if (item.type === 'text') out.push(document.createTextNode(item.text));
+    else if (item.type === 'code') out.push(node('code', 'md__code', item.text));
+    else if (item.type === 'link') {
+      const link = node('span', 'md__link');
+      link.append(...inlineNodes(item.children));
+      out.push(link);
+      if (link.textContent !== item.url) out.push(node('span', 'md__url', ` (${item.url})`));
+    } else {
+      const mark = node(item.type);
+      mark.append(...inlineNodes(item.children));
+      out.push(mark);
+    }
+  }
+  return out;
+}
+
+function blockNodes(blocks) {
+  return blocks.map((block) => {
+    let element;
+    if (block.type === 'p') {
+      element = node('p', 'md__p');
+      element.append(...inlineNodes(block.inline));
+    } else if (block.type === 'h') {
+      element = node('h4', `md__h md__h--${block.level}`);
+      element.append(...inlineNodes(block.inline));
+    } else if (block.type === 'code' || block.type === 'pre') {
+      element = node('pre', 'md__pre');
+      element.append(node('code', '', block.text));
+    } else if (block.type === 'quote') {
+      element = node('blockquote', 'md__quote');
+      element.append(...blockNodes(block.blocks));
+    } else {
+      element = node(block.type, 'md__list');
+      if (block.type === 'ol' && block.start > 1) element.start = block.start;
+      for (const item of block.items) {
+        const entry = node('li');
+        entry.append(...inlineNodes(item.inline), ...blockNodes(item.blocks));
+        element.append(entry);
+      }
+    }
+    return element;
+  });
+}
+
+function renderMarkdown(text) {
+  const element = node('div', 'md');
+  element.append(...blockNodes(parseMarkdown(text)));
+  return element;
+}
+
+const messageClock = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const clockOf = (time) => (time && !Number.isNaN(Date.parse(time)) ? messageClock.format(new Date(time)) : '');
+// The raw markdown of each message row, which a cite or a copy quotes instead of the rendered text.
+const earlierRaw = new WeakMap();
+const TOOLS_FOLD = 3;
+
+function earlierRow(message) {
+  const row = node('div', `earlier__msg earlier__msg--${message.role}`);
+  row.dataset.uuid = message.uuid ?? '';
+  row.tabIndex = 0;
+  earlierRaw.set(row, message.text);
+  if (message.role === 'tool') {
+    row.dataset.tip = message.text;
+    row.textContent = message.text;
+  } else row.append(renderMarkdown(message.text));
+  return row;
+}
+
+// Messages in turns: a run from one sender shares a label. Tool calls belong to Claude and sit together.
+function earlierTurn(who, messages) {
+  const turn = node('div', `earlier__turn earlier__turn--${who}`);
+  const label = node('div', 'earlier__who');
+  label.append(node('span', 'earlier__name', t(who === 'user' ? 'earlier.you' : 'earlier.claude')));
+  const time = clockOf(messages.find((message) => message.time)?.time);
+  if (time) label.append(node('span', 'earlier__time', time));
+  turn.append(label);
+  for (let i = 0; i < messages.length;) {
+    if (messages[i].role !== 'tool') {
+      turn.append(earlierRow(messages[i++]));
+      continue;
+    }
+    const tools = [];
+    while (i < messages.length && messages[i].role === 'tool') tools.push(earlierRow(messages[i++]));
+    if (tools.length <= TOOLS_FOLD) {
+      turn.append(...tools);
+      continue;
+    }
+    const details = node('details', 'earlier__tools');
+    const summary = node('summary', '', tp('earlier.tools', tools.length));
+    summary.append(disclosure());
+    details.append(summary, ...tools);
+    turn.append(details);
+  }
+  return turn;
+}
+
 function earlierSession(id, { path, messages, model }, opening) {
   const section = node('div', 'earlier__session');
   const started = messages.find((message) => message.time)?.time;
@@ -1951,17 +2052,11 @@ function earlierSession(id, { path, messages, model }, opening) {
   Object.assign(section.dataset, { session: id, path, date });
   section.append(node('h3', 'earlier__head', [date, model].filter(Boolean).join(' \u00b7 ')));
   if (!messages.length) section.append(node('p', 'earlier__note', t('earlier.empty')));
-  for (const message of messages) {
-    const row = node('div', `earlier__msg earlier__msg--${message.role}`);
-    row.dataset.uuid = message.uuid ?? '';
-    row.tabIndex = 0;
-    if (message.role === 'tool') {
-      row.dataset.tip = message.text;
-      row.textContent = message.text;
-    } else {
-      row.append(node('span', 'earlier__who', t(message.role === 'user' ? 'earlier.you' : 'earlier.claude')), node('p', 'earlier__text', message.text));
-    }
-    section.append(row);
+  for (let i = 0; i < messages.length;) {
+    const who = messages[i].role === 'user' ? 'user' : 'assistant';
+    const run = [];
+    while (i < messages.length && (messages[i].role === 'user' ? 'user' : 'assistant') === who) run.push(messages[i++]);
+    section.append(earlierTurn(who, run));
   }
   const card = node('div', 'earlier__card');
   const details = node('details');

@@ -736,6 +736,8 @@
   "earlier.empty": "No messages in this session.",
   "earlier.you": "You",
   "earlier.claude": "Claude",
+  "earlier.tools.one": "{count} tool call",
+  "earlier.tools.other": "{count} tool calls",
   "earlier.back": "Back to the terminal",
   "earlier.cite": "Cite in chat",
   "earlier.copy": "Copy text",

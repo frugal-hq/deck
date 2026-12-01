@@ -736,6 +736,8 @@
   "earlier.empty": "Geen berichten in deze sessie.",
   "earlier.you": "Jij",
   "earlier.claude": "Claude",
+  "earlier.tools.one": "{count} toolaanroep",
+  "earlier.tools.other": "{count} toolaanroepen",
   "earlier.back": "Terug naar de terminal",
   "earlier.cite": "Citeren in chat",
   "earlier.copy": "Tekst kopiëren",

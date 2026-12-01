@@ -736,6 +736,8 @@
   "earlier.empty": "Bu oturumda ileti yok.",
   "earlier.you": "Sen",
   "earlier.claude": "Claude",
+  "earlier.tools.one": "{count} araç çağrısı",
+  "earlier.tools.other": "{count} araç çağrısı",
   "earlier.back": "Terminale dön",
   "earlier.cite": "Sohbette alıntıla",
   "earlier.copy": "Metni kopyala",

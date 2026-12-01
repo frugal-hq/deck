@@ -715,6 +715,7 @@
   "earlier.empty": "此会话中没有消息。",
   "earlier.you": "你",
   "earlier.claude": "Claude",
+  "earlier.tools.other": "{count} 次工具调用",
   "earlier.back": "返回终端",
   "earlier.cite": "引用到聊天",
   "earlier.copy": "复制文本",
