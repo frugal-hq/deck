@@ -5797,6 +5797,7 @@ deck.onData((id, data) => {
 });
 deck.onExit((id) => {
   if (listener?.id !== id) return;
+  if (!listener.stopping) deck.debugLog('voice', `listener exited: ${screenRows(listener.term, true).filter(Boolean).slice(-6).join(' | ')}`);
   listener.dead = true;
   clearInterval(listener.hold);
 });
@@ -5880,6 +5881,8 @@ async function collectPhrase(l, start, end) {
     } else if (text ? Date.now() - since >= 1000 : Date.now() - begin >= 4000) break;
   }
   deck.debugLog('voice', `phrase ${text ? text.length : 'empty'}, ${l.speechStart ? 'speech' : 'no speech'} heard`);
+  // An empty phrase after speech is usually a /voice message (an error or a limit) on the screen.
+  if (!text && l.speechStart) deck.debugLog('voice', `screen: ${screenRows(l.term, true).filter(Boolean).slice(-6).join(' | ')}`);
   if (text) l.segments.push({ start, end, text });
   deck.input(l.id, '\x15');
   await listenWait(300);
@@ -5895,6 +5898,7 @@ function stopListener(recordingId) {
     if (l.hold && !l.dead) releaseHold(l);
     else clearInterval(l.hold);
     await l.collecting;
+    deck.debugLog('voice', `listener stopped: ${l.segments.length} phrases, recording ${recordingId ?? 'none'}${l.dead ? ', dead' : ''}`);
     if (recordingId && l.segments.length) {
       const result = await settle(deck.recorderVoice(recordingId, l.segments));
       if (result?.error) deck.debugLog('voice', `segments failed: ${result.error}`);
