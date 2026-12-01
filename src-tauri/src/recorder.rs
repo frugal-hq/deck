@@ -966,12 +966,15 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     let lines: Vec<String> = said_lines(&speech, &audio).into_iter().map(|(_, line)| line).collect();
     let said = if lines.is_empty() { "No speech transcript.".to_owned() } else { lines.join("\n") };
     fs::write(&transcript, format!("# Transcript\n\nScreen recording of {recorded}.\n\n{said}\n")).map_err(text)?;
-    let links = format!("Full transcript: {}\nAll {} key frames: {}\n\n", transcript.display(), frames.len(), folder.join("frames").display());
+    // The raw audio too, so a model that says it has no audio can be pointed at it.
+    let tracks: Vec<PathBuf> = ["mic.wav", "system.wav"].iter().map(|n| folder.join(n)).filter(|p| p.exists()).collect();
+    let heard: String = tracks.iter().map(|p| format!("Audio track: {}\n", p.display())).collect();
+    let links = format!("Full transcript: {}\n{heard}All {} key frames: {}\n\n", transcript.display(), frames.len(), folder.join("frames").display());
     let file = folder.join("timeline.md");
     fs::write(&file, timeline(&recorded, meta["duration"].as_u64().unwrap_or(0), &chosen, &speech, &audio, &links)).map_err(text)?;
     let mut files = vec![file];
     files.extend(chosen.iter().map(|f| folder.join("frames").join(file_name(&f.file))));
-    Ok(json!({"files": files, "transcript": transcribed, "recorded": recorded, "length": clock(meta["duration"].as_u64().unwrap_or(0))}))
+    Ok(json!({"files": files, "transcript": transcribed, "recorded": recorded, "audio": tracks, "length": clock(meta["duration"].as_u64().unwrap_or(0))}))
 }
 
 async fn blocking(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {

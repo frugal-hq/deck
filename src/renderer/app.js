@@ -6167,7 +6167,7 @@ function recordingRow(item) {
     const [timeline, ...frames] = result.files;
     const said = result.transcript ? 'Timeline and what was said' : 'Timeline (no speech transcript)';
     if (chat.state === 'running') {
-      chat.term.paste(`Screen recording from ${result.recorded} (${result.length}). ${said}: ${attachment(timeline)} Key frames, in order: ${frames.map(attachment).join(' ')} `);
+      chat.term.paste(`Screen recording from ${result.recorded} (${result.length}). ${said}: ${attachment(timeline)} ${(result.audio || []).map((file) => `Audio track (WAV): "${file}" `).join('')}Key frames, in order: ${frames.map(attachment).join(' ')} `);
       chat.term.focus();
     }
     // Typed, not sent: the user can still add to it before pressing Enter.
