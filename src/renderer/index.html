@@ -225,7 +225,7 @@
       <option value="api" data-i18n="account.kind.api"><svg class="icon" aria-hidden="true"><use href="#i-kind-api"></use></svg>API key</option>
     </select></label>
     <label class="organize__field" data-i18n="account.name.label">Name<input id="account-name" required maxlength="40" pattern=".*\S.*" autocomplete="off" spellcheck="false"></label>
-    <label id="account-model-field" class="organize__field" hidden data-i18n="account.model.label">Model<input id="account-model" placeholder="provider/model" autocomplete="off" spellcheck="false" disabled></label>
+    <div id="account-models-field" hidden></div>
     <label id="account-key-field" class="organize__field" hidden data-i18n="account.key.label">API key<input id="account-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" disabled></label>
     <label id="account-provider-field" class="organize__field" hidden data-i18n="account.provider.label">Provider<select id="account-provider" disabled></select></label>
     <div id="account-providers-state" class="empty" hidden>
@@ -252,6 +252,17 @@
     <div class="organize__actions">
       <button id="account-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
       <button id="account-submit" class="btn btn--primary" type="submit" data-i18n="common.add">Add</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="models-dialog" class="organize" closedby="any" aria-labelledby="models-title">
+  <form id="models-form" method="dialog">
+    <h2 id="models-title" class="dialog__title"></h2>
+    <div id="models-picker"></div>
+    <p id="models-error" class="sort__status" data-failed="true" role="alert"></p>
+    <div class="organize__actions">
+      <button id="models-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
+      <button id="models-save" class="btn btn--primary" type="submit" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>

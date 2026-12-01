@@ -399,6 +399,7 @@ impl Accounts {
             json!({"id": id, "name": coalesce(&s["labels"][id], json!(id.strip_prefix("oc-").unwrap_or(id))),
                 "kind": if e["kind"].is_null() { "".to_owned() } else { js_string(&e["kind"]) },
                 "model": if e["model"].is_string() { e["model"].clone() } else { Value::Null },
+                "models": account_models(e),
                 "provider": e["provider"].clone(), "spendLimit": e["spend_limit"].clone(), "spendPeriod": e["spend_period"].clone(), "spend": e["spend"].clone(),
                 "signedIn": e["kind"] == "api" || e["needs_login"] != true,
                 "exhaustedUntil": if number(&e["exhausted_until"]) > at / 1000.0 { e["exhausted_until"].clone() } else { Value::Null },
@@ -971,8 +972,7 @@ fn valid_cli_args(args: &[String], stdin: Option<&str>) -> bool {
     let valid = match args.first().map(String::as_str) {
         Some("add") if args.len() >= 3 && valid_id(&args[2]) => match args[1].as_str() {
             "claude" | "codex" | "grok" => args.len() == 3 && stdin.is_none(),
-            "opencode" => args.len() == 4 && stdin.is_none() && args[3].split_once('/').is_some_and(|(p, m)|
-                !p.is_empty() && !m.is_empty() && !args[3].chars().any(|c| c.is_whitespace() || c.is_control())) && !args[3].starts_with('-'),
+            "opencode" => args.len() == 4 && stdin.is_none() && valid_opencode_model(&args[3]),
             "antigravity" => matches!(&args[3..], [] | [_]) && args[3..].iter().all(|a| a == "--paid") && stdin.is_none(),
             // --paid only for Google, which trains on free-tier API traffic.
             "api" => valid_key(stdin) && match &args[3..] {
@@ -999,6 +999,27 @@ fn valid_cli_args(args: &[String], stdin: Option<&str>) -> bool {
         _ => false,
     };
     valid && args.iter().all(|s| !s.contains('\0'))
+}
+
+// An OpenCode model id: provider/model, no flag, whitespace or control characters.
+fn valid_opencode_model(model: &str) -> bool {
+    model.len() <= 200 && !model.starts_with('-') && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+        && model.split_once('/').is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty())
+}
+
+// `opencode models` prints one provider/model per line; anything else (blank lines, notices) is skipped, duplicates dropped.
+fn parse_opencode_models(output: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if valid_opencode_model(line) && !models.iter().any(|m| m == line) { models.push(line.to_owned()); }
+    }
+    models
+}
+
+// The models on an account: `models`, or the single `model` of an account added before the list existed.
+fn account_models(entry: &Value) -> Vec<Value> {
+    let listed: Vec<Value> = array(&entry["models"]).iter().filter(|m| m.is_string()).cloned().collect();
+    if !listed.is_empty() { listed } else if entry["model"].is_string() { vec![entry["model"].clone()] } else { vec![] }
 }
 
 // An API key on one stdin line.
@@ -1070,6 +1091,38 @@ pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String
         command.arg("-u").arg(script).args(args);
         cli_lines(&app, &mut command, stdin, timeout)
     })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?
+}
+
+// Every model the installed OpenCode can reach, read off the thread that serves the UI. `refresh` re-reads models.dev first.
+#[tauri::command]
+pub async fn opencode_models(refresh: bool) -> std::result::Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Vec<String>> {
+        let opencode = crate::chat::find_cli("opencode").ok_or_else(|| crate::i18n::t("error.opencode-missing", &[]))?;
+        let mut command = Command::new(opencode);
+        command.arg("models");
+        if refresh { command.arg("--refresh"); }
+        let models = parse_opencode_models(&String::from_utf8_lossy(&run(&mut command, Duration::from_secs(if refresh { 90 } else { 30 }))?));
+        if models.is_empty() { return Err(crate::i18n::t("error.opencode-no-models", &[]).into()); }
+        Ok(models)
+    })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?
+}
+
+// Saves an OpenCode account's models; the first stays in `model`, which the plugin runs.
+#[tauri::command]
+pub fn account_set_models(accounts: State<Mutex<Accounts>>, id: String, models: Vec<String>) -> std::result::Result<(), String> {
+    let invalid = || crate::i18n::t("error.invalid-request", &[]);
+    if !valid_id(&id) || models.is_empty() || models.len() > 500 || !models.iter().all(|m| valid_opencode_model(m)) { return Err(invalid()); }
+    let mut unique: Vec<&String> = Vec::new();
+    for model in &models { if !unique.contains(&model) { unique.push(model); } }
+    let file = accounts.lock().unwrap().frugal_file();
+    with_frugal_lock(&file, || {
+        let mut data = read_strict(&file, Value::Null)?;
+        let entry = data["accounts"].as_array_mut().and_then(|list| list.iter_mut().find(|e| e["id"] == id.as_str() && e["kind"] == "opencode"))
+            .ok_or_else(invalid)?;
+        entry["models"] = json!(unique);
+        entry["model"] = json!(unique[0]);
+        write_json(&file, &data)
+    }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1923,5 +1976,26 @@ pub(crate) mod tests {
         assert!(!a.chat_mcp("main", &dir.0, None, &[], (&[], &[])).unwrap().1.contains(&json!({"serverName": "claude.ai Notion"})));
         a.rename_mcp_scope("group", "Topic", "Next").unwrap();
         assert_eq!(a.mcp_on(&json!({"group": "next"})).unwrap(), json!(["notion", "gone"]));
+    }
+
+    #[test]
+    fn opencode_models_output_is_parsed_and_stored_per_account() {
+        let output = "opencode/big-pickle
+openai/gpt-5.4
+
+  anthropic/claude-sonnet-4  
+not a model
+openai/gpt-5.4
+-x/flag
+noslash
+openrouter/meta/llama:free
+";
+        assert_eq!(parse_opencode_models(output), ["opencode/big-pickle", "openai/gpt-5.4", "anthropic/claude-sonnet-4", "openrouter/meta/llama:free"]);
+        assert!(parse_opencode_models("
+
+").is_empty());
+        assert_eq!(account_models(&json!({"models": ["a/b", 3, "c/d"], "model": "a/b"})), [json!("a/b"), json!("c/d")]);
+        assert_eq!(account_models(&json!({"model": "a/b"})), [json!("a/b")], "an account from before the list keeps its one model");
+        assert!(account_models(&json!({"kind": "opencode"})).is_empty());
     }
 }

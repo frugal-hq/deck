@@ -184,6 +184,8 @@
     login: (options) => invoke('accounts:login', { options, output: output(options.id) }),
     accountCli: (args, stdin = null) => invoke('account:cli', { args, stdin }),
     installCli: (kind) => invoke('install:cli', { kind }),
+    opencodeModels: (refresh) => invoke('opencode:models', { refresh }),
+    setAccountModels: (id, models) => invoke('account:set-models', { id, models }),
     onAccountCliLine: (callback) => on('account-cli-line', callback),
     onAccountLoginFinished: (callback) => on('account-login-finished', callback),
     logout: (id) => invoke('accounts:logout', { id }),

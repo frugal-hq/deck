@@ -256,6 +256,8 @@ fn main() {
             accounts::accounts_get,
             accounts::account_cli,
             accounts::install_cli,
+            accounts::opencode_models,
+            accounts::account_set_models,
             accounts::settings_roles,
             accounts::settings_set_roles,
             accounts::settings_mouse,

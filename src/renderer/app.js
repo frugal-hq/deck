@@ -527,7 +527,11 @@ async function confirmAccountAction(title, message, action, run) {
 }
 
 // Free OpenCode models and API keys have no sign-in.
-const delegateSignsIn = (account) => account.kind !== 'api' && !(account.kind === 'opencode' && /[-:]free$/.test(account.model ?? ''));
+const freeModel = (model) => /[-:]free$/.test(model);
+const delegateSignsIn = (account) => {
+  const models = account.models?.length ? account.models : [account.model ?? ''];
+  return account.kind !== 'api' && !(account.kind === 'opencode' && models.every(freeModel));
+};
 
 // Claude accounts sign in, sign out and delete their config folder; delegates sign in again when logged out and are removed from frugal.
 function accountMenu(account, opener) {
@@ -536,6 +540,7 @@ function accountMenu(account, opener) {
     if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInDelegate(account) });
     if (account.capsApply === 'ok') items.push({ label: t('account.limits.menu'), run: () => askLimits(account, opener) });
     if (account.kind === 'api') items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
+    if (account.kind === 'opencode') items.push({ label: t('account.models.edit'), run: () => askModels(account, opener) });
     items.push({ separator: true }, { label: t('account.remove.action'), danger: true, run: () => confirmAccountAction(
       t('account.remove.title', { name: account.name }),
       t('account.remove.text'),
@@ -722,6 +727,131 @@ spendDialog.addEventListener('close', () => {
   (opener.isConnected ? opener : $('settings-accounts').querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
 });
 
+// Model ids as [provider, names] pairs in the order the providers first appear.
+function groupModels(models) {
+  const groups = new Map();
+  for (const model of models) {
+    const [provider, ...rest] = model.split('/');
+    if (!groups.has(provider)) groups.set(provider, []);
+    groups.get(provider).push(rest.join('/'));
+  }
+  return groups;
+}
+
+// An OpenCode account's models, one muted line per provider.
+function modelsRow(account) {
+  const box = node('div', 'account__models');
+  for (const [provider, names] of groupModels(account.models ?? [])) {
+    box.append(node('span', 'account__detail', t('common.label-value', { label: provider, value: names.join(', ') })));
+  }
+  return box;
+}
+
+// The models the installed OpenCode lists, as checkboxes grouped by provider with a filter. The first one picked is the account's default.
+// The backend lists them on start() and again on Refresh, so the picker only shows loading, error and the list.
+function modelPicker(root) {
+  const picked = new Set();
+  let models = null;
+  let error = '';
+  let loading = false;
+  let disabled = false;
+  const filter = Object.assign(node('input'), { type: 'search', autocomplete: 'off', spellcheck: false, placeholder: t('account.models.filter') });
+  filter.setAttribute('aria-label', t('account.models.filter'));
+  const filterField = node('label', 'organize__field');
+  filterField.append(filter);
+  const refresh = node('button', 'btn', t('account.models.refresh'));
+  refresh.type = 'button';
+  const list = node('div', 'models__list');
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', t('account.models.label'));
+  const bar = node('div', 'models__bar');
+  bar.append(filterField, refresh);
+  root.replaceChildren(node('span', 'models__label', t('account.models.label')), bar, list, node('p', 'models__hint', t('account.models.hint')));
+  root.classList.add('models');
+
+  function draw() {
+    refresh.disabled = loading || disabled;
+    refresh.toggleAttribute('aria-busy', loading);
+    if (loading) return list.replaceChildren(emptyState(t('common.loading')));
+    if (error) return list.replaceChildren(emptyState(error, () => load(false)));
+    const query = filter.value.trim().toLowerCase();
+    const shown = [...new Set([...(models ?? []), ...picked])].filter((model) => model.toLowerCase().includes(query));
+    if (!shown.length) return list.replaceChildren(emptyState(t(query ? 'account.models.no-match' : 'account.models.empty')));
+    list.replaceChildren(...[...groupModels(shown)].map(([provider, names]) => {
+      const group = node('div', 'models__group');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', provider);
+      group.append(node('span', 'models__provider', provider));
+      for (const name of names) {
+        const id = `${provider}/${name}`;
+        const row = node('label', 'organize__check');
+        const box = Object.assign(node('input'), { type: 'checkbox', checked: picked.has(id), disabled });
+        box.onchange = () => { box.checked ? picked.add(id) : picked.delete(id); };
+        row.append(box, node('span', '', name));
+        group.append(row);
+      }
+      return group;
+    }));
+  }
+
+  async function load(force) {
+    loading = true;
+    error = '';
+    draw();
+    try { models = await deck.opencodeModels(force); } catch (cause) { error = t('account.models.error', { error: cause?.message ?? String(cause) }); }
+    loading = false;
+    draw();
+  }
+
+  refresh.onclick = () => load(true);
+  filter.oninput = draw;
+  draw();
+  return {
+    start() { if (!models && !loading && !error) load(false); },
+    selected: () => [...picked],
+    // Replaces the selection and clears the filter; the fetched list stays.
+    reset(selection = []) { picked.clear(); selection.forEach((model) => picked.add(model)); filter.value = ''; draw(); },
+    setDisabled(value) { if (disabled !== value) { disabled = value; draw(); } },
+  };
+}
+
+const editPicker = modelPicker($('models-picker'));
+const modelsDialog = $('models-dialog');
+let modelsFor = null;
+
+function askModels(account, opener) {
+  modelsFor = { account, opener };
+  $('models-title').textContent = t('account.models.title', { name: account.name });
+  $('models-error').textContent = '';
+  editPicker.reset(account.models ?? []);
+  editPicker.start();
+  modelsDialog.showModal();
+}
+
+$('models-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const models = editPicker.selected();
+  if (!models.length) { $('models-error').textContent = t('account.models.required'); return; }
+  const button = $('models-save');
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    await deck.setAccountModels(modelsFor.account.id, models);
+    modelsDialog.close();
+    setAccounts(await deck.getAccounts());
+  } catch (error) {
+    $('models-error').textContent = t('account.models.save-error', { error: error?.message ?? String(error) });
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
+};
+$('models-cancel').onclick = () => modelsDialog.close();
+modelsDialog.addEventListener('close', () => {
+  const { account, opener } = modelsFor;
+  (opener.isConnected ? opener : $('settings-accounts').querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
+});
+
 function useButton(account) {
   const button = node('button', 'btn', t('account.use'));
   button.type = 'button';
@@ -792,7 +922,7 @@ function accountRow(account, claude, featured) {
   const main = node('div', 'row__main');
   const controls = node('div', 'row__controls');
   const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
-  main.append(accountName(account, [claude ? account.configDir : account.model, age]));
+  main.append(accountName(account, [claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age]));
   // Kinds frugal no longer runs (Gemini before its move to API keys) can only be removed.
   const notes = claude ? claudeNotes(account) : !ACCOUNT_KINDS.has(account.kind) ? [t('account.unsupported')]
     : account.signedIn ? [trainingBlocked(account) ? node('span', 'is-warn', t('account.training-blocked')) : delegateState(account)] : [t('account.signed-out')];
@@ -808,6 +938,7 @@ function accountRow(account, claude, featured) {
   row.append(main, controls);
   block.append(row, ...accountLimits(account).filter(([, limit]) => limit).map(([label, limit]) => limitRow(label, limit)));
   if (account.kind === 'api') block.append(spendRow(account));
+  if (account.kind === 'opencode') block.append(modelsRow(account));
   return block;
 }
 
@@ -2160,6 +2291,7 @@ const accountDialog = $('account-dialog');
 let accountAddReturn = false;
 const accountForm = $('account-form');
 let accountAdd = null;
+const accountPicker = modelPicker($('account-models-field'));
 
 function accountStep(index, state) {
   const step = $('account-steps').children[index];
@@ -2177,10 +2309,10 @@ function accountFields() {
   const locked = Boolean(accountAdd?.busy || accountAdd?.registered);
   const api = kind === 'api';
   for (const input of accountForm.querySelectorAll('input, select')) input.disabled = locked;
-  $('account-model-field').hidden = kind !== 'opencode';
-  $('account-model').disabled = locked || kind !== 'opencode';
-  $('account-model').required = kind === 'opencode';
-  $('account-steps').children[1].hidden = !delegateSignsIn({ kind, model: $('account-model').value });
+  $('account-models-field').hidden = kind !== 'opencode';
+  accountPicker.setDisabled(locked || kind !== 'opencode');
+  if (kind === 'opencode') accountPicker.start();
+  $('account-steps').children[1].hidden = !delegateSignsIn({ kind, models: accountPicker.selected() });
   $('account-paid-field').hidden = kind !== 'antigravity';
   $('account-agy-hint').hidden = kind !== 'antigravity';
   $('account-paid').disabled = locked || kind !== 'antigravity';
@@ -2269,6 +2401,7 @@ function addAccount(kind = 'claude') {
     accountAdd = null;
     accountProviders = null;
     accountForm.reset();
+    accountPicker.reset();
     $('account-provider').replaceChildren();
     $('account-api-model').replaceChildren();
     $('account-kind').value = kind;
@@ -2355,7 +2488,9 @@ accountForm.onsubmit = async (event) => {
     $('account-error').textContent = t('account.error.exists', { id });
     return;
   }
-  runAccountAdd(accountAdd?.registered ? accountAdd : { kind, id, name, registered: false });
+  const models = accountPicker.selected();
+  if (kind === 'opencode' && !accountAdd?.registered && !models.length) { $('account-error').textContent = t('account.models.required'); return; }
+  runAccountAdd(accountAdd?.registered ? accountAdd : { kind, id, name, models, registered: false });
 };
 
 // Registers the account unless it already is, signs it in, then reloads the accounts. Add account and a delegate's Sign in both run it.
@@ -2379,7 +2514,7 @@ async function runAccountAdd(run) {
         accountStep(0, result.skipped ? 'skipped' : 'done');
       } else {
         const args = ['add', kind, id];
-        if (kind === 'opencode') args.push($('account-model').value.trim());
+        if (kind === 'opencode') args.push(run.models[0]);
         if (kind === 'antigravity' && $('account-paid').checked) args.push('--paid');
         if (kind === 'api') {
           const amount = $('account-spend').value.trim();
@@ -2392,6 +2527,7 @@ async function runAccountAdd(run) {
         finally { $('account-key').value = ''; }
         const result = accountResult(await pending, true);
         if (result.ok !== true || result.id !== id || result.kind !== kind || typeof result.loggedIn !== 'boolean') throw new Error(t('account.error.add'));
+        if (kind === 'opencode') await deck.setAccountModels(id, run.models);
         run.registered = true;
         accountStep(0, 'done');
       }
