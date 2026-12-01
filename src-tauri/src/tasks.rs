@@ -358,7 +358,8 @@ fn delegate_jobs<'a>(jobs: &'a mut (f64, Vec<Value>), file: &Path) -> &'a [Value
     if let (Some(mtime), Ok(bytes)) = (mtime.filter(|mtime| *mtime != jobs.0), fs::read(file)) {
         let mut by_id = Map::new();
         for line in String::from_utf8_lossy(&bytes).split('\n') {
-            let Ok(job) = serde_json::from_str::<Value>(line) else { continue };
+            // A crash can leave NUL bytes before the next appended line.
+            let Ok(job) = serde_json::from_str::<Value>(line.trim_matches('\0')) else { continue };
             if let Some(id) = job["id"].as_str().map(str::to_owned) {
                 by_id.insert(id, job);
             }
@@ -372,7 +373,7 @@ fn delegate_jobs<'a>(jobs: &'a mut (f64, Vec<Value>), file: &Path) -> &'a [Value
 fn save_history(saved: &mut Option<HashSet<String>>, chat: &str, cwd: &str, tasks: &[Value], file: &Path) {
     let saved = saved.get_or_insert_with(|| {
         let bytes = fs::read(file).unwrap_or_default();
-        String::from_utf8_lossy(&bytes).split('\n').filter_map(|line| Some(serde_json::from_str::<Value>(line).ok()?["key"].as_str()?.to_owned())).collect()
+        String::from_utf8_lossy(&bytes).split('\n').filter_map(|line| Some(serde_json::from_str::<Value>(line.trim_matches('\0')).ok()?["key"].as_str()?.to_owned())).collect()
     });
     let mut lines = String::new();
     for task in tasks {
@@ -422,7 +423,7 @@ mod tests {
         fs::write(&jobs, [
             format!(r#"{{"id":"j1","session":"{ID}","brief":"Fix","model":"m","account":"a","cost":0.5,"status":"running","start":1000}}"#),
             r#"{"id":"j2","cwd":"C:\\other","status":"done","start":1}"#.into(),
-            format!(r#"{{"id":"j1","session":"{ID}","brief":"Fix it","model":"m","account":"a","cost":0.5,"status":"running","start":1000}}"#),
+            "\0\0\0".to_owned() + &format!(r#"{{"id":"j1","session":"{ID}","brief":"Fix it","model":"m","account":"a","cost":0.5,"status":"running","start":1000}}"#),
         ].join("\n")).unwrap();
         let history = root.join("tasks.jsonl");
         let mut cache = Cache::default();
