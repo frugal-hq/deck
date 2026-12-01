@@ -1179,14 +1179,19 @@ function markActiveSession() {
 
 function activate(id) {
   deck.debugLog('ui', `activate ${id}`);
+  // A hidden element forgets its scroll position, so a history chat keeps how far it was from the bottom.
+  for (const chat of chats.values()) {
+    if (chat.shell && !chat.root.hidden) chat.fromBottom = chat.shell.scrollHeight - chat.shell.scrollTop - chat.shell.clientHeight;
+  }
   activeId = id;
-  for (const chat of chats.values()) chat.el.hidden = chat.id !== id;
+  for (const chat of chats.values()) chat.root.hidden = chat.id !== id;
   render();
   markActiveSession();
   const chat = chats.get(id);
   if (!chat) return;
   setAttention(chat, false);
   if (chat.status === 'replied') setStatus(chat, null);
+  if (chat.shell) chat.shell.scrollTop = chat.shell.scrollHeight - chat.shell.clientHeight - (chat.fromBottom ?? 0);
   syncSize(chat);
   chat.term.focus();
 }
@@ -1637,6 +1642,94 @@ $('info-toggle').onclick = () => {
 };
 syncInfoPanel();
 
+// The earlier sessions of a chat that took over its tab: a read-only panel above the terminal, the newest one first.
+// Older ones load as the top of the panel comes into view. Text goes in as textContent, never as markup.
+// Part 2 hook: hand the wheel from the xterm scrollback to chat.shell here, and add the cite menu on [data-uuid] rows.
+function showEarlier(chat) {
+  const panel = node('section', 'earlier');
+  panel.setAttribute('aria-label', t('earlier.label'));
+  const top = node('div', 'earlier__top');
+  panel.append(top);
+  chat.shell.prepend(panel);
+  const earlier = { panel, top, next: chat.chain.length - 1, loading: false };
+  // Within a screen of the top, the next older session loads; observing again after each load asks again while it is still near.
+  earlier.observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) loadEarlier(chat);
+  }, { root: chat.shell, rootMargin: '300px 0px 0px 0px' });
+  chat.earlier = earlier;
+  loadEarlier(chat);
+}
+
+function earlierStatus(earlier, text, retry) {
+  earlier.top.replaceChildren();
+  earlier.top.hidden = !text;
+  if (!text) return;
+  earlier.top.append(node('p', 'earlier__note', text));
+  if (retry) {
+    const button = node('button', 'btn btn--bar', t('common.retry'));
+    button.type = 'button';
+    button.onclick = retry;
+    earlier.top.append(button);
+  }
+}
+
+async function loadEarlier(chat) {
+  const { earlier, shell } = chat;
+  if (earlier.loading || earlier.next < 0) return;
+  earlier.loading = true;
+  earlier.observer.unobserve(earlier.top);
+  const at = earlier.next;
+  earlierStatus(earlier, t('common.loading'));
+  try {
+    const following = at + 1 < chat.chain.length ? chat.chain[at + 1] : chat.id;
+    // The prompt the next session opened with is what the handoff passed on; the open tab knows its own.
+    const [session, opening] = await Promise.all([
+      deck.sessionTranscript(chat.chain[at]),
+      following === chat.id && chat.handoffPrompt ? chat.handoffPrompt : deck.sessionTranscript(following, 1).then((next) => next.messages[0]?.text ?? '', () => ''),
+    ]);
+    const before = shell.scrollHeight;
+    earlier.top.after(earlierSession(session, opening));
+    earlier.next = at - 1;
+    // The first load shows the terminal in full; later ones add above what is on screen, which stays where it is.
+    if (at === chat.chain.length - 1 && !chat.root.hidden) shell.scrollTop = shell.scrollHeight;
+    else if (!chat.root.hidden) shell.scrollTop += shell.scrollHeight - before;
+    earlierStatus(earlier, '');
+    if (earlier.next >= 0) earlier.observer.observe(earlier.top);
+  } catch (error) {
+    deck.debugLog('history', `${chat.chain[at]}: could not load: ${error}`);
+    earlierStatus(earlier, t('earlier.error'), () => loadEarlier(chat));
+  } finally {
+    earlier.loading = false;
+  }
+}
+
+function earlierSession({ messages, model }, opening) {
+  const section = node('div', 'earlier__session');
+  const started = messages.find((message) => message.time)?.time;
+  section.append(node('h3', 'earlier__head', [started && resetExact.format(new Date(started)), model].filter(Boolean).join(' \u00b7 ')));
+  if (!messages.length) section.append(node('p', 'earlier__note', t('earlier.empty')));
+  for (const message of messages) {
+    const row = node('div', `earlier__msg earlier__msg--${message.role}`);
+    row.dataset.uuid = message.uuid ?? '';
+    if (message.role === 'tool') {
+      row.dataset.tip = message.text;
+      row.textContent = message.text;
+    } else {
+      row.append(node('span', 'earlier__who', t(message.role === 'user' ? 'earlier.you' : 'earlier.claude')), node('p', 'earlier__text', message.text));
+    }
+    section.append(row);
+  }
+  const card = node('div', 'earlier__card');
+  const details = node('details');
+  const summary = node('summary', '', t('earlier.prompt'));
+  summary.append(disclosure());
+  details.append(summary, node('p', 'earlier__text', opening));
+  card.append(node('p', 'earlier__continued', t('earlier.continued')));
+  if (opening) card.append(details);
+  section.append(card);
+  return section;
+}
+
 // The terminal pane's dock: edit, send and the mic.
 function makeDock(chat) {
   const mic = node('div', 'term-mic');
@@ -1935,9 +2028,9 @@ function startChat(cwd, group, space) {
   if (cwd) openChat({ id: crypto.randomUUID(), cwd, name: t('bar.new.label'), resume: false, group, space });
 }
 
-function resumeSession(session) {
+function resumeSession(session, chain) {
   if (chats.has(session.id)) activate(session.id);
-  else openChat({ id: session.id, cwd: session.cwd, name: session.title, resume: true });
+  else openChat({ id: session.id, cwd: session.cwd, name: session.title, resume: true, chain });
 }
 
 const accountDialog = $('account-dialog');
@@ -2283,17 +2376,22 @@ const termOptions = () => ({
   },
 });
 
-async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup }) {
+// chain: the sessions this chat went through before, oldest first. It shows them above its terminal, in a scrolling shell the terminal keeps its full height in.
+// linkFrom: the session a handoff in the same tab came from, linked as its parent once the new session is indexed.
+async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom }) {
   const el = document.createElement('div');
   el.className = 'term';
-  stage.append(el);
+  const shell = chain?.length ? node('div', 'chat-scroll') : null;
+  shell?.append(el);
+  stage.append(shell ?? el);
   const term = new Terminal({ scrollback: 10000, ...termOptions() });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
 
-  const chat = { id, cwd, name, el, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space };
+  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space };
   chats.set(id, chat);
+  if (shell) showEarlier(chat);
   activate(id);
   chat.cols = term.cols;
   chat.rows = term.rows;
@@ -2342,6 +2440,9 @@ const handoffDelay = () => {
   return Number.isInteger(seconds) && seconds >= 0 && seconds <= 600 ? seconds : 10;
 };
 const handoffNotes = () => localStorage.getItem('handoffNote') !== 'false';
+// Where a handoff's new chat goes: the old chat's tab with its earlier sessions above it, the old tab's place, or a tab of its own.
+const HANDOFF_MODES = ['same', 'replace', 'new'];
+const handoffMode = () => HANDOFF_MODES.find((mode) => mode === localStorage.getItem('handoffMode')) ?? 'same';
 // A handoff not yet answered outlives a Deck restart: its chat offers it again when it resumes.
 const pendingHandoffs = () => {
   try { return JSON.parse(localStorage.getItem('pendingHandoffs') || '{}'); } catch { return {}; }
@@ -2413,12 +2514,17 @@ async function continueHandoff(chat) {
   chat.handoff.starting = true;
   const { note, instant } = chat.handoff;
   const prompt = note.trim() ? t('handoff.prompt-note', { prompt: chat.handoff.prompt.trimEnd(), note: note.trim() }) : chat.handoff.prompt;
-  const result = await openChat({ id: crypto.randomUUID(), cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt } });
-  deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}`);
+  const mode = handoffMode();
+  const id = crypto.randomUUID();
+  // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
+  const chain = mode === 'same' ? [...(chat.chain ?? await deck.sessionChain(chat.id).catch(() => [])), chat.id] : undefined;
+  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt }, chain, linkFrom: chain && chat.id });
+  deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}, mode ${mode}`);
   // A failed start keeps the prompt, so nothing typed into it is lost.
   if (!result.error) {
     chat.handoff = null;
     savePendingHandoff(chat.id, null);
+    if (mode !== 'new') await takeOverTab(chat, chats.get(id));
   }
   else if (chat.handoff) chat.handoff.starting = false;
   render();
@@ -2426,6 +2532,15 @@ async function continueHandoff(chat) {
     localStorage.setItem('handoffInstantShown', 'true');
     if (await askConfirm(t('handoff.instant.title'), t('handoff.instant.text'), t('handoff.instant.settings'))) openSettings('handoff');
   }
+}
+
+// The new chat's tab takes the old tab's place, pinned as it was, and the old chat closes. A busy old chat asks first, like any close; if that is declined both stay.
+async function takeOverTab(old, next) {
+  if (!next?.tab || !old.tab) return;
+  moveTab(() => old.tab.before(next.tab));
+  next.pinned = old.pinned;
+  next.tab.classList.toggle('is-pinned', Boolean(old.pinned));
+  await closeChat(old.id, !old.busy);
 }
 
 deck.onHandoff(offerHandoff);
@@ -2589,8 +2704,9 @@ async function closeChat(id, force = false) {
   if (live && !force && confirmsClose() && !await askToClose(chat)) return;
   if (live) deck.kill(id);
   stopCountdown(chat);
+  chat.earlier?.observer.disconnect();
   chat.term.dispose();
-  chat.el.remove();
+  chat.root.remove();
   fadeOut(chat.tab);
   chats.delete(id);
   sendAttention();
@@ -2878,7 +2994,12 @@ let restored = false;
 function saveOpenChats() {
   if (!restored) return; // The first renders run before the saved tabs are back.
   try {
-    localStorage.setItem('openChats', JSON.stringify({ ids: [...chats.values()].filter((chat) => !chat.login).map((chat) => chat.id), active: activeId }));
+    // Tab order, so a handoff that took a tab's place comes back in it; chains keep the history of the chats that have one.
+    const tabs = [...$('tabs').children];
+    const rank = (chat) => (tabs.includes(chat.tab) ? tabs.indexOf(chat.tab) : tabs.length);
+    const open = [...chats.values()].filter((chat) => !chat.login).sort((a, b) => rank(a) - rank(b));
+    const chains = Object.fromEntries(open.filter((chat) => chat.chain).map((chat) => [chat.id, chat.chain]));
+    localStorage.setItem('openChats', JSON.stringify({ ids: open.map((chat) => chat.id), chains, active: activeId }));
   } catch {}
 }
 
@@ -2892,7 +3013,8 @@ function restoreChats(index) {
   } catch {}
   for (const id of Array.isArray(saved.ids) ? saved.ids : []) {
     const session = index.sessions.find((s) => s.id === id);
-    if (session) resumeSession(session);
+    const chain = saved.chains?.[id];
+    if (session) resumeSession(session, Array.isArray(chain) ? chain.filter((earlier) => typeof earlier === 'string') : undefined);
   }
   if (chats.has(saved.active)) activate(saved.active);
   saveOpenChats();
@@ -3442,6 +3564,13 @@ let groupNames = [];
 
 function renderSessions(index) {
   currentIndex = index;
+  for (const chat of chats.values()) {
+    const session = chat.linkFrom && index.sessions.find((s) => s.id === chat.id);
+    if (!session) continue;
+    // The handoff text usually joins the two sessions by itself; one edited past recognition would not, and the tab would lose its history.
+    if (session.parentId !== chat.linkFrom) deck.link(chat.id, chat.linkFrom);
+    delete chat.linkFrom;
+  }
   for (const chat of chats.values()) {
     const session = chat.pendingSpace && index.sessions.find((s) => s.id === chat.id);
     if (!session) continue;
@@ -4478,6 +4607,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-ai-excerpts').checked = sendsExcerpts();
   $('settings-mic').checked = allowsMic();
   $('settings-clipboard').checked = allowsClipboard();
+  $('settings-handoff-mode').value = handoffMode();
   $('settings-handoff-auto').checked = handoffAuto();
   $('settings-handoff-delay').value = handoffDelay();
   $('settings-handoff-delay').disabled = !handoffAuto();
@@ -4594,6 +4724,7 @@ $('settings-group-limit').onchange = (event) => {
   drawnSignature = '';
   if (currentIndex) renderSessions(currentIndex);
 };
+$('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
 $('settings-handoff-auto').onchange = (event) => {
   localStorage.setItem('handoffAuto', event.target.checked);
   $('settings-handoff-delay').disabled = !event.target.checked;

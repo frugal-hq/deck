@@ -473,6 +473,16 @@
         </div>
         <div class="settings__group" data-group="handoff">
           <h3 class="settings__title" data-i18n="settings.handoff.title">Handoff</h3>
+          <div class="settings__row" data-tip="Where the new chat opens" data-i18n-tip="settings.handoff.mode.tip">
+            <label class="organize__check" data-i18n="settings.handoff.mode.label">When a handoff starts
+              <select id="settings-handoff-mode" class="settings__select">
+                <option value="same" data-i18n="settings.handoff.mode.same">Continue in the same tab with session history</option>
+                <option value="replace" data-i18n="settings.handoff.mode.replace">Replace the old tab</option>
+                <option value="new" data-i18n="settings.handoff.mode.new">Open a new tab, keep the old one</option>
+              </select>
+            </label>
+            <p class="settings__hint" data-i18n="settings.handoff.mode.hint">The first choice keeps earlier sessions readable above the terminal. The first two close the old chat.</p>
+          </div>
           <div class="settings__row" data-tip="A fresh chat costs less per turn than one with a full context" data-i18n-tip="settings.handoff.auto.tip">
             <label class="organize__check" data-i18n="settings.handoff.auto.label"><input id="settings-handoff-auto" type="checkbox"> Start handoffs on their own</label>
             <p class="settings__hint" data-i18n="settings.handoff.auto.hint">From 150K tokens of context, a handoff opens a new chat after the delay. Off, it waits for Continue in new chat.</p>

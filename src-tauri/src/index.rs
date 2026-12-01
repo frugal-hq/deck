@@ -73,7 +73,7 @@ fn goal_line(prompt: &str) -> Option<&str> {
     None
 }
 
-fn find_between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+pub(crate) fn find_between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let rest = &s[s.find(open)? + open.len()..];
     Some(&rest[..rest.find(close)?])
 }

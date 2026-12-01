@@ -234,6 +234,8 @@
     estimateWorkspaces: () => invoke('workspaces:estimate'),
     runWorkspaces: (options) => invoke('workspaces:run', { options }),
     link: (id, parentId) => send('sessions:link', { id, parentId }),
+    sessionTranscript: (id, limit) => invoke('session:transcript', { id, limit }),
+    sessionChain: (id) => invoke('sessions:chain', { id }),
     undoLink: () => send('sessions:undo-link'),
     estimateJoins: () => invoke('joins:estimate'),
     runJoins: (options) => invoke('joins:run', { options }),

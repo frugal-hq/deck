@@ -20,6 +20,7 @@ mod procs;
 mod recorder;
 mod statusline;
 mod tasks;
+mod transcript;
 mod update;
 mod voice;
 
@@ -246,6 +247,8 @@ fn main() {
             index::groups_delete,
             index::workspaces_clear,
             index::sessions_link,
+            transcript::session_transcript,
+            transcript::sessions_chain,
             index::sessions_set_archived,
             index::sessions_undo_link,
             index::joins_clear,
