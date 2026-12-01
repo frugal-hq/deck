@@ -1893,7 +1893,7 @@ function wireCite(chat, panel) {
     const section = (row ?? event.target).closest('.earlier__session');
     if (!section || (!row && !selected)) return;
     const text = selected || (earlierRaw.get(row) ?? row.textContent);
-    const who = row?.classList.contains('earlier__msg--user') ? 'You' : 'Claude';
+    const who = row?.classList.contains('earlier__msg--user') ? 'You' : row?.classList.contains('earlier__msg--event') ? 'System event' : 'Claude';
     openMenu(event.clientX, event.clientY, [
       { label: t('earlier.cite'), run: () => citeEarlier(chat, section, who, text) },
       { label: t('earlier.copy'), run: () => copyEarlier(text) },
@@ -2004,20 +2004,53 @@ const clockOf = (time) => (time && !Number.isNaN(Date.parse(time)) ? messageCloc
 // The raw markdown of each message row, which a cite or a copy quotes instead of the rendered text.
 const earlierRaw = new WeakMap();
 const TOOLS_FOLD = 3;
+// What the harness injected, not what anyone typed: its icon, and the label of a background task by its status.
+const EVENT_ICON = { task: 'tasks', bash: 'terminal', 'command-output': 'terminal', interrupt: 'cancel' };
+const TASK_LABEL = { completed: 'earlier.task-completed', failed: 'earlier.task-failed', stopped: 'earlier.task-stopped', killed: 'earlier.task-stopped' };
+
+function eventRow(message) {
+  const { kind, status, title = '', text = '' } = message;
+  const row = node('div', `earlier__msg earlier__msg--event earlier__msg--${kind}`);
+  if (status) row.dataset.status = status;
+  const head = node('div', 'earlier__event');
+  head.append(icon(EVENT_ICON[kind] ?? 'terminal'));
+  const label = kind === 'task' ? [t(TASK_LABEL[status] ?? 'earlier.task'), message.id].filter(Boolean).join(' \u00b7 ') : kind === 'command-output' ? t('earlier.command-output') : '';
+  if (label) head.append(node('span', 'earlier__event-label', label));
+  const line = kind === 'bash' ? `$ ${title}`.trimEnd() : title;
+  if (line) {
+    const span = node('span', 'earlier__event-title', line);
+    span.dataset.tip = line;
+    head.append(span);
+  }
+  row.append(head);
+  if (text) {
+    const details = node('details', 'earlier__event-body');
+    const summary = node('summary', '', t('earlier.output'));
+    summary.append(disclosure());
+    details.append(summary, node('pre', '', text));
+    row.append(details);
+  }
+  earlierRaw.set(row, [line, text].filter(Boolean).join('\n'));
+  return row;
+}
 
 function earlierRow(message) {
-  const row = node('div', `earlier__msg earlier__msg--${message.role}`);
+  const row = message.role === 'event' ? eventRow(message) : node('div', `earlier__msg earlier__msg--${message.role}`);
   row.dataset.uuid = message.uuid ?? '';
   row.tabIndex = 0;
+  if (message.role === 'event') return row;
   earlierRaw.set(row, message.text);
   if (message.role === 'tool') {
     row.dataset.tip = message.text;
     row.textContent = message.text;
+  } else if (message.kind === 'command') {
+    row.classList.add('earlier__msg--command');
+    row.append(node('code', 'earlier__command', message.text));
   } else row.append(renderMarkdown(message.text));
   return row;
 }
 
-// Messages in turns: a run from one sender shares a label. Tool calls belong to Claude and sit together.
+// Messages in turns: a run from one sender shares a label. Tool calls belong to Claude and sit together, and an event sits inside the turn around it.
 function earlierTurn(who, messages) {
   const turn = node('div', `earlier__turn earlier__turn--${who}`);
   const label = node('div', 'earlier__who');
@@ -2052,12 +2085,24 @@ function earlierSession(id, { path, messages, model }, opening) {
   Object.assign(section.dataset, { session: id, path, date });
   section.append(node('h3', 'earlier__head', [date, model].filter(Boolean).join(' \u00b7 ')));
   if (!messages.length) section.append(node('p', 'earlier__note', t('earlier.empty')));
-  for (let i = 0; i < messages.length;) {
-    const who = messages[i].role === 'user' ? 'user' : 'assistant';
-    const run = [];
-    while (i < messages.length && (messages[i].role === 'user' ? 'user' : 'assistant') === who) run.push(messages[i++]);
-    section.append(earlierTurn(who, run));
+  let who = null;
+  let run = [];
+  const endTurn = () => {
+    if (run.length) section.append(earlierTurn(who, run));
+    run = [];
+  };
+  for (const message of messages) {
+    // An event never opens a turn, so it never gets a sender label of its own.
+    if (message.role === 'event' && !run.length) {
+      section.append(earlierRow(message));
+      continue;
+    }
+    const sender = message.role === 'event' ? who : message.role === 'user' ? 'user' : 'assistant';
+    if (sender !== who) endTurn();
+    who = sender;
+    run.push(message);
   }
+  endTurn();
   const card = node('div', 'earlier__card');
   const details = node('details');
   const summary = node('summary', '', t('earlier.prompt'));
