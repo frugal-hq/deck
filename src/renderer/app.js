@@ -1188,10 +1188,11 @@ function activate(id) {
   render();
   markActiveSession();
   const chat = chats.get(id);
-  if (!chat) return;
+  if (!chat) return syncTerminalButton();
   setAttention(chat, false);
   if (chat.status === 'replied') setStatus(chat, null);
   if (chat.shell) chat.shell.scrollTop = chat.shell.scrollHeight - chat.shell.clientHeight - (chat.fromBottom ?? 0);
+  syncTerminalButton();
   syncSize(chat);
   chat.term.focus();
 }
@@ -1219,9 +1220,11 @@ function handleTerminalKey(chat, event) {
     navigator.clipboard.readText().catch(() => '').then((text) => {
       if (text) chat.term.paste(text);
       else deck.input(chat.id, TUI_IMAGE_PASTE);
+      backToTerminal(chat);
     });
   } else if (key === 'z') {
     deck.input(chat.id, TUI_UNDO);
+    backToTerminal(chat);
   } else {
     return true;
   }
@@ -1644,7 +1647,6 @@ syncInfoPanel();
 
 // The earlier sessions of a chat that took over its tab: a read-only panel above the terminal, the newest one first.
 // Older ones load as the top of the panel comes into view. Text goes in as textContent, never as markup.
-// Part 2 hook: hand the wheel from the xterm scrollback to chat.shell here, and add the cite menu on [data-uuid] rows.
 function showEarlier(chat) {
   const panel = node('section', 'earlier');
   panel.setAttribute('aria-label', t('earlier.label'));
@@ -1657,7 +1659,115 @@ function showEarlier(chat) {
     if (entries.some((entry) => entry.isIntersecting)) loadEarlier(chat);
   }, { root: chat.shell, rootMargin: '300px 0px 0px 0px' });
   chat.earlier = earlier;
+  followTerminal(chat);
+  wireCite(chat, panel);
   loadEarlier(chat);
+}
+
+// How far a history chat's shell is scrolled up from showing its terminal in full.
+const fromEnd = (shell) => shell.scrollHeight - shell.scrollTop - shell.clientHeight;
+
+function syncTerminalButton() {
+  const chat = chats.get(activeId);
+  $('to-terminal').hidden = !chat?.shell || fromEnd(chat.shell) < chat.el.offsetHeight;
+}
+
+function backToTerminal(chat) {
+  if (!chat.shell) return;
+  chat.shell.scrollTop = chat.shell.scrollHeight;
+  chat.earlier.atEnd = true;
+}
+
+$('to-terminal').onclick = () => {
+  const chat = chats.get(activeId);
+  if (!chat) return;
+  backToTerminal(chat);
+  chat.term.focus();
+};
+
+// The wheel scrolls the terminal's own buffer first, then the shell, and the other way round on the way back; the terminal never changes size.
+// This listens in the capture phase: xterm 6 scrolls its buffer before it asks attachCustomWheelEventHandler, so that handler cannot hold it back.
+function followTerminal(chat) {
+  const { el, shell, term, earlier } = chat;
+  earlier.atEnd = true;
+  shell.addEventListener('scroll', () => {
+    earlier.atEnd = fromEnd(shell) < 1;
+    syncTerminalButton();
+  });
+  // A resize or reflow keeps a shell that was at the end there.
+  earlier.resize = new ResizeObserver(() => {
+    if (chat.root.hidden) return;
+    if (earlier.atEnd) shell.scrollTop = shell.scrollHeight;
+    syncTerminalButton();
+  });
+  earlier.resize.observe(el);
+  earlier.resize.observe(earlier.panel);
+  el.addEventListener('wheel', (event) => {
+    if (!event.deltaY || event.ctrlKey || event.shiftKey || !term.element.contains(event.target)) return;
+    // The alternate screen has no scrollback, so its viewportY is always 0.
+    if (fromEnd(shell) < 1 && (event.deltaY > 0 || term.buffer.active.viewportY > 0)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const unit = event.deltaMode === 1 ? el.clientHeight / term.rows : event.deltaMode === 2 ? shell.clientHeight : 1;
+    shell.scrollTop += event.deltaY * unit;
+  }, { capture: true, passive: false });
+  term.onKey(() => backToTerminal(chat));
+}
+
+const QUOTE_MAX = 600;
+// One line without control characters, so a quoted transcript cannot end the bracketed paste or send the prompt.
+function quoteOf(text) {
+  const chars = Array.from(text.replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim());
+  return chars.length > QUOTE_MAX ? `${chars.slice(0, QUOTE_MAX).join('')}\u2026` : chars.join('');
+}
+
+function citeEarlier(chat, section, who, text) {
+  if (chat.state !== 'running') return showUndo(t('error.chat-not-live'), null, true);
+  chat.term.paste(`Earlier message (session from ${section.dataset.date || 'an unknown date'}, ${who}): "${quoteOf(text)}" Full transcript: "${section.dataset.path}" `);
+  backToTerminal(chat);
+  chat.term.focus();
+}
+
+function copyEarlier(text) {
+  navigator.clipboard.writeText(text).then(
+    () => showUndo(t('settings.debug.copied'), null, true),
+    (error) => {
+      deck.debugLog('history', `copy failed: ${error}`);
+      showUndo(t('earlier.copy-failed'), null, true);
+    },
+  );
+}
+
+// The earlier session opens as a plain tab, without the history above it.
+async function openEarlier(id) {
+  try {
+    const session = currentIndex?.sessions.find((s) => s.id === id) ?? (await deck.getAllSessions()).find((s) => s.id === id);
+    if (session) return resumeSession(session);
+  } catch (error) {
+    deck.debugLog('history', `${id}: could not open: ${error}`);
+  }
+  showUndo(t('error.transcript-missing'), null, true);
+}
+
+// A right-click, the menu key or Shift+F10 on a message or on selected text; the last two arrive as the same contextmenu event.
+function wireCite(chat, panel) {
+  panel.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    const selection = getSelection();
+    const range = !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+    const selected = range && panel.contains(range.commonAncestorContainer) && range.intersectsNode(event.target) ? selection.toString().trim() : '';
+    const row = event.target.closest('[data-uuid]') ?? (selected ? [...panel.querySelectorAll('[data-uuid]')].find((each) => range.intersectsNode(each)) : null);
+    // A selection outside every message, as in the handoff prompt, belongs to the session around it.
+    const section = (row ?? event.target).closest('.earlier__session');
+    if (!section || (!row && !selected)) return;
+    const text = selected || (row.querySelector('.earlier__text') ?? row).textContent;
+    const who = row?.classList.contains('earlier__msg--user') ? 'You' : 'Claude';
+    openMenu(event.clientX, event.clientY, [
+      { label: t('earlier.cite'), run: () => citeEarlier(chat, section, who, text) },
+      { label: t('earlier.copy'), run: () => copyEarlier(text) },
+      { label: t('earlier.open'), run: () => openEarlier(section.dataset.session) },
+    ], row ?? undefined);
+  });
 }
 
 function earlierStatus(earlier, text, retry) {
@@ -1688,7 +1798,7 @@ async function loadEarlier(chat) {
       following === chat.id && chat.handoffPrompt ? chat.handoffPrompt : deck.sessionTranscript(following, 1).then((next) => next.messages[0]?.text ?? '', () => ''),
     ]);
     const before = shell.scrollHeight;
-    earlier.top.after(earlierSession(session, opening));
+    earlier.top.after(earlierSession(chat.chain[at], session, opening));
     earlier.next = at - 1;
     // The first load shows the terminal in full; later ones add above what is on screen, which stays where it is.
     if (at === chat.chain.length - 1 && !chat.root.hidden) shell.scrollTop = shell.scrollHeight;
@@ -1703,14 +1813,17 @@ async function loadEarlier(chat) {
   }
 }
 
-function earlierSession({ messages, model }, opening) {
+function earlierSession(id, { path, messages, model }, opening) {
   const section = node('div', 'earlier__session');
   const started = messages.find((message) => message.time)?.time;
-  section.append(node('h3', 'earlier__head', [started && resetExact.format(new Date(started)), model].filter(Boolean).join(' \u00b7 ')));
+  const date = started ? resetExact.format(new Date(started)) : '';
+  Object.assign(section.dataset, { session: id, path, date });
+  section.append(node('h3', 'earlier__head', [date, model].filter(Boolean).join(' \u00b7 ')));
   if (!messages.length) section.append(node('p', 'earlier__note', t('earlier.empty')));
   for (const message of messages) {
     const row = node('div', `earlier__msg earlier__msg--${message.role}`);
     row.dataset.uuid = message.uuid ?? '';
+    row.tabIndex = 0;
     if (message.role === 'tool') {
       row.dataset.tip = message.text;
       row.textContent = message.text;
@@ -2031,6 +2144,16 @@ function startChat(cwd, group, space) {
 function resumeSession(session, chain) {
   if (chats.has(session.id)) activate(session.id);
   else openChat({ id: session.id, cwd: session.cwd, name: session.title, resume: true, chain });
+}
+
+// In same-tab mode, a session that continued earlier ones opens with them above it.
+async function openFromSidebar(session) {
+  if (chats.has(session.id) || handoffMode() !== 'same') return resumeSession(session);
+  const chain = await deck.sessionChain(session.id).catch((error) => {
+    deck.debugLog('history', `${session.id}: no chain: ${error}`);
+    return [];
+  });
+  resumeSession(session, chain);
 }
 
 const accountDialog = $('account-dialog');
@@ -2705,6 +2828,7 @@ async function closeChat(id, force = false) {
   if (live) deck.kill(id);
   stopCountdown(chat);
   chat.earlier?.observer.disconnect();
+  chat.earlier?.resize.disconnect();
   chat.term.dispose();
   chat.root.remove();
   fadeOut(chat.tab);
@@ -2840,6 +2964,7 @@ const attachment = (file) => (IMAGE_FILE.test(file) ? `"${file}"` : `@"${file}"`
 function attach(chat, files) {
   if (!files.length || chat.state !== 'running') return;
   chat.term.paste(`${files.map(attachment).join(' ')} `);
+  backToTerminal(chat);
   chat.term.focus();
 }
 
@@ -3235,7 +3360,7 @@ function sessionButton(session) {
     event.preventDefault();
     openOrganize(session);
   };
-  button.onclick = () => resumeSession(session);
+  button.onclick = () => openFromSidebar(session);
   return button;
 }
 
