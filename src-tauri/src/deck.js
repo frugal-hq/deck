@@ -53,12 +53,10 @@
   const send = (channel, args) => {
     invoke(channel, args).catch((error) => console.warn(channel, error));
   };
-  const on = (channel, callback) => {
-    window.__TAURI__.event.listen(channel, (event) => {
-      if (debugOn && !quietEvents.has(channel)) log('event', `${channel} ${brief(event.payload)}`);
-      callback(...event.payload);
-    });
-  };
+  const on = (channel, callback) => window.__TAURI__.event.listen(channel, (event) => {
+    if (debugOn && !quietEvents.has(channel)) log('event', `${channel} ${brief(event.payload)}`);
+    callback(...event.payload);
+  });
   // A chat's output and exit come on its own channel, in order: a string is output, {exit} the exit code.
   const dataCallbacks = [];
   const exitCallbacks = [];
@@ -217,8 +215,8 @@
     setAccountCap: (id, field, value) => invoke('accounts:set-cap', { id, field, value }),
     refreshAccounts: () => invoke('accounts:refresh'),
     onAccounts: (callback) => on('accounts:changed', callback),
-    getSessions: () => invoke('sessions:get'),
-    getAllSessions: () => invoke('sessions:all'),
+    getSessions: (days) => invoke('sessions:get', { days }),
+    getAllSessions: (ids) => invoke('sessions:all', { ids }),
     importSessions: (ids) => invoke('import:sessions', { ids }),
     searchMessages: (query) => invoke('sessions:search', { query }),
     searchAi: (options, query) => invoke('search:ai', { options, query }),
@@ -241,6 +239,7 @@
     runJoins: (options) => invoke('joins:run', { options }),
     clearJoins: () => send('joins:clear'),
     onSessions: (callback) => on('sessions:changed', callback),
+    onSessionProgress: (callback) => on('sessions:progress', callback),
     openLink: (url, cwd) => send('link:open', { url, cwd }),
     windowAction: (action) => send('window:action', { action }),
     onMaximized: (callback) => on('window:maximized', callback),

@@ -1,10 +1,10 @@
 // A session's transcript as readable messages, and the sessions a chat went through before it: the history shown
-// above a chat whose handoff took over its tab. Reads the same files index.rs indexes, archive copies included.
+// above a resumed chat in same-tab mode. Reads the same files index.rs indexes, archive copies included.
 
 use flate2::read::GzDecoder;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -107,27 +107,32 @@ pub async fn session_transcript(id: String, limit: Option<usize>) -> std::result
 }
 
 // The sessions before this one, oldest first, by the same links the sidebar joins chats with.
-fn ancestors(parents: &HashMap<String, String>, id: &str) -> Vec<String> {
+fn ancestors<E>(id: &str, mut parent_of: impl FnMut(&str) -> std::result::Result<Option<String>, E>) -> std::result::Result<Vec<String>, E> {
     let mut seen = HashSet::from([id.to_owned()]);
     let mut chain = Vec::new();
     let mut at = id;
-    while let Some(parent) = parents.get(at).filter(|parent| seen.insert((*parent).clone())) {
-        chain.push(parent.clone());
-        at = parent;
+    while let Some(parent) = parent_of(at)?.filter(|parent| seen.insert(parent.clone())) {
+        chain.push(parent);
+        at = chain.last().unwrap();
     }
     chain.reverse();
-    chain
+    Ok(chain)
 }
 
 #[tauri::command]
 pub async fn sessions_chain(id: String) -> std::result::Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || index::open_read().and_then(|db| index::chat_links(&db)).map(|links| ancestors(&links.parents, &id)).map_err(|e| e.to_string()))
-        .await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        index::open_read().and_then(|db| {
+            let tx = db.unchecked_transaction()?;
+            ancestors(&id, |at| index::session_parent(&tx, at))
+        }).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     const TRANSCRIPT: &str = r#"
 {"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"Fix the <b>login</b> page\n<system-reminder>hook noise</system-reminder>"}}
@@ -168,8 +173,9 @@ not json
     #[test]
     fn transcript_chain_runs_oldest_first_and_stops_on_a_loop() {
         let parents: HashMap<String, String> = [("c", "b"), ("b", "a"), ("a", "c"), ("x", "y")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert_eq!(ancestors(&parents, "c"), vec!["a", "b"]);
-        assert_eq!(ancestors(&parents, "y"), Vec::<String>::new());
-        assert_eq!(ancestors(&parents, "x"), vec!["y"]);
+        let chain = |id| ancestors(id, |at| Ok::<_, ()>(parents.get(at).cloned())).unwrap();
+        assert_eq!(chain("c"), vec!["a", "b"]);
+        assert_eq!(chain("y"), Vec::<String>::new());
+        assert_eq!(chain("x"), vec!["y"]);
     }
 }

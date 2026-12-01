@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use notify::{RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, Manager, State};
 use crate::chat::Chats;
@@ -162,6 +163,35 @@ fn pick_origin(id: &str, hash: &Value, goal: &Value, at: &str, emissions: &[Valu
     else { PickOrigin { parent: None, candidates: top } }
 }
 
+// Older Frugal handoffs can use dated section labels, and do not carry a session ID.
+fn handoff_quote(body: &str, first_prompt: bool) -> Option<String> {
+    let body = trim(body);
+    let body = body.strip_prefix("<pasted_content>").map(trim).unwrap_or(body);
+    let body = body.strip_prefix("<command-message>frugal</command-message>").map(trim).unwrap_or(body);
+    let body = body.strip_prefix("<command-name>/frugal</command-name>").map(trim).unwrap_or(body);
+    let body = body.strip_prefix("<command-args>").map(trim).unwrap_or(body);
+    let body = if let Some(rest) = body.strip_prefix("/frugal").filter(|rest| rest.starts_with(line_end)) { trim(rest) } else { body };
+    if first_prompt && !body.starts_with("Goal:") { return None; }
+    let end = ["</pasted_content", "</command-args"].iter().filter_map(|tag| body.find(tag)).min().unwrap_or(body.len());
+    let mut lines = body[..end].lines().skip_while(|line| !starts(line, "Goal:"));
+    let goal = lines.next()?;
+    if trim(goal.trim_start().strip_prefix("Goal:")?).is_empty() { return None; }
+    let mut fields = 0;
+    let mut quote = vec![collapse_ws(goal)];
+    for line in lines {
+        if starts(line, "```") || starts(line, "Usage:") || starts(line, "User note:") { break; }
+        if fields < 2 && starts(line, ["Done", "Pending"][fields])
+            && line.trim_start().strip_prefix(["Done", "Pending"][fields]).is_some_and(|rest| {
+                rest.starts_with(':') || (rest.starts_with([' ', '(']) && rest.contains(':'))
+            })
+        { fields += 1; }
+        else if fields == 2 && starts(line, "Next step:") { fields += 1; }
+        let line = collapse_ws(line);
+        if !line.is_empty() { quote.push(line); }
+    }
+    (fields == 3).then(|| format!("quote:{}", sha1_hex(quote.join("\n").as_bytes())))
+}
+
 fn context_tokens(usage: &Value) -> Value {
     let sum = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter()
         .filter_map(|k| usage[k].as_f64()).filter(|n| n.is_finite()).fold(0.0, |sum, n| sum + n);
@@ -197,17 +227,18 @@ fn sha1_hex(data: &[u8]) -> String {
 }
 
 fn all(db: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = db.prepare(sql)?;
+    let mut stmt = db.prepare_cached(sql)?;
+    let names: Vec<_> = stmt.column_names().into_iter().map(str::to_owned).collect();
     let rows = stmt.query_map(params, |row| {
         let mut object = serde_json::Map::new();
-        for (i, name) in row.as_ref().column_names().enumerate() {
+        for (i, name) in names.iter().enumerate() {
             let value = match row.get_ref(i)? {
                 rusqlite::types::ValueRef::Null => Value::Null,
                 rusqlite::types::ValueRef::Integer(n) => json!(n),
                 rusqlite::types::ValueRef::Real(n) => json!(n),
                 _ => json!(row.get::<_, String>(i)?),
             };
-            object.insert(name.to_owned(), value);
+            object.insert(name.clone(), value);
         }
         Ok(Value::Object(object))
     })?;
@@ -216,13 +247,19 @@ fn all(db: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::R
 
 pub fn open_index(file: &str) -> Result<Connection> {
     if let Some(parent) = Path::new(file).parent().filter(|p| !p.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
-    let db = Connection::open(file)?;
+    let mut db = Connection::open(file)?;
     // Another instance may hold deck.db: rusqlite already waits 5 s for its lock; WAL lets readers run beside a writer.
     db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 4 { return Ok(db); }
+    let schema = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version = schema.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+    if version >= 4 {
+        schema.commit()?;
+        return Ok(db);
+    }
     // Version 3 added session_text, so every transcript is read again to fill it.
-    let stale = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 3;
-    if stale { db.execute_batch("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS session_text")?; }
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS sessions (
+    if version < 3 { schema.execute_batch("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS session_text; DROP TABLE IF EXISTS session_handoffs")?; }
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     file TEXT NOT NULL,
     size INTEGER NOT NULL,
@@ -236,37 +273,42 @@ pub fn open_index(file: &str) -> Result<Connection> {
     last_at TEXT,
     started_at TEXT,
     handoff_hash TEXT,
-    handoff_goal TEXT
+    handoff_goal TEXT,
+    mtime INTEGER,
+    handoff_quote TEXT
   )"#)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS deck_sessions (id TEXT PRIMARY KEY)")?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_org (
+    // Version 4 keeps cached rows visible and rereads transcripts without a fingerprint to import quoted handoffs.
+    if version == 3 { schema.execute_batch("ALTER TABLE sessions ADD COLUMN mtime INTEGER; ALTER TABLE sessions ADD COLUMN handoff_quote TEXT")?; }
+    schema.execute_batch("CREATE TABLE IF NOT EXISTS deck_sessions (id TEXT PRIMARY KEY)")?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_org (
     session_id TEXT PRIMARY KEY,
     pinned INTEGER NOT NULL,
     space TEXT,
     tags TEXT NOT NULL
   )"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_auto (
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_auto (
     session_id TEXT PRIMARY KEY,
     topic TEXT,
     title TEXT
   )"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_handoffs (
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_handoffs (
     session_id TEXT NOT NULL,
     hash TEXT NOT NULL,
     goal TEXT NOT NULL,
     at TEXT NOT NULL,
     PRIMARY KEY (session_id, hash)
   )"#)?;
-    db.execute_batch(r#"CREATE INDEX IF NOT EXISTS session_handoffs_hash ON session_handoffs (hash)"#)?;
-    db.execute_batch(r#"CREATE INDEX IF NOT EXISTS session_handoffs_goal ON session_handoffs (goal)"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_links (session_id TEXT PRIMARY KEY, parent_id TEXT, origin TEXT NOT NULL)"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_group (session_id TEXT PRIMARY KEY, name TEXT NOT NULL)"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS group_workspace (name TEXT PRIMARY KEY COLLATE NOCASE, workspace TEXT NOT NULL, origin TEXT NOT NULL)"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS workspace_parent (name TEXT PRIMARY KEY COLLATE NOCASE, parent TEXT NOT NULL)"#)?;
-    db.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_archived (session_id TEXT PRIMARY KEY, at TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE INDEX IF NOT EXISTS session_handoffs_hash ON session_handoffs (hash)"#)?;
+    schema.execute_batch(r#"CREATE INDEX IF NOT EXISTS session_handoffs_goal ON session_handoffs (goal)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_links (session_id TEXT PRIMARY KEY, parent_id TEXT, origin TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_group (session_id TEXT PRIMARY KEY, name TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS group_workspace (name TEXT PRIMARY KEY COLLATE NOCASE, workspace TEXT NOT NULL, origin TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS workspace_parent (name TEXT PRIMARY KEY COLLATE NOCASE, parent TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_archived (session_id TEXT PRIMARY KEY, at TEXT NOT NULL)"#)?;
     // Message search: a session's prompts and replies, one row per message. Folds case and accents.
-    db.execute_batch(r#"CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(session_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')"#)?;
-    if stale { db.execute_batch("PRAGMA user_version = 3")?; }
+    schema.execute_batch(r#"CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(session_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')"#)?;
+    schema.execute_batch("PRAGMA user_version = 4")?;
+    schema.commit()?;
     Ok(db)
 }
 
@@ -344,6 +386,7 @@ fn apply_record(row: &mut Value, record: &Value, emissions: &mut Vec<Value>, han
             let block = handoff_block(first_text(content));
             row["handoff_hash"] = json!(block.as_ref().map(|b| &b.hash));
             row["handoff_goal"] = json!(block.as_ref().map(|b| &b.goal));
+            row["handoff_quote"] = json!(first_text(content).as_str().and_then(|body| handoff_quote(body, true)));
         }
     }
     if kind == "user" || kind == "assistant" {
@@ -355,8 +398,12 @@ fn apply_record(row: &mut Value, record: &Value, emissions: &mut Vec<Value>, han
             content.as_array().into_iter().flatten().filter(|b| b["type"] == "text").map(|b| &b["text"]).collect()
         };
         for body in &blocks {
-            if let (Some(block), Some(at)) = (handoff_block(body), record["timestamp"].as_str()) {
+            let Some(at) = record["timestamp"].as_str() else { continue };
+            if let Some(block) = handoff_block(body) {
                 emissions.push(json!({"hash": block.hash, "goal": block.goal, "at": at}));
+            }
+            if let Some(quote) = body.as_str().filter(|body| body.contains("Next step:")).and_then(|body| handoff_quote(body, false)) {
+                emissions.push(json!({"hash": quote, "goal": quote, "at": at}));
             }
         }
         if let Some(handoffs) = handoffs {
@@ -372,22 +419,41 @@ fn apply_record(row: &mut Value, record: &Value, emissions: &mut Vec<Value>, han
     }
 }
 
-pub fn sync_file(db: &Connection, file: &str, mut handoffs: Option<&mut Vec<Value>>) -> Result<bool> {
+fn modified(metadata: &fs::Metadata) -> std::io::Result<i64> {
+    let time = metadata.modified()?;
+    let nanos = match time.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    };
+    Ok(i64::try_from(nanos).map_err(std::io::Error::other)?)
+}
+
+pub fn sync_file(db: &Connection, file: &str, handoffs: Option<&mut Vec<Value>>) -> Result<bool> {
+    let metadata = fs::metadata(file)?;
+    sync_transcript(db, file, metadata.len(), modified(&metadata)?, handoffs, None)
+}
+
+fn sync_transcript(db: &Connection, file: &str, size: u64, mtime: i64, mut handoffs: Option<&mut Vec<Value>>, text_rows: Option<&[i64]>) -> Result<bool> {
     let id = session_id(file);
-    let size = fs::metadata(file)?.len();
     let mut row = all(db, "SELECT * FROM sessions WHERE id = ?", [&id])?.pop().unwrap_or(Value::Null);
-    // An archive copy may by chance be as long as the transcript it replaces, so the size alone does not mean unchanged.
-    if row["file"].as_str() == Some(file) && row["size"].as_u64() == Some(size) { return Ok(false); }
-    // An archive copy is gzipped, so it is always read from the start.
+    let had_row = !row.is_null();
+    let same_file = row["file"].as_str() == Some(file);
+    let old_size = row["size"].as_u64().unwrap_or_default();
+    if same_file && old_size == size && row["mtime"].as_i64() == Some(mtime) { return Ok(false); }
+    // An archive copy is gzipped. A restored live file shares its decoded bytes and offset.
     let copy = archive::is_copy(file);
-    if row.is_null() || copy || size < row["offset"].as_u64().unwrap() {
-        db.execute("DELETE FROM session_handoffs WHERE session_id = ?", [&id])?;
-        if !row.is_null() { db.execute("DELETE FROM session_text WHERE session_id = ?", [&id])?; }
-        row = json!({"id": id, "file": file, "size": size, "offset": 0, "cwd": null, "entrypoint": null, "custom_title": null,
-            "ai_title": null, "first_prompt": null, "turns": 0, "last_at": null, "started_at": null, "handoff_hash": null, "handoff_goal": null});
+    let restored = !copy && !same_file && row["file"].as_str().is_some_and(archive::is_copy);
+    let needs_import = row["mtime"].is_null();
+    let rebuild = needs_import || copy || (same_file && size <= old_size)
+        || (!same_file && !restored) || size < row["offset"].as_u64().unwrap_or_default();
+    if rebuild {
+        // Replaying an existing transcript must not offer yesterday's handoffs again.
+        if had_row { handoffs = None; }
+        row = json!({"id": id, "file": file, "offset": 0, "cwd": null, "entrypoint": null, "custom_title": null,
+            "ai_title": null, "first_prompt": null, "turns": 0, "last_at": null, "started_at": null,
+            "handoff_hash": null, "handoff_goal": null, "handoff_quote": null});
     }
-    // A transcript restored from its copy holds the same bytes, so reading goes on from the copy's offset.
-    if archive::is_copy(row["file"].as_str().unwrap_or_default()) { row["file"] = json!(file); }
+    row["file"] = json!(file);
     row["size"] = json!(size);
     let mut emissions = Vec::new();
     let mut texts = Vec::new();
@@ -404,30 +470,66 @@ pub fn sync_file(db: &Connection, file: &str, mut handoffs: Option<&mut Vec<Valu
         read_lines(reader, start, on_line)?
     };
     row["offset"] = json!(offset);
-    db.execute(r#"INSERT OR REPLACE INTO sessions (id, file, size, offset, cwd, entrypoint, custom_title, ai_title, first_prompt, turns, last_at, started_at, handoff_hash, handoff_goal)
-    VALUES (:id, :file, :size, :offset, :cwd, :entrypoint, :custom_title, :ai_title, :first_prompt, :turns, :last_at, :started_at, :handoff_hash, :handoff_goal)"#, named_params! {
-        ":id": row["id"].as_str(), ":file": row["file"].as_str(), ":size": row["size"].as_i64(), ":offset": row["offset"].as_i64(),
-        ":cwd": row["cwd"].as_str(), ":entrypoint": row["entrypoint"].as_str(), ":custom_title": row["custom_title"].as_str(),
-        ":ai_title": row["ai_title"].as_str(), ":first_prompt": row["first_prompt"].as_str(), ":turns": row["turns"].as_i64(),
-        ":last_at": row["last_at"].as_str(), ":started_at": row["started_at"].as_str(), ":handoff_hash": row["handoff_hash"].as_str(),
-        ":handoff_goal": row["handoff_goal"].as_str()
-    })?;
-    let mut save = db.prepare("INSERT OR IGNORE INTO session_handoffs (session_id, hash, goal, at) VALUES (?, ?, ?, ?)")?;
-    for e in emissions { save.execute(params![id, e["hash"].as_str(), e["goal"].as_str(), e["at"].as_str()])?; }
-    let mut add = db.prepare_cached("INSERT INTO session_text (session_id, body) VALUES (?, ?)")?;
-    for text in texts { add.execute(params![id, text])?; }
+    db.execute_batch("SAVEPOINT sync_transcript")?;
+    let saved = (|| -> rusqlite::Result<()> {
+        if rebuild && had_row {
+            db.execute("DELETE FROM session_handoffs WHERE session_id = ?", [&id])?;
+            remove_session_text(db, &id, text_rows.filter(|_| needs_import))?;
+        }
+        db.prepare_cached(r#"INSERT OR REPLACE INTO sessions (id, file, size, offset, cwd, entrypoint, custom_title, ai_title, first_prompt, turns, last_at, started_at, handoff_hash, handoff_goal, mtime, handoff_quote)
+    VALUES (:id, :file, :size, :offset, :cwd, :entrypoint, :custom_title, :ai_title, :first_prompt, :turns, :last_at, :started_at, :handoff_hash, :handoff_goal, :mtime, :handoff_quote)"#)?.execute(named_params! {
+            ":id": row["id"].as_str(), ":file": row["file"].as_str(), ":size": row["size"].as_i64(), ":offset": row["offset"].as_i64(),
+            ":cwd": row["cwd"].as_str(), ":entrypoint": row["entrypoint"].as_str(), ":custom_title": row["custom_title"].as_str(),
+            ":ai_title": row["ai_title"].as_str(), ":first_prompt": row["first_prompt"].as_str(), ":turns": row["turns"].as_i64(),
+            ":last_at": row["last_at"].as_str(), ":started_at": row["started_at"].as_str(), ":handoff_hash": row["handoff_hash"].as_str(),
+            ":handoff_goal": row["handoff_goal"].as_str(), ":mtime": mtime, ":handoff_quote": row["handoff_quote"].as_str()
+        })?;
+        let mut save = db.prepare_cached("INSERT OR IGNORE INTO session_handoffs (session_id, hash, goal, at) VALUES (?, ?, ?, ?)")?;
+        for e in emissions { save.execute(params![id, e["hash"].as_str(), e["goal"].as_str(), e["at"].as_str()])?; }
+        let mut add = db.prepare_cached("INSERT INTO session_text (session_id, body) VALUES (?, ?)")?;
+        for text in texts { add.execute(params![id, text])?; }
+        Ok(())
+    })();
+    if saved.is_err() { db.execute_batch("ROLLBACK TO sync_transcript; RELEASE sync_transcript")?; }
+    saved?;
+    db.execute_batch("RELEASE sync_transcript")?;
     Ok(true)
 }
 
-pub fn remove_session(db: &Connection, file: &str) -> Result<()> {
+fn remove_session_text(db: &Connection, id: &str, text_rows: Option<&[i64]>) -> rusqlite::Result<()> {
+    if let Some(rows) = text_rows {
+        let mut delete = db.prepare_cached("DELETE FROM session_text WHERE rowid = ? AND session_id = ?")?;
+        for rowid in rows { delete.execute(params![rowid, id])?; }
+    } else {
+        db.execute("DELETE FROM session_text WHERE session_id = ?", [id])?;
+    }
+    Ok(())
+}
+
+fn remove_session(db: &Connection, file: &str, text_rows: Option<&[i64]>) -> Result<()> {
     let id = session_id(file);
     db.execute("DELETE FROM session_handoffs WHERE session_id = ?", [&id])?;
-    db.execute("DELETE FROM session_text WHERE session_id = ?", [&id])?;
+    remove_session_text(db, &id, text_rows)?;
     db.execute("DELETE FROM sessions WHERE id = ?", [&id])?;
     Ok(())
 }
 
-pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, usize)) -> Result<()> {
+pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, usize)) -> Result<bool> {
+    let mut known = db.prepare("SELECT id, file, size, mtime FROM sessions")?;
+    let known: HashMap<String, (String, i64, Option<i64>)> = known.query_map([], |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+    })?.collect::<rusqlite::Result<_>>()?;
+    // FTS does not index its session_id column. During migration, read the row IDs once.
+    let text_rows = if known.values().any(|(_, _, mtime)| mtime.is_none()) {
+        let mut rows = HashMap::<String, Vec<i64>>::new();
+        let mut query = db.prepare("SELECT session_id, rowid FROM session_text")?;
+        for row in query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, rowid) = row?;
+            rows.entry(id).or_default().push(rowid);
+        }
+        Some(rows)
+    } else { None };
+    let text_rows_of = |id: &str| text_rows.as_ref().map(|rows| rows.get(id).map(Vec::as_slice).unwrap_or_default());
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     for root in roots.iter().filter(|r| Path::new(r).exists()) {
@@ -438,15 +540,28 @@ pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, u
                 let entry = entry?;
                 let file = entry.path().to_string_lossy().into_owned();
                 if !entry.file_type()?.is_file() || !(file.ends_with(".jsonl") || archive::is_copy(&file)) || !seen.insert(session_id(&file)) { continue; }
-                files.push(file);
+                files.push((file, entry));
             }
         }
     }
     let total = files.len();
     on_batch(0, total);
+    let mut changed = false;
     let mut tx = db.unchecked_transaction()?;
-    for (i, file) in files.iter().enumerate() {
-        let _ = sync_file(&tx, file, None);
+    for (i, (file, entry)) in files.into_iter().enumerate() {
+        if let Ok((size, mtime)) = entry.metadata().and_then(|metadata| Ok((metadata.len(), modified(&metadata)?))) {
+            let id = session_id(&file);
+            let same = known.get(&id).is_some_and(|(path, old_size, old_mtime)| {
+                path == &file && u64::try_from(*old_size).ok() == Some(size) && *old_mtime == Some(mtime)
+            });
+            if !same {
+                match sync_transcript(&tx, &file, size, mtime, None, text_rows_of(&id)) {
+                    Ok(updated) => changed |= updated,
+                    Err(error) if is_busy(&*error) => return Err(error),
+                    Err(error) => crate::debug_log!("index", "Could not index {file}: {error}"),
+                }
+            }
+        }
         let done = i + 1;
         if done.is_multiple_of(BATCH) {
             tx.commit()?;
@@ -454,12 +569,15 @@ pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, u
             tx = db.unchecked_transaction()?;
         }
     }
-    for row in all(&tx, "SELECT id, file FROM sessions", [])? {
-        if !seen.contains(row["id"].as_str().unwrap()) { remove_session(&tx, row["file"].as_str().unwrap())?; }
+    for (id, (file, _, _)) in known {
+        if !seen.contains(&id) {
+            remove_session(&tx, &file, text_rows_of(&id))?;
+            changed = true;
+        }
     }
     tx.commit()?;
     on_batch(total, total);
-    Ok(())
+    Ok(changed)
 }
 
 // Sessions whose messages hold every word, each word anywhere in the session and matched as a prefix.
@@ -499,13 +617,35 @@ pub struct ChatLinks {
     pub ambiguous: Vec<(String, Vec<String>)>,
 }
 
+fn detected_origin(db: &Connection, row: &Value) -> Result<PickOrigin> {
+    let id = row["id"].as_str().unwrap();
+    let at = row["started_at"].as_str().unwrap();
+    if let Some(quote) = row["quote"].as_str() {
+        let mut query = db.prepare_cached("SELECT DISTINCT session_id FROM session_handoffs JOIN sessions ON id = session_id WHERE hash = ? AND at < ? AND id <> ?")?;
+        let mut candidates: Vec<String> = query.query_map(params![quote, at, id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        return Ok(if candidates.len() == 1 { PickOrigin { parent: candidates.pop(), candidates } }
+            else { PickOrigin { parent: None, candidates } });
+    }
+    let emissions = all(db, "SELECT session_id, hash, goal, at FROM session_handoffs WHERE hash = ? OR goal = ?", params![row["hash"].as_str(), row["goal"].as_str()])?;
+    Ok(pick_origin(id, &row["hash"], &row["goal"], at, &emissions))
+}
+
+const ORIGIN_ROWS: &str = "SELECT id, handoff_hash AS hash, handoff_goal AS goal, handoff_quote AS quote, started_at FROM sessions WHERE (handoff_hash IS NOT NULL OR handoff_quote IS NOT NULL) AND started_at IS NOT NULL";
+
+pub fn session_parent(db: &Connection, id: &str) -> Result<Option<String>> {
+    let override_link: Option<Option<String>> = db.prepare_cached("SELECT parent_id FROM session_links WHERE session_id = ?")?
+        .query_row([id], |r| r.get(0)).optional()?;
+    if let Some(parent) = override_link { return Ok(parent); }
+    let Some(row) = all(db, &format!("{ORIGIN_ROWS} AND id = ?"), [id])?.pop() else { return Ok(None) };
+    Ok(detected_origin(db, &row)?.parent)
+}
+
 pub fn chat_links(db: &Connection) -> Result<ChatLinks> {
     let mut parents = HashMap::new();
     let mut ambiguous = Vec::new();
-    for row in all(db, "SELECT id, handoff_hash AS hash, handoff_goal AS goal, started_at FROM sessions WHERE handoff_hash IS NOT NULL AND started_at IS NOT NULL", [])? {
+    for row in all(db, ORIGIN_ROWS, [])? {
         let id = row["id"].as_str().unwrap();
-        let emissions = all(db, "SELECT session_id, hash, goal, at FROM session_handoffs WHERE hash = ? OR goal = ?", params![row["hash"].as_str(), row["goal"].as_str()])?;
-        let origin = pick_origin(id, &row["hash"], &row["goal"], row["started_at"].as_str().unwrap(), &emissions);
+        let origin = detected_origin(db, &row)?;
         if let Some(parent) = origin.parent { parents.insert(id.to_owned(), parent); }
         else if !origin.candidates.is_empty() { ambiguous.push((id.to_owned(), origin.candidates)); }
     }
@@ -558,8 +698,8 @@ pub fn list_index(db: &Connection) -> Result<Value> {
         row["tags"] = serde_json::from_str(row["tags"].as_str().unwrap())?;
         sessions.push(row);
     }
-    let listed: HashMap<_, _> = sessions.iter().map(|s| (s["id"].as_str().unwrap().to_owned(),
-        json!({"id": s["id"], "title": s["title"], "cwd": s["cwd"], "lastAt": s["lastAt"]}))).collect();
+    let listed: HashMap<_, _> = sessions.iter().map(|s| (s["id"].as_str().unwrap().to_owned(), s)).collect();
+    let brief = |s: &Value| json!({"id": s["id"], "title": s["title"], "cwd": s["cwd"], "lastAt": s["lastAt"]});
     let ChatLinks { mut parents, ambiguous } = chat_links(db)?;
     let mut unresolved = Vec::new();
     for (id, candidates) in ambiguous {
@@ -567,17 +707,18 @@ pub fn list_index(db: &Connection) -> Result<Value> {
         let kept: Vec<_> = candidates.into_iter().filter(|id| listed.contains_key(id)).collect();
         if kept.len() == 1 { parents.insert(id, kept[0].clone()); }
         else if !kept.is_empty() {
-            let mut entry = info.clone();
-            entry["candidates"] = json!(kept.iter().map(|id| &listed[id]).collect::<Vec<_>>());
+            let mut entry = brief(info);
+            entry["candidates"] = json!(kept.iter().map(|id| brief(listed[id])).collect::<Vec<_>>());
             unresolved.push(entry);
         }
     }
+    let listed_ids: HashSet<_> = listed.into_keys().collect();
     for session in &mut sessions {
         let id = session["id"].as_str().unwrap().to_owned();
-        session["parentId"] = json!(parents.get(&id).filter(|p| listed.contains_key(*p)));
+        session["parentId"] = json!(parents.get(&id).filter(|p| listed_ids.contains(*p)));
         let mut seen = HashSet::from([id.clone()]);
         let mut at = id;
-        while let Some(next) = parents.get(&at).filter(|p| listed.contains_key(*p) && seen.insert((*p).clone())) { at = next.clone(); }
+        while let Some(next) = parents.get(&at).filter(|p| listed_ids.contains(*p) && seen.insert((*p).clone())) { at = next.clone(); }
         session["chatId"] = json!(at);
     }
     let workspaces: serde_json::Map<_, _> = all(db, "SELECT name, workspace FROM group_workspace", [])?.into_iter()
@@ -586,8 +727,10 @@ pub fn list_index(db: &Connection) -> Result<Value> {
         .map(|r| (r["name"].as_str().unwrap().to_owned(), r["parent"].clone())).collect();
     let model_workspaces: i64 = db.query_row("SELECT COUNT(*) AS n FROM group_workspace WHERE origin = 'model'", [], |r| r.get(0))?;
     let model_joins: i64 = db.query_row("SELECT COUNT(*) AS n FROM session_links WHERE origin = 'model'", [], |r| r.get(0))?;
-    Ok(json!({"workspaces": workspaces, "workspaceParents": workspace_parents, "modelWorkspaces": model_workspaces,
-        "sessions": sessions, "ambiguous": unresolved, "modelJoins": model_joins}))
+    let mut index = json!({"workspaces": workspaces, "workspaceParents": workspace_parents, "modelWorkspaces": model_workspaces,
+        "ambiguous": unresolved, "modelJoins": model_joins});
+    index["sessions"] = Value::Array(sessions);
+    Ok(index)
 }
 
 // What list_index shows, plus sessions run in the temp folder.
@@ -841,12 +984,13 @@ const DEBOUNCE: Duration = Duration::from_secs(1);
 pub struct Index {
     state: Mutex<Value>,
     jobs: Mutex<Option<mpsc::Sender<Msg>>>,
+    sidebar_days: AtomicU64,
 }
 
 impl Default for Index {
     fn default() -> Self {
         let state = json!({ "indexing": true, "sessions": [], "error": null, "ambiguous": [], "modelJoins": 0, "workspaces": {}, "workspaceParents": {}, "modelWorkspaces": 0 });
-        Index { state: Mutex::new(state), jobs: Mutex::new(None) }
+        Index { state: Mutex::new(state), jobs: Mutex::new(None), sidebar_days: AtomicU64::new(7) }
     }
 }
 
@@ -910,7 +1054,7 @@ fn workspaces_of(index: &Value, space: &Value, topic: Option<&str>, folder: &str
     chain
 }
 
-fn sidebar(index: &Value, live: impl Fn(&str) -> bool) -> Value {
+fn sidebar(index: &Value, since: Option<&str>, live: impl Fn(&str) -> bool) -> Value {
     let sessions = index["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut early = |key: String| {
@@ -921,15 +1065,21 @@ fn sidebar(index: &Value, live: impl Fn(&str) -> bool) -> Value {
     // Archived sessions show in the Archived view, unless open.
     let sessions: Vec<&Value> = sessions.iter().filter(|s| s["archived"] != true || live(s["id"].as_str().unwrap_or_default())).collect();
     let mut chats = HashSet::new();
-    for (i, s) in sessions.iter().enumerate() {
+    let mut recent = 0;
+    for s in &sessions {
+        let open = live(s["id"].as_str().unwrap_or_default());
+        let pinned = s["pinned"] == true;
+        if since.is_some_and(|since| s["lastAt"].as_str().is_none_or(|at| at < since)) && !open && !pinned { continue; }
         let topic = early(format!("t:{}", s["topic"].as_str().unwrap_or_default()));
         let folder = early(format!("f:{}", s["cwd"].as_str().unwrap_or_default()));
         let organized = s["pinned"] == true || s["space"].as_str().is_some_and(|space| !space.is_empty()) || s["tags"].as_array().is_some_and(|tags| !tags.is_empty());
-        if topic || folder || i < SIDEBAR_LIMIT || organized || live(s["id"].as_str().unwrap_or_default()) {
+        if topic || folder || recent < SIDEBAR_LIMIT || organized || open {
             chats.insert(s["chatId"].as_str().unwrap_or_default());
         }
+        recent += 1;
     }
     let mut out: serde_json::Map<_, _> = index.as_object().into_iter().flatten().filter(|(key, _)| *key != "sessions").map(|(k, v)| (k.clone(), v.clone())).collect();
+    out.insert("externalCount".into(), json!(index["sessions"].as_array().into_iter().flatten().filter(|s| s["deck"] == false).count()));
     out.insert("sessions".into(), json!(sessions.iter().filter(|s| chats.contains(s["chatId"].as_str().unwrap_or_default())).collect::<Vec<_>>()));
     Value::Object(out)
 }
@@ -937,8 +1087,15 @@ fn sidebar(index: &Value, live: impl Fn(&str) -> bool) -> Value {
 fn sidebar_of(app: &AppHandle) -> Value {
     let chats = app.state::<Chats>();
     let index = app.state::<Index>();
+    let days = index.sidebar_days.load(Ordering::Relaxed);
+    let since = (days != 0).then(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        crate::elevated::iso(now.as_millis().saturating_sub(u128::from(days) * 86_400_000) as u64)
+    });
     let state = index.state.lock().unwrap();
-    sidebar(&state, |id| chats.is_live(id))
+    let mut snapshot = sidebar(&state, since.as_deref(), |id| chats.is_live(id));
+    snapshot["days"] = json!(days);
+    snapshot
 }
 
 // Also sent when the open chats change, so a new chat shows in the sidebar before its first turn is indexed.
@@ -951,15 +1108,14 @@ pub(crate) fn publish(app: &AppHandle, next: Value) {
         let index = app.state::<Index>();
         let mut state = index.state.lock().unwrap();
         state["error"] = Value::Null;
-        for (key, value) in next.as_object().into_iter().flatten() {
-            state[key] = value.clone();
-        }
+        if let Value::Object(next) = next { state.as_object_mut().unwrap().extend(next); }
     }
     changed(app);
 }
 
 fn listed(db: &Connection, indexing: bool) -> Result<Value> {
     let mut index = list_index(db)?;
+    index["cached"] = json!(true);
     index["indexing"] = json!(indexing);
     index["progress"] = Value::Null;
     Ok(index)
@@ -986,19 +1142,6 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
     // Archive copies come after the live roots, so a transcript still on disk wins.
     let names: Vec<String> = roots.iter().cloned().chain(roots.iter().filter_map(|root| archive::mirror(&home, root)))
         .map(|root| root.to_string_lossy().into_owned()).collect();
-    let db = until_free(|| {
-        let db = open_index(&file)?;
-        publish(app, listed(&db, true)?);
-        scan(&db, &names, |done, total| {
-            if let Ok(mut index) = listed(&db, true) {
-                index["progress"] = json!({ "done": done, "total": total });
-                publish(app, index);
-            }
-        })?;
-        Ok(db)
-    }, |error| publish(app, json!({ "indexing": true, "error": error.to_string() })), RETRY)?;
-    publish(app, listed(&db, false)?);
-
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         for path in event.map(|event| event.paths).unwrap_or_default() {
             let _ = jobs.send(Msg::Changed(path));
@@ -1007,6 +1150,27 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
     for root in roots.iter().filter(|root| root.exists()) {
         watcher.watch(root, RecursiveMode::Recursive)?;
     }
+
+    let started = Instant::now();
+    let db = until_free(|| {
+        let db = open_index(&file)?;
+        publish(app, listed(&db, true)?);
+        crate::debug_log!("index", "Cached sidebar ready in {:?}", started.elapsed());
+        let mut last = Instant::now();
+        let changed = scan(&db, &names, |done, total| {
+            if last.elapsed() >= Duration::from_secs(1) && done < total {
+                last = Instant::now();
+                let progress = json!({ "done": done, "total": total });
+                app.state::<Index>().state.lock().unwrap()["progress"] = progress.clone();
+                let _ = app.emit("sessions:progress", [progress]);
+            }
+        })?;
+        if changed { publish(app, listed(&db, false)?); }
+        else { publish(app, json!({ "indexing": false, "progress": null })); }
+        Ok(db)
+    }, |error| publish(app, json!({ "indexing": true, "error": error.to_string() })), RETRY)?;
+    crate::debug_log!("index", "Startup scan and sidebar ready in {:?}", started.elapsed());
+
     // Subagent transcripts live one level deeper and are not sessions.
     let session_file = |path: &Path| path.to_string_lossy().ends_with(".jsonl") && roots.iter().any(|root| path.strip_prefix(root).is_ok_and(|rel| rel.components().count() == 2));
 
@@ -1038,7 +1202,7 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
                     if sync_file(&db, &file, Some(&mut handoffs)).is_err() && !path.exists() {
                         match archive::copy_path(&home, &path).filter(|copy| copy.exists()) {
                             Some(copy) => { sync_file(&db, &copy.to_string_lossy(), None)?; }
-                            None => remove_session(&db, &file)?,
+                            None => remove_session(&db, &file, None)?,
                         }
                     }
                     Ok(())
@@ -1078,13 +1242,20 @@ fn is_busy(error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 #[tauri::command]
-pub fn sessions_get(app: AppHandle) -> Value {
+pub fn sessions_get(app: AppHandle, days: u64) -> Value {
+    let days = if matches!(days, 0 | 7 | 30 | 90) { days } else { 7 };
+    app.state::<Index>().sidebar_days.store(days, Ordering::Relaxed);
     sidebar_of(&app)
 }
 
 #[tauri::command]
-pub fn sessions_all(index: State<Index>) -> Value {
-    index.state.lock().unwrap()["sessions"].clone()
+pub fn sessions_all(index: State<Index>, ids: Option<HashSet<String>>) -> Value {
+    let state = index.state.lock().unwrap();
+    let sessions = &state["sessions"];
+    match ids {
+        None => sessions.clone(),
+        Some(ids) => json!(sessions.as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| ids.contains(id))).collect::<Vec<_>>()),
+    }
 }
 
 #[tauri::command]
@@ -1559,6 +1730,40 @@ mod tests {
         assert_eq!(f.index()["modelJoins"], 0);
     }
 
+    #[test]
+    fn startup_imports_only_an_unambiguous_quoted_handoff() {
+        let mut f = Fixture::new();
+        let block = "Goal: Keep the chat together\nDone 11-04: Indexed the transcript\nPending 11-05, in order: Restore tabs\nNext step: Resume the chat";
+        let reply = |body: &str, at: &str| line(json!({"type": "assistant", "timestamp": at, "message": {"content": body}}));
+        let started = "2026-11-05T00:00:00Z";
+        let sent = "2026-11-05T00:01:00Z";
+        f.write(1, &(f.user("start", started) + &reply(&format!("Here is the handoff.\n{block}\nUsage: before"), sent)));
+        f.write(2, &f.user(&format!("{block}\nUsage: after"), "2026-11-05T00:02:00Z"));
+        f.write(3, &f.user(&block.replace("Restore tabs", "Different work"), "2026-11-05T00:03:00Z"));
+        f.write(4, &(f.user("start", started) + &f.user(block, sent)));
+        f.write(5, &(f.user("start", started) + &reply(block, "2026-11-05T00:04:00Z")));
+        f.scan();
+        f.db.execute_batch("ALTER TABLE sessions DROP COLUMN handoff_quote; ALTER TABLE sessions DROP COLUMN mtime;
+            DELETE FROM session_handoffs WHERE hash LIKE 'quote:%'; PRAGMA user_version = 3;").unwrap();
+        f.db = open_index(f.dir.0.join("nested/deck.db").to_str().unwrap()).unwrap();
+        assert_eq!(f.session(2)["title"], "Keep the chat together");
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), None);
+        f.scan();
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), Some(id(1)));
+        assert_eq!(f.db.query_row("SELECT COUNT(*) FROM session_text WHERE session_id = ?", [id(2)], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(f.session(2)["parentId"], id(1));
+        assert_eq!(session_parent(&f.db, &id(3)).unwrap(), None);
+        assert_eq!(session_parent(&f.db, &id(4)).unwrap(), None);
+        f.append(4, &reply(block, sent));
+        f.sync(4);
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), None);
+        let links = chat_links(&f.db).unwrap();
+        assert!(!links.parents.contains_key(&id(2)));
+        assert!(links.ambiguous.iter().any(|(child, candidates)| child == &id(2) && candidates.len() == 2));
+        save_link(&f.db, &id(2), Some(&id(1)), "user", &mut None).unwrap();
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), Some(id(1)));
+    }
+
     // indexer.check.js:181-186: 4 assertions ported.
     #[test]
     fn user_link_overrides_and_undo_restores_auto_join() {
@@ -1638,7 +1843,7 @@ mod tests {
         assert_eq!(f.index()["modelWorkspaces"], 0);
         assert!(save_workspace(&f.db, Some("SUPPORT"), Some("  ")).unwrap());
         assert_eq!(f.index()["workspaces"], json!({"plan": "User"}));
-        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 3);
+        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 4);
         f.write("a", &f.user("alpha", "2026-05-01T00:00:00Z"));
         f.write("b", &f.user("beta", "2026-05-02T00:00:00Z"));
         f.write("c", &f.user("gamma", "2026-05-03T00:00:00Z"));
@@ -2032,6 +2237,39 @@ mod tests {
     }
 
     #[test]
+    fn startup_skips_unchanged_files_but_indexes_same_size_rewrites() {
+        let f = Fixture::new();
+        let at = "2026-11-05T00:00:00Z";
+        f.write(1, &f.user("first", at));
+        let root = f.dir.0.join("projects").to_string_lossy().into_owned();
+        assert!(scan(&f.db, std::slice::from_ref(&root), |_, _| {}).unwrap());
+        assert!(!scan(&f.db, std::slice::from_ref(&root), |_, _| {}).unwrap());
+        f.write(1, &f.user("later", at));
+        let file = fs::OpenOptions::new().write(true).open(f.file(1)).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(2)).unwrap();
+        assert!(scan(&f.db, std::slice::from_ref(&root), |_, _| {}).unwrap());
+        assert_eq!(f.session(1)["title"], "later");
+        assert!(search_text(&f.db, "first").unwrap().is_empty());
+        assert!(!scan(&f.db, &[root], |_, _| {}).unwrap());
+    }
+
+    #[test]
+    fn sidebar_age_keeps_full_chains_and_open_or_pinned_chats() {
+        let known = json!({"sessions": [
+            {"id":"recent", "chatId":"chain", "lastAt":"2026-11-29"},
+            {"id":"chain", "chatId":"chain", "lastAt":"2026-11-11"},
+            {"id":"pinned", "chatId":"pinned", "lastAt":"2026-11-11", "pinned":true},
+            {"id":"open", "chatId":"open", "lastAt":"2026-11-11"},
+            {"id":"older", "chatId":"older", "lastAt":"2026-11-11"}
+        ]});
+        let ids = |since| {
+            sidebar(&known, since, |id| id == "open")["sessions"].as_array().unwrap().iter().map(|s| s["id"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some("2026-11-24")), ["recent", "chain", "pinned", "open"]);
+        assert_eq!(ids(None), ["recent", "chain", "pinned", "open", "older"]);
+    }
+
+    #[test]
     fn migration_reindexes_sessions_preserving_user_tables() {
         let f = Fixture::new();
         f.short();
@@ -2045,7 +2283,7 @@ mod tests {
         f.db.close().unwrap();
         let db = open_index(file.to_str().unwrap()).unwrap();
         assert!(all(&db, "SELECT id, file FROM sessions", []).unwrap().is_empty());
-        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 3);
+        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 4);
         assert_eq!(all(&db, "SELECT session_id, pinned, space, tags FROM session_org", []).unwrap(),
             vec![json!({"session_id": id(1), "pinned": 1, "space": "Work", "tags": "[\"keep\"]"})]);
         assert_eq!(all(&db, "SELECT session_id, name FROM session_group", []).unwrap(), vec![json!({"session_id": id(1), "name": "Manual"})]);
@@ -2087,7 +2325,7 @@ mod tests {
         sessions[526]["tags"] = json!(["t"]);
         sessions[528]["chatId"] = json!("s500");
         sessions[510]["chatId"] = json!("s529");
-        let out = sidebar(&json!({"indexing": false, "sessions": sessions}), |id| id == "s527");
+        let out = sidebar(&json!({"indexing": false, "sessions": sessions}), None, |id| id == "s527");
         let ids: Vec<&str> = out["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
         let dropped = ["s520", "s521", "s522", "s523", "s524"];
         assert_eq!(ids.len(), 525);
@@ -2117,8 +2355,8 @@ mod tests {
         assert_eq!(Path::new(back["file"].as_str().unwrap()), Path::new(&f.file(1)));
         assert!(save_archived(&f.db, &json!([id(1)]), true).unwrap());
         assert_eq!(f.session(1)["archived"], true);
-        assert!(sidebar(&f.index(), |_| false)["sessions"].as_array().unwrap().is_empty());
-        assert_eq!(sidebar(&f.index(), |s| s == id(1))["sessions"].as_array().unwrap().len(), 1, "open stays");
+        assert!(sidebar(&f.index(), None, |_| false)["sessions"].as_array().unwrap().is_empty());
+        assert_eq!(sidebar(&f.index(), None, |s| s == id(1))["sessions"].as_array().unwrap().len(), 1, "open stays");
         assert!(save_archived(&f.db, &json!([id(1)]), false).unwrap());
         assert_eq!(f.session(1)["archived"], false);
         assert!(!save_archived(&f.db, &json!(["x"]), true).unwrap());

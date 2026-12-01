@@ -1738,10 +1738,10 @@ function copyEarlier(text) {
   );
 }
 
-// The earlier session opens as a plain tab, without the history above it.
+// Open the earlier session in its own tab.
 async function openEarlier(id) {
   try {
-    const session = currentIndex?.sessions.find((s) => s.id === id) ?? (await deck.getAllSessions()).find((s) => s.id === id);
+    const session = currentIndex?.sessions.find((s) => s.id === id) ?? (await deck.getAllSessions([id]))[0];
     if (session) return resumeSession(session);
   } catch (error) {
     deck.debugLog('history', `${id}: could not open: ${error}`);
@@ -2146,14 +2146,11 @@ function resumeSession(session, chain) {
   else openChat({ id: session.id, cwd: session.cwd, name: session.title, resume: true, chain });
 }
 
-// In same-tab mode, a session that continued earlier ones opens with them above it.
-async function openFromSidebar(session) {
-  if (chats.has(session.id) || handoffMode() !== 'same') return resumeSession(session);
-  const chain = await deck.sessionChain(session.id).catch((error) => {
-    deck.debugLog('history', `${session.id}: no chain: ${error}`);
+function sessionHistory(id) {
+  return deck.sessionChain(id).catch((error) => {
+    deck.debugLog('history', `${id}: no chain: ${error}`);
     return [];
   });
-  resumeSession(session, chain);
 }
 
 const accountDialog = $('account-dialog');
@@ -2515,6 +2512,23 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space };
   chats.set(id, chat);
   if (shell) showEarlier(chat);
+  else if (resume && chain === undefined && handoffMode() === 'same') {
+    indexReady.then(() => sessionHistory(id)).then((history) => {
+      if (!history.length || chats.get(id) !== chat) return;
+      const focused = el.contains(document.activeElement);
+      const wrapper = node('div', 'chat-scroll');
+      wrapper.hidden = el.hidden;
+      el.before(wrapper);
+      wrapper.append(el);
+      el.hidden = false;
+      chat.root = chat.shell = wrapper;
+      chat.chain = history;
+      showEarlier(chat);
+      syncTerminalButton();
+      if (focused) chat.term.focus();
+      saveOpenChats();
+    });
+  }
   activate(id);
   chat.cols = term.cols;
   chat.rows = term.rows;
@@ -2640,7 +2654,7 @@ async function continueHandoff(chat) {
   const mode = handoffMode();
   const id = crypto.randomUUID();
   // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
-  const chain = mode === 'same' ? [...(chat.chain ?? await deck.sessionChain(chat.id).catch(() => [])), chat.id] : undefined;
+  const chain = mode === 'same' ? [...(chat.chain ?? await sessionHistory(chat.id)), chat.id] : undefined;
   const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt }, chain, linkFrom: chain && chat.id });
   deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}, mode ${mode}`);
   // A failed start keeps the prompt, so nothing typed into it is lost.
@@ -3114,6 +3128,7 @@ const shortDate = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'sho
 const openGroups = new Set();
 let chatsById = new Map();
 let restored = false;
+let restoring = false;
 
 // Tabs that come back on the next start: sessions only, since a sign-in or a chat with no message yet has nothing to resume.
 function saveOpenChats() {
@@ -3130,22 +3145,44 @@ function saveOpenChats() {
 
 const reopensChats = () => localStorage.getItem('reopenChats') !== 'false';
 
-function restoreChats(index) {
-  restored = true;
+async function restoreChats(index) {
+  restoring = true;
   let saved = {};
   try {
     if (reopensChats()) saved = JSON.parse(localStorage.getItem('openChats')) ?? {};
   } catch {}
-  for (const id of Array.isArray(saved.ids) ? saved.ids : []) {
-    const session = index.sessions.find((s) => s.id === id);
+  const ids = Array.isArray(saved.ids) ? saved.ids.filter((id) => typeof id === 'string') : [];
+  const sessions = new Map(index.sessions.map((session) => [session.id, session]));
+  const missing = ids.filter((id) => !sessions.has(id));
+  try {
+    if (missing.length) {
+      for (const session of await deck.getAllSessions(missing)) sessions.set(session.id, session);
+    }
+  } catch (error) {
+    deck.debugLog('history', `Could not restore chats: ${error}`);
+    return;
+  } finally {
+    restoring = false;
+  }
+  if (currentIndex !== index && !currentIndex.indexing && ids.some((id) => !sessions.has(id))) {
+    return restoreChats(currentIndex);
+  }
+  if (index.indexing && ids.some((id) => !sessions.has(id))) return;
+  const active = activeId ?? saved.active;
+  for (const id of ids) {
+    const session = sessions.get(id);
     const chain = saved.chains?.[id];
     if (session) resumeSession(session, Array.isArray(chain) ? chain.filter((earlier) => typeof earlier === 'string') : undefined);
   }
-  if (chats.has(saved.active)) activate(saved.active);
+  if (chats.has(active)) activate(active);
+  restored = true;
   saveOpenChats();
 }
 let drawnSignature = '';
 let currentIndex;
+let resolveIndexReady;
+const indexReady = new Promise((resolve) => { resolveIndexReady = resolve; });
+const sidebarDays = () => ['7', '30', '90', '0'].find((days) => days === localStorage.getItem('sidebarDays')) ?? '7';
 const NO_TOPIC = 'No topic';
 let sessionView = localStorage.getItem('sessionView') === 'topics' ? 'topics' : 'folders';
 
@@ -3360,7 +3397,7 @@ function sessionButton(session) {
     event.preventDefault();
     openOrganize(session);
   };
-  button.onclick = () => openFromSidebar(session);
+  button.onclick = () => resumeSession(session);
   return button;
 }
 
@@ -3687,7 +3724,21 @@ let spaceNames = [];
 let spaceOptions = [];
 let groupNames = [];
 
+function drawIndexStatus(index) {
+  const status = indexStatus(index);
+  $('index-status').hidden = !status;
+  $('index-status').textContent = status;
+  const progress = $('index-progress');
+  progress.hidden = !(index.indexing && index.progress?.total);
+  if (!progress.hidden) {
+    progress.max = index.progress.total;
+    progress.value = index.progress.done;
+  }
+}
+
 function renderSessions(index) {
+  const first = index.cached && !currentIndex?.cached;
+  const started = first ? performance.now() : null;
   currentIndex = index;
   for (const chat of chats.values()) {
     const session = chat.linkFrom && index.sessions.find((s) => s.id === chat.id);
@@ -3704,24 +3755,17 @@ function renderSessions(index) {
   }
   if (!index.indexing && !index.error && localStorage.getItem('externalImported') === null) {
     localStorage.setItem('externalImported', 'true');
-    const ids = index.sessions.filter((s) => !s.deck).map((s) => s.id);
-    if (localStorage.getItem('showExternal') !== 'false' && ids.length) {
-      deck.importSessions(ids).catch((error) => deck.debugLog('index', `Could not import external sessions: ${error}`));
+    if (localStorage.getItem('showExternal') !== 'false' && index.externalCount) {
+      deck.getAllSessions().then((sessions) => deck.importSessions(sessions.filter((s) => !s.deck).map((s) => s.id)))
+        .catch((error) => deck.debugLog('index', `Could not import external sessions: ${error}`));
     }
   }
-  if (!restored && !index.indexing) restoreChats(index);
-  const status = indexStatus(index);
-  $('index-status').hidden = !status;
-  $('index-status').textContent = status;
-  const progress = $('index-progress');
-  progress.hidden = !(index.indexing && index.progress?.total);
-  if (!progress.hidden) {
-    progress.max = index.progress.total;
-    progress.value = index.progress.done;
-  }
+  if (!index.indexing) resolveIndexReady();
+  if ((index.cached || !index.indexing) && !restored && !restoring) restoreChats(index);
+  drawIndexStatus(index);
 
   // Transcripts change every second during a turn; rebuilding only when the list changes keeps focus and scroll.
-  const signature = `${sessionView}\n${index.indexing}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${shortDate.format(new Date(s.lastAt))}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
+  const signature = `${sessionView}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${shortDate.format(new Date(s.lastAt))}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
   if (signature === drawnSignature) {
     updateExternalCount();
     return;
@@ -3771,6 +3815,7 @@ function renderSessions(index) {
   if (focused) $('groups').querySelector(`[data-session="${focused}"]`)?.focus();
   render();
   updateExternalCount();
+  if (first) deck.debugLog('index', `Cached sidebar rendered ${index.sessions.length} sessions in ${Math.round(performance.now() - started)} ms`);
 }
 
 const palette = $('palette');
@@ -4708,7 +4753,7 @@ async function suggestPerf() {
 perfSuggestButton.onclick = suggestPerf;
 
 function updateExternalCount() {
-  const n = currentIndex?.sessions.filter((s) => !s.deck).length ?? 0;
+  const n = currentIndex?.externalCount ?? 0;
   $('settings-external-count').textContent = n ? tp('settings.general.external.remaining', n) : t('settings.general.external.all');
   $('settings-import-external').disabled = n === 0;
 }
@@ -4744,6 +4789,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-volume').value = notifyVolume();
   $('settings-volume-value').value = t('common.percent', { percent: notifyVolume() });
   $('settings-group-limit').value = groupLimit();
+  $('settings-sidebar-days').value = sidebarDays();
   $('settings-debug').checked = localStorage.getItem('debugLog') === 'true';
   debugConsole.replaceChildren();
   showDebugLines(await deck.debugLines());
@@ -4848,6 +4894,10 @@ $('settings-group-limit').onchange = (event) => {
   localStorage.setItem('groupLimit', value);
   drawnSignature = '';
   if (currentIndex) renderSessions(currentIndex);
+};
+$('settings-sidebar-days').onchange = (event) => {
+  localStorage.setItem('sidebarDays', event.target.value);
+  loadSidebar();
 };
 $('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
 $('settings-handoff-auto').onchange = (event) => {
@@ -5826,9 +5876,9 @@ checkVoice();
 $('settings-voice-language').onchange = (event) => localStorage.setItem('voiceLanguage', event.target.value);
 $('settings-frugal').onchange = (event) => localStorage.setItem('startWithFrugal', event.target.checked);
 $('settings-import-external').onclick = async () => {
-  const ids = currentIndex?.sessions.filter((s) => !s.deck).map((s) => s.id) ?? [];
   $('settings-import-external').disabled = true;
   try {
+    const ids = (await deck.getAllSessions()).filter((s) => !s.deck).map((s) => s.id);
     await deck.importSessions(ids);
     const count = ids.length;
     showStatus('import-status', tp('settings.general.external.imported', count));
@@ -6810,8 +6860,25 @@ function drawMaximizeButton(maximized) {
 }
 drawMaximizeButton(false);
 deck.onMaximized(drawMaximizeButton);
-deck.onSessions(renderSessions);
-deck.getSessions().then(renderSessions);
+let sidebarUpdates = 0;
+function loadSidebar() {
+  const update = ++sidebarUpdates;
+  deck.getSessions(Number(sidebarDays())).then((index) => {
+    if (update === sidebarUpdates) renderSessions(index);
+  }).catch((error) => {
+    if (update === sidebarUpdates) drawIndexStatus({ sessions: [], error: String(error) });
+  });
+}
+deck.onSessionProgress((progress) => {
+  if (!currentIndex?.indexing) return;
+  currentIndex.progress = progress;
+  drawIndexStatus(currentIndex);
+});
+deck.onSessions((index) => {
+  if (index.days !== Number(sidebarDays())) return;
+  sidebarUpdates++;
+  renderSessions(index);
+}).then(loadSidebar, loadSidebar);
 
 // One shared popover: it renders in the top layer, so the sidebar and dialogs cannot clip it.
 const tooltip = $('tooltip');
