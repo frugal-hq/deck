@@ -3,6 +3,7 @@ import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs'
 import { matchSessions } from './palette.mjs';
 import { groupChats, buildTree } from './chats.mjs';
 import { parseMarkdown } from './markdown.mjs';
+import { catalog, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage } from './i18n.mjs';
@@ -741,20 +742,75 @@ function groupModels(models) {
   return groups;
 }
 
-// An OpenCode account's models, one muted line per provider.
-function modelsRow(account) {
-  const box = node('div', 'account__models');
-  for (const [provider, names] of groupModels(account.models ?? [])) {
-    box.append(node('span', 'account__detail', t('common.label-value', { label: provider, value: names.join(', ') })));
+// The last list `opencode models` returned, shared by the pickers and the accounts list; null until one succeeds.
+let opencodeListed = null;
+let opencodeListing = null;
+let opencodeAsked = false;
+
+function listOpencodeModels(force = false) {
+  if (!force && opencodeListed) return Promise.resolve(opencodeListed);
+  if (!force && opencodeListing) return opencodeListing;
+  opencodeAsked = true;
+  opencodeListing = deck.opencodeModels(force)
+    .then((models) => { opencodeListed = models; drawAccounts(); return models; })
+    .finally(() => { opencodeListing = null; });
+  return opencodeListing;
+}
+
+
+// A model's data policy badge and benchmark score, where the catalog knows them.
+function modelFacts(id) {
+  const { policy, benchmark } = catalog.models[id] ?? {};
+  const facts = policy ? [node('span', `tag ${policy === 'trains' ? 'tag--warn' : 'tag--cause'}`, t(`account.models.policy.${policy}`))] : [];
+  if (benchmark) {
+    const link = Object.assign(node('a', 'model-score', t('common.label-value', { label: benchmark.name, value: benchmark.score })), { href: benchmark.source });
+    link.dataset.tip = benchmark.source;
+    link.onclick = (event) => { event.preventDefault(); openLink(benchmark.source); };
+    facts.push(link);
   }
-  return box;
+  return facts;
+}
+
+// Accounts whose model list is expanded; the rows are redrawn often.
+const openModels = new Set();
+
+// An OpenCode account's models behind a disclosure: one muted line per provider, then each model's availability, data policy and score.
+function modelsRow(account) {
+  const models = account.models ?? [];
+  const gone = new Set(unavailableModels(models, opencodeListed));
+  const details = node('details', 'account__models');
+  details.open = openModels.has(account.id);
+  details.ontoggle = () => { details.open ? openModels.add(account.id) : openModels.delete(account.id); };
+  const summary = node('summary');
+  summary.dataset.models = account.id;
+  const lines = node('span', 'account__lines');
+  for (const [provider, names] of groupModels(models)) {
+    const [before, after] = t('common.label-value', { label: provider, value: '\n' }).split('\n');
+    const line = node('span', 'account__detail');
+    line.append(before, ...names.flatMap((name, index) => {
+      const shown = gone.has(`${provider}/${name}`) ? node('span', 'is-gone', name) : name;
+      return index ? [', ', shown] : [shown];
+    }), after);
+    lines.append(line);
+  }
+  if (gone.size) lines.append(node('span', 'account__detail account__gone', t('common.label-value', { label: [...gone].join(', '), value: t('account.models.gone') })));
+  summary.append(disclosure(), lines);
+  const list = node('ul', 'account__list');
+  list.append(...models.map((id) => {
+    const item = node('li', 'model-line');
+    item.append(node('span', gone.has(id) ? 'model-line__name is-gone' : 'model-line__name', id), ...modelFacts(id));
+    if (gone.has(id)) item.append(node('span', 'model-line__note', t('account.models.gone')));
+    else if (opencodeListed) item.append(node('span', 'account__detail', t('account.models.available')));
+    return item;
+  }));
+  details.append(summary, list);
+  return details;
 }
 
 // The models the installed OpenCode lists, as checkboxes grouped by provider with a filter. The first one picked is the account's default.
 // The backend lists them on start() and again on Refresh, so the picker only shows loading, error and the list.
 function modelPicker(root) {
   const picked = new Set();
-  let models = null;
   let error = '';
   let loading = false;
   let disabled = false;
@@ -769,7 +825,9 @@ function modelPicker(root) {
   list.setAttribute('aria-label', t('account.models.label'));
   const bar = node('div', 'models__bar');
   bar.append(filterField, refresh);
-  root.replaceChildren(node('span', 'models__label', t('account.models.label')), bar, list, node('p', 'models__hint', t('account.models.hint')));
+  const asOf = new Date(`${catalog.asOf}T00:00`).toLocaleDateString(currentLanguage(), { dateStyle: 'medium' });
+  const sources = node('p', 'models__hint', t('account.models.sources', { date: asOf }));
+  root.replaceChildren(node('span', 'models__label', t('account.models.label')), bar, list, node('p', 'models__hint', t('account.models.hint')), sources);
   root.classList.add('models');
 
   function draw() {
@@ -778,20 +836,23 @@ function modelPicker(root) {
     if (loading) return list.replaceChildren(emptyState(t('common.loading')));
     if (error) return list.replaceChildren(emptyState(error, () => load(false)));
     const query = filter.value.trim().toLowerCase();
-    const shown = [...new Set([...(models ?? []), ...picked])].filter((model) => model.toLowerCase().includes(query));
+    const shown = [...new Set([...(opencodeListed ?? []), ...picked])].filter((model) => model.toLowerCase().includes(query));
     if (!shown.length) return list.replaceChildren(emptyState(t(query ? 'account.models.no-match' : 'account.models.empty')));
     list.replaceChildren(...[...groupModels(shown)].map(([provider, names]) => {
       const group = node('div', 'models__group');
       group.setAttribute('role', 'group');
       group.setAttribute('aria-label', provider);
       group.append(node('span', 'models__provider', provider));
-      for (const name of names) {
-        const id = `${provider}/${name}`;
+      const ids = names.map((name) => `${provider}/${name}`);
+      for (const id of provider === 'opencode' ? sortByScore(ids) : ids) {
+        const name = id.slice(provider.length + 1);
         const row = node('label', 'organize__check');
         const box = Object.assign(node('input'), { type: 'checkbox', checked: picked.has(id), disabled });
         box.onchange = () => { box.checked ? picked.add(id) : picked.delete(id); };
         row.append(box, node('span', '', name));
-        group.append(row);
+        const line = node('div', 'model-line');
+        line.append(row, ...(provider === 'opencode' ? modelFacts(id) : []));
+        group.append(line);
       }
       return group;
     }));
@@ -801,7 +862,7 @@ function modelPicker(root) {
     loading = true;
     error = '';
     draw();
-    try { models = await deck.opencodeModels(force); } catch (cause) { error = t('account.models.error', { error: cause?.message ?? String(cause) }); }
+    try { await listOpencodeModels(force); } catch (cause) { error = t('account.models.error', { error: cause?.message ?? String(cause) }); }
     loading = false;
     draw();
   }
@@ -810,7 +871,10 @@ function modelPicker(root) {
   filter.oninput = draw;
   draw();
   return {
-    start() { if (!models && !loading && !error) load(false); },
+    start() {
+      if (loading) return;
+      if (!opencodeListed) { if (!error) load(false); } else if (error) { error = ''; draw(); }
+    },
     selected: () => [...picked],
     // Replaces the selection and clears the filter; the fetched list stays.
     reset(selection = []) { picked.clear(); selection.forEach((model) => picked.add(model)); filter.value = ''; draw(); },
@@ -925,10 +989,12 @@ function accountRow(account, claude, featured) {
   const main = node('div', 'row__main');
   const controls = node('div', 'row__controls');
   const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
+  const defaultGone = account.kind === 'opencode' && unavailableModels((account.models ?? []).slice(0, 1), opencodeListed).length > 0;
+  block.classList.toggle('is-unavailable', defaultGone);
   main.append(accountName(account, [claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age]));
   // Kinds frugal no longer runs (Gemini before its move to API keys) can only be removed.
   const notes = claude ? claudeNotes(account) : !ACCOUNT_KINDS.has(account.kind) ? [t('account.unsupported')]
-    : account.signedIn ? [trainingBlocked(account) ? node('span', 'is-warn', t('account.training-blocked')) : delegateState(account)] : [t('account.signed-out')];
+    : account.signedIn ? [defaultGone ? t('account.models.default-gone') : trainingBlocked(account) ? node('span', 'is-warn', t('account.training-blocked')) : delegateState(account)] : [t('account.signed-out')];
   if (account.kind === 'api' && account.model) notes.unshift(account.model);
   if (notes.length) {
     const meta = node('span', 'row__meta');
@@ -996,10 +1062,14 @@ function drawAccounts() {
   drawAccountStatus($('settings-accounts-state'), accounts.length ? '' : t('account.empty'));
   const ordered = main ? [main, ...accounts.filter((account) => account !== main)] : accounts;
   const kinds = new Set([...ACCOUNT_KINDS.keys(), ...others.map((other) => other.kind)]);
+  // A failed listing marks nothing; the model picker's Retry asks again.
+  if (!opencodeAsked && others.some((other) => other.kind === 'opencode')) listOpencodeModels().catch((error) => console.warn('opencode:models', error));
+  const focused = $('settings-accounts').contains(document.activeElement) ? document.activeElement.dataset.models : null;
   $('settings-accounts').replaceChildren(...[...kinds].flatMap((kind) => {
     const list = kind === 'claude' ? ordered : others.filter((other) => other.kind === kind);
     return list.length ? [kindSection(kind, list.map((account) => accountRow(account, kind === 'claude', account === main)))] : [];
   }));
+  if (focused) $('settings-accounts').querySelector(`[data-models="${CSS.escape(focused)}"]`)?.focus();
   drawOrder();
 }
 
