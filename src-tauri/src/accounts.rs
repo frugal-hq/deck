@@ -82,6 +82,8 @@ impl Accounts {
     pub(crate) fn load(&self) -> Value { read_json(&self.settings_file(), json!({})) }
     pub(crate) fn save(&self, settings: &Value) -> Result<()> { write_json(&self.settings_file(), settings) }
 
+    fn frugal_ids(&self) -> Vec<String> { self.frugal_accounts().iter().filter_map(|e| e["id"].as_str().map(str::to_owned)).collect() }
+
     fn frugal_accounts(&self) -> Vec<Value> {
         let data = read_json(&self.frugal_file(), json!({}));
         let entries = &data["accounts"];
@@ -968,7 +970,12 @@ fn cli_lines(app: &AppHandle, command: &mut Command, stdin: Option<String>, time
     Ok(json!({"code": status?.code().unwrap_or(1), "last": last}))
 }
 
-fn valid_cli_args(args: &[String], stdin: Option<&str>) -> bool {
+#[cfg(test)]
+fn valid_cli_args(args: &[String], stdin: Option<&str>) -> bool { valid_cli_args_with(args, stdin, &[]) }
+
+// A new account needs a valid id; commands on an account also take any id already in accounts.json, whatever its shape.
+fn valid_cli_args_with(args: &[String], stdin: Option<&str>, stored: &[String]) -> bool {
+    let known = |id: &String| valid_id(id) || stored.contains(id);
     let valid = match args.first().map(String::as_str) {
         Some("add") if args.len() >= 3 && valid_id(&args[2]) => match args[1].as_str() {
             "claude" | "codex" | "grok" => args.len() == 3 && stdin.is_none(),
@@ -984,16 +991,16 @@ fn valid_cli_args(args: &[String], stdin: Option<&str>) -> bool {
             },
             _ => false,
         },
-        Some("status" | "login-command" | "remove") => args.len() == 2 && valid_id(&args[1]) && stdin.is_none(),
+        Some("status" | "login-command" | "remove") => args.len() == 2 && known(&args[1]) && stdin.is_none(),
         Some("providers") => args.len() == 1 && stdin.is_none(),
         Some("training") => stdin.is_none() && match &args[1..] {
             [] => true,
             [mode] => mode == "off" || mode == "all",
-            [mode, ids @ ..] => mode == "some" && ids.len() <= 200 && ids.iter().all(|id| valid_id(id)),
+            [mode, ids @ ..] => mode == "some" && ids.len() <= 200 && ids.iter().all(known),
         },
         Some("limit") => stdin.is_none() && match &args[1..] {
-            [id, off] => valid_id(id) && off == "off",
-            [id, usd, period] => valid_id(id) && valid_usd(usd) && valid_period(period),
+            [id, off] => known(id) && off == "off",
+            [id, usd, period] => known(id) && valid_usd(usd) && valid_period(period),
             _ => false,
         },
         _ => false,
@@ -1060,7 +1067,8 @@ pub fn accounts_set_order(accounts: State<Mutex<Accounts>>, mode: String, ids: V
 
 #[tauri::command]
 pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String>) -> std::result::Result<Value, String> {
-    if !valid_cli_args(&args, stdin.as_deref()) { return Err(crate::i18n::t("error.invalid-request", &[]).into()); }
+    let stored = app.state::<Mutex<Accounts>>().lock().unwrap().frugal_ids();
+    if !valid_cli_args_with(&args, stdin.as_deref(), &stored) { return Err(crate::i18n::t("error.invalid-request", &[]).into()); }
     tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
         let script = frugal_script(&app)?;
         // Old add commands opened an external terminal; reject those before registration.
@@ -1111,7 +1119,8 @@ pub async fn opencode_models(refresh: bool) -> std::result::Result<Vec<String>, 
 #[tauri::command]
 pub fn account_set_models(accounts: State<Mutex<Accounts>>, id: String, models: Vec<String>) -> std::result::Result<(), String> {
     let invalid = || crate::i18n::t("error.invalid-request", &[]);
-    if !valid_id(&id) || models.is_empty() || models.len() > 500 || !models.iter().all(|m| valid_opencode_model(m)) { return Err(invalid()); }
+    // The id is checked by finding it in accounts.json below.
+    if models.is_empty() || models.len() > 500 || !models.iter().all(|m| valid_opencode_model(m)) { return Err(invalid()); }
     let mut unique: Vec<&String> = Vec::new();
     for model in &models { if !unique.contains(&model) { unique.push(model); } }
     let file = accounts.lock().unwrap().frugal_file();
@@ -1350,6 +1359,23 @@ pub(crate) mod tests {
         assert!(!valid_cli_args(&a(&["training", "some", "--all"]), None));
         assert!(!valid_cli_args(&a(&["training", "some", "ok", "Bad Id"]), None));
         assert!(!valid_cli_args(&a(&["training", "some", "-x"]), None));
+    }
+
+    #[test]
+    fn stored_ids_of_any_shape_can_be_removed() {
+        let dir = std::env::temp_dir().join(format!("deck-dotted-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".frugal")).unwrap();
+        fs::write(dir.join(".frugal/accounts.json"), r#"{"accounts":[{"id":"oc-glm-5.3-flash","kind":"opencode","model":"opencode/glm-5.3-flash-free"}]}"#).unwrap();
+        let stored = Accounts::new(dir.clone(), dir.join(".codex")).frugal_ids();
+        let _ = fs::remove_dir_all(&dir);
+        let a = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let id = "oc-glm-5.3-flash";
+        for args in [&["remove", id][..], &["status", id], &["login-command", id], &["limit", id, "off"], &["training", "some", id]] {
+            assert!(!valid_cli_args(&a(args), None), "{args:?}");
+            assert!(valid_cli_args_with(&a(args), None, &stored), "{args:?}");
+        }
+        assert!(!valid_cli_args_with(&a(&["remove", "oc-other.id"]), None, &stored));
+        assert!(!valid_cli_args_with(&a(&["add", "grok", "new.id"]), None, &stored));
     }
 
     #[test]
