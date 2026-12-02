@@ -326,7 +326,7 @@ pub async fn tasks_all(app: AppHandle) -> Vec<Value> {
 
 fn job_task(job: &Value, now: f64) -> Value {
     let start = job["start"].as_f64();
-    let status = if job["status"] == "running" && start.is_some_and(|start| now / 1000.0 - start > STALE_S) { json!("failed") } else { job["status"].clone() };
+    let status = if job["status"] == "running" && start.is_some_and(|start| now / 1000.0 - start > STALE_S) { json!("interrupted") } else { job["status"].clone() };
     let mut task = Map::new();
     task.insert("name".into(), job["id"].clone());
     // JSON.stringify drops undefined fields, so a field the job never logged stays out.
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!((&tasks[1]["name"], &tasks[1]["status"], &tasks[1]["updatedAt"]), (&json!("y"), &json!("done"), &json!(60_000)));
         let j1 = tasks[2].as_object().unwrap();
         assert_eq!(j1.keys().collect::<Vec<_>>(), ["name", "description", "model", "account", "cost", "status", "running", "updatedAt", "key"]);
-        assert_eq!((&j1["description"], &j1["status"], &j1["running"], &j1["updatedAt"]), (&json!("Fix it"), &json!("failed"), &json!(false), &json!(1_000_000)));
+        assert_eq!((&j1["description"], &j1["status"], &j1["running"], &j1["updatedAt"]), (&json!("Fix it"), &json!("interrupted"), &json!(false), &json!(1_000_000)));
 
         // A second poll answers from the caches and saves nothing twice.
         assert_eq!(collect(&mut cache, ID, "C:\\work", &[root.join("project")], &jobs, &history), tasks);
