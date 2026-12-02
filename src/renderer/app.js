@@ -2828,23 +2828,6 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
     tab.querySelector('.tab__open > svg').replaceWith(statusIcon(null));
   }
   if (shell) showEarlier(chat);
-  else if (resume && chain === undefined && handoffMode() === 'same') {
-    indexReady.then(() => sessionHistory(id)).then((history) => {
-      if (!history.length || chats.get(id) !== chat) return;
-      const focused = el.contains(document.activeElement);
-      const wrapper = node('div', 'chat-scroll');
-      wrapper.hidden = el.hidden;
-      el.before(wrapper);
-      wrapper.append(el);
-      el.hidden = false;
-      chat.root = chat.shell = wrapper;
-      chat.chain = history;
-      showEarlier(chat);
-      syncTerminalButton();
-      if (focused) chat.term.focus();
-      saveOpenChats();
-    });
-  }
   activate(id);
   chat.cols = term.cols;
   chat.rows = term.rows;
@@ -3503,8 +3486,6 @@ async function restoreChats(index) {
 }
 let drawnSignature = '';
 let currentIndex;
-let resolveIndexReady;
-const indexReady = new Promise((resolve) => { resolveIndexReady = resolve; });
 const sidebarDays = () => ['7', '30', '90', '0'].find((days) => days === localStorage.getItem('sidebarDays')) ?? '7';
 const NO_TOPIC = 'No topic';
 let sessionView = localStorage.getItem('sessionView') === 'topics' ? 'topics' : 'folders';
@@ -4083,7 +4064,6 @@ function renderSessions(index) {
         .catch((error) => deck.debugLog('index', `Could not import external sessions: ${error}`));
     }
   }
-  if (!index.indexing) resolveIndexReady();
   if ((index.cached || !index.indexing) && !restored && !restoring) restoreChats(index);
   drawIndexStatus(index);
 
