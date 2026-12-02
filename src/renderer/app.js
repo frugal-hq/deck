@@ -1838,10 +1838,41 @@ function followTerminal(chat) {
   });
   earlier.resize.observe(el);
   earlier.resize.observe(earlier.panel);
+  // The alternate screen and mouse tracking leave the scrolling to Claude Code: the wheel goes to it until a wheel-up no longer changes the screen.
+  const ownScroll = () => term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none';
+  // The last rows hold the prompt and spinner, which change without any scrolling.
+  const screenOf = () => {
+    const buf = term.buffer.active;
+    const rows = [];
+    for (let y = 0; y < term.rows - 4; y++) rows.push(buf.getLine(buf.viewportY + y)?.translateToString(true) ?? '');
+    return rows.join('\n');
+  };
+  const probeTop = () => {
+    if (earlier.probing) return;
+    const before = screenOf();
+    earlier.probing = setTimeout(() => {
+      earlier.probing = null;
+      if (screenOf() === before) {
+        earlier.stuck = true;
+        earlier.snap = before;
+      }
+    }, 200);
+  };
+  // Output that moves the transcript means it is not at its top any more.
+  term.onWriteParsed(() => {
+    if (earlier.stuck && screenOf() !== earlier.snap) earlier.stuck = false;
+  });
   el.addEventListener('wheel', (event) => {
     if (!event.deltaY || event.ctrlKey || event.shiftKey || !term.element.contains(event.target)) return;
-    // The alternate screen has no scrollback, so its viewportY is always 0.
-    if (fromEnd(shell) < 1 && (event.deltaY > 0 || term.buffer.active.viewportY > 0)) return;
+    if (event.deltaY > 0) earlier.stuck = false;
+    if (fromEnd(shell) < 1) {
+      if (event.deltaY > 0) return;
+      // The normal buffer's viewportY is 0 at the top of its scrollback.
+      if (!ownScroll() ? term.buffer.active.viewportY > 0 : !earlier.stuck) {
+        if (ownScroll()) probeTop();
+        return;
+      }
+    }
     event.preventDefault();
     event.stopPropagation();
     const unit = event.deltaMode === 1 ? el.clientHeight / term.rows : event.deltaMode === 2 ? shell.clientHeight : 1;
