@@ -110,29 +110,31 @@ const STATE_LABEL = {
 function tabElement(chat) {
   const tab = document.createElement('div');
   tab.className = 'tab';
+  tab.chat = chat; // A handoff in the same tab hands the element to the new chat.
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'tab__open';
   const label = document.createElement('span');
   label.className = 'tab__label';
   open.append(statusIcon(null), label);
-  open.onclick = () => activate(chat.id);
+  open.onclick = () => activate(tab.chat.id);
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'tab__close';
   close.append(icon('x'));
-  close.onclick = () => closeChat(chat.id);
+  close.onclick = () => closeChat(tab.chat.id);
   close.dataset.tip = t('tab.close.tip');
   tab.addEventListener('auxclick', (event) => {
     if (event.button !== 1) return;
     event.preventDefault();
-    closeChat(chat.id);
+    closeChat(tab.chat.id);
   });
   tab.addEventListener('mousedown', (event) => {
     if (event.button === 1) event.preventDefault();
   });
   tab.addEventListener('contextmenu', (event) => {
     event.preventDefault();
+    const { chat } = tab;
     openMenu(event.clientX, event.clientY, [
       { label: chat.pinned ? t('tab.unpin') : t('tab.pin'), run: () => togglePin(chat) },
       { label: t('common.close'), run: () => closeChat(chat.id) },
@@ -2776,7 +2778,8 @@ const termOptions = () => ({
 
 // chain: the sessions this chat went through before, oldest first. It shows them above its terminal, in a scrolling shell the terminal keeps its full height in.
 // linkFrom: the session a handoff in the same tab came from, linked as its parent once the new session is indexed.
-async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom }) {
+// tab: the tab element a handoff reuses, so no second tab appears.
+async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom, tab }) {
   const el = document.createElement('div');
   el.className = 'term';
   const shell = chain?.length ? node('div', 'chat-scroll') : null;
@@ -2787,8 +2790,12 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   term.loadAddon(fit);
   term.open(el);
 
-  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space };
+  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, tab, pinned: tab?.classList.contains('is-pinned') };
   chats.set(id, chat);
+  if (tab) {
+    tab.chat = chat;
+    tab.querySelector('.tab__open > svg').replaceWith(statusIcon(null));
+  }
   if (shell) showEarlier(chat);
   else if (resume && chain === undefined && handoffMode() === 'same') {
     indexReady.then(() => sessionHistory(id)).then((history) => {
@@ -2933,29 +2940,36 @@ async function continueHandoff(chat) {
   const id = crypto.randomUUID();
   // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
   const chain = mode === 'same' ? [...(chat.chain ?? await sessionHistory(chat.id)), chat.id] : undefined;
-  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt }, chain, linkFrom: chain && chat.id });
+  // Except in mode new, the new chat runs in this chat's tab element: no second tab is added.
+  const tab = mode === 'new' ? undefined : chat.tab;
+  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt }, chain, linkFrom: chain && chat.id, tab });
   deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}, mode ${mode}`);
   // A failed start keeps the prompt, so nothing typed into it is lost.
   if (!result.error) {
     chat.handoff = null;
     savePendingHandoff(chat.id, null);
-    if (mode !== 'new') await takeOverTab(chat, chats.get(id));
+    if (tab) await closeChat(chat.id, true); // The handoff came from this chat: no close confirmation.
   }
-  else if (chat.handoff) chat.handoff.starting = false;
+  else {
+    if (chat.handoff) chat.handoff.starting = false;
+    if (tab) {
+      tab.chat = chat;
+      tab.querySelector('.tab__open > svg').replaceWith(statusIcon(chat.status));
+      chat.error = result.error;
+      setTimeout(() => {
+        if (chat.error !== result.error) return;
+        chat.error = null;
+        render();
+      }, 5000);
+      await closeChat(id, true);
+      activate(chat.id);
+    }
+  }
   render();
   if (!result.error && instant && localStorage.getItem('handoffInstantShown') !== 'true') {
     localStorage.setItem('handoffInstantShown', 'true');
     if (await askConfirm(t('handoff.instant.title'), t('handoff.instant.text'), t('handoff.instant.settings'))) openSettings('handoff');
   }
-}
-
-// The new chat's tab takes the old tab's place, pinned as it was, and the old chat closes. A busy old chat asks first, like any close; if that is declined both stay.
-async function takeOverTab(old, next) {
-  if (!next?.tab || !old.tab) return;
-  moveTab(() => old.tab.before(next.tab));
-  next.pinned = old.pinned;
-  next.tab.classList.toggle('is-pinned', Boolean(old.pinned));
-  await closeChat(old.id, !old.busy);
 }
 
 deck.onHandoff(offerHandoff);
@@ -3123,7 +3137,7 @@ async function closeChat(id, force = false) {
   chat.earlier?.resize.disconnect();
   chat.term.dispose();
   chat.root.remove();
-  fadeOut(chat.tab);
+  if (![...chats.values()].some((other) => other !== chat && other.tab === chat.tab)) fadeOut(chat.tab); // A handoff in progress shares its tab.
   chats.delete(id);
   sendAttention();
   if (activeId === id) activate([...chats.keys()].pop() ?? null);
