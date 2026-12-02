@@ -3,7 +3,7 @@ import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs'
 import { matchSessions } from './palette.mjs';
 import { groupChats, buildTree } from './chats.mjs';
 import { parseMarkdown } from './markdown.mjs';
-import { catalog, sortByScore, unavailableModels } from './opencode-models.mjs';
+import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage } from './i18n.mjs';
@@ -793,12 +793,12 @@ function modelsRow(account) {
     }), after);
     lines.append(line);
   }
-  if (gone.size) lines.append(node('span', 'account__detail account__gone', t('common.label-value', { label: [...gone].join(', '), value: t('account.models.gone') })));
+  if (gone.size) lines.append(node('span', 'account__detail account__gone', t('common.label-value', { label: [...gone].map(shortModel).join(', '), value: t('account.models.gone') })));
   summary.append(disclosure(), lines);
   const list = node('ul', 'account__list');
   list.append(...models.map((id) => {
     const item = node('li', 'model-line');
-    item.append(node('span', gone.has(id) ? 'model-line__name is-gone' : 'model-line__name', id), ...modelFacts(id));
+    item.append(node('span', gone.has(id) ? 'model-line__name is-gone' : 'model-line__name', shortModel(id)), ...modelFacts(id));
     if (gone.has(id)) item.append(node('span', 'model-line__note', t('account.models.gone')));
     else if (opencodeListed) item.append(node('span', 'account__detail', t('account.models.available')));
     return item;

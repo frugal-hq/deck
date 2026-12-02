@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { catalog, sortByScore, unavailableModels } from '../src/renderer/opencode-models.mjs';
+import { catalog, shortModel, sortByScore, unavailableModels } from '../src/renderer/opencode-models.mjs';
 
 const mine = ['opencode/beam-free', 'opencode/big-pickle'];
 assert.deepEqual(unavailableModels(mine, ['opencode/big-pickle']), ['opencode/beam-free']);
 assert.deepEqual(unavailableModels(mine, null), []);
 assert.deepEqual(unavailableModels(mine, []), []);
+assert.deepEqual(['opencode/beam-free', 'openrouter/opencode/x'].map(shortModel), ['beam-free', 'openrouter/opencode/x']);
 
 assert.deepEqual(sortByScore([
   'opencode/zeta', 'opencode/nemotron-3.5-lightning-free', 'opencode/big-pickle', 'opencode/deepseek-v4.1-flash-free', 'opencode/mimo-v2.6-flash-free',

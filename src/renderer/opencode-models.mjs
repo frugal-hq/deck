@@ -27,6 +27,9 @@ export const catalog = {
 // The models OpenCode no longer lists. Without a listing nothing can be judged.
 export const unavailableModels = (models, listed) => (listed?.length ? models.filter((model) => !listed.includes(model)) : []);
 
+// OpenCode's own models drop the provider inside an OpenCode account; other providers keep theirs.
+export const shortModel = (id) => id.replace(/^opencode\//, '');
+
 // Ranked scores first, highest first; then other benchmarks, grouped by name; then the unscored, alphabetically.
 export function sortByScore(ids, models = catalog.models) {
   const tier = (id) => (!models[id]?.benchmark ? 2 : models[id].benchmark.name === RANKED ? 0 : 1);
