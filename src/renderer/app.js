@@ -1503,7 +1503,7 @@ function infoAction(name, tip, run) {
   return button;
 }
 
-const TASK_STATUS = { running: t('chat.state.running'), retrying: t('info.status.retrying'), done: t('info.done.label'), failed: t('info.failed.label'), changed: t('info.status.changed'), timeout: t('info.status.timeout'), cancelled: t('info.cancelled.label'), interrupted: t('info.status.interrupted'), background: t('info.status.background'), 'not delegated': t('task.not-delegated') };
+const TASK_STATUS = { running: t('chat.state.running'), retrying: t('info.status.retrying'), done: t('info.done.label'), failed: t('info.failed.label'), changed: t('info.status.changed'), timeout: t('info.status.timeout'), cancelled: t('info.cancelled.label'), interrupted: t('info.status.interrupted'), background: t('info.status.background'), stopped: t('info.status.stopped'), killed: t('info.status.killed'), 'not delegated': t('task.not-delegated') };
 
 // Accounts go by the name the usage panel shows; a run job with no account ran its command here, with no model.
 const accountLabel = (id) => [...accountState.accounts, ...accountState.others].find((account) => account.id === id)?.name ?? id.replace(/^oc-/, '');
@@ -1530,7 +1530,7 @@ function taskState(task) {
   return timedOut(task.result) || timedOut(task.failures?.at(-1)?.reason) ? 'timeout' : 'failed';
 }
 const stateLabel = (state, task) => (state === 'retried' ? tp('info.status.retried', task.failures.length) : TASK_STATUS[state]);
-const STATUS_MARK = { done: 'check', retried: 'check-retry', changed: 'alert', timeout: 'clock', failed: 'x', cancelled: 'cancel', interrupted: 'cancel', retrying: 'retry', background: 'moon' };
+const STATUS_MARK = { done: 'check', retried: 'check-retry', changed: 'alert', timeout: 'clock', failed: 'x', cancelled: 'cancel', interrupted: 'cancel', stopped: 'cancel', killed: 'cancel', retrying: 'retry', background: 'moon' };
 const TASK_RANK = { running: 0, retrying: 0, failed: 1, changed: 1, timeout: 1, cancelled: 2, done: 2, retried: 2 };
 function statusMark(state, label) {
   const mark = node('span', `info-panel__status is-${state}`);
@@ -1629,33 +1629,45 @@ $('info-tasks-more').onclick = () => {
   drawSubagents(infoTasks);
 };
 
-// Bash and PowerShell calls of the chat itself, newest first; a subagent's commands stay in its task.
+// Bash, PowerShell and Monitor calls of the chat itself and the work it moved to the background, running ones first,
+// then newest first; a subagent's commands stay in its task.
 const COMMANDS_SHOWN = 5;
 let infoCommands = [];
 let infoCommandsExpanded = false;
+const isRunningCommand = (command) => command.status === 'running' || command.status === 'background';
+// An agent or MCP task the Tasks section lists, as a subagent transcript or a delegate job, is not repeated here.
+const inTasks = (command) => (command.shell === 'Agent' || command.shell === 'MCP')
+  && infoTasks.some((task) => task.key.endsWith(`:agent-${command.taskId}.jsonl`) || task.key.endsWith(`:${command.taskId}`));
 function commandRow(command) {
-  // A button only so the details tooltip is reachable by keyboard; it has no click action.
+  // A button so the details tooltip is reachable by keyboard; a click opens the output file of a background task, if it has one.
   const row = node('button', 'row row--interactive info-panel__task');
   row.type = 'button';
-  const state = ['running', 'failed', 'timeout', 'interrupted', 'background'].includes(command.status) ? command.status : 'done';
+  const state = ['running', 'failed', 'timeout', 'interrupted', 'background', 'stopped', 'killed'].includes(command.status) ? command.status : 'done';
   const status = state === 'failed' && command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS[state];
   const mark = statusMark(state, status);
   const at = Date.parse(command.at);
   const time = Number.isNaN(at) ? '' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  row.append(mark, node('span', 'row__name', command.description || commandTitle(command.command)), node('span', 'row__meta', time));
+  row.append(mark);
+  if (['Monitor', 'Agent', 'MCP'].includes(command.shell)) row.append(node('span', 'tag tag--cause', command.shell));
+  row.append(node('span', 'row__name', command.description || commandTitle(command.command)), node('span', 'row__meta', time));
+  if (command.output) row.onclick = () => deck.openLink(command.output);
   const label = (name, value) => (value ? t('common.label-value', { label: name, value }) : '');
   row.dataset.tip = [
     label(t('task.command'), command.command),
     label(t('clean.col.status'), status),
     command.detail,
+    label(t('info.commands.event'), command.event),
     label(t('mcp.add.type.label'), command.shell),
+    label(t('info.commands.task-id'), command.taskId),
+    label(t('info.commands.output'), command.output),
     label(t('task.when'), time && new Date(at).toLocaleString()),
   ].filter(Boolean).join('\n');
   return row;
 }
 function drawCommands(commands) {
   infoCommands = commands;
-  const shown = [...commands].reverse();
+  const shown = commands.filter((command) => !inTasks(command)).reverse()
+    .sort((a, b) => isRunningCommand(b) - isRunningCommand(a));
   $('info-commands').hidden = !shown.length;
   $('info-commands-list').replaceChildren(...shown.slice(0, infoCommandsExpanded ? shown.length : COMMANDS_SHOWN).map(commandRow));
   const more = $('info-commands-more');

@@ -31,6 +31,9 @@ struct Commands {
     offset: u64,
     items: Vec<Value>,
     by_id: HashMap<String, usize>,
+    by_task: HashMap<String, usize>,
+    // Calls that matter only once their result arrives: TaskStop, Agent and MCP tools.
+    pending: HashMap<String, Value>,
 }
 
 static COMMANDS: LazyLock<Mutex<HashMap<PathBuf, Commands>>> = LazyLock::new(Mutex::default);
@@ -84,7 +87,9 @@ pub async fn chat_subagents(app: AppHandle, id: String, cwd: String) -> Vec<Valu
     .unwrap_or_default()
 }
 
-// Bash and PowerShell calls of the chat's own transcript, oldest first, for the Commands section; a subagent's stay in its own file.
+// Bash, PowerShell and Monitor calls of the chat's own transcript, plus agents and MCP tools it moved to the background,
+// oldest first, for the Commands section; a subagent's stay in its own file.
+// frugal: a task whose session closed without a notification keeps reading as running.
 #[tauri::command]
 pub async fn chat_commands(app: AppHandle, id: String, cwd: String) -> Vec<Value> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -111,9 +116,7 @@ fn read_commands(cache: &mut Commands, file: &Path) -> Vec<Value> {
         return Vec::new();
     };
     if meta.len() < cache.offset {
-        cache.offset = 0;
-        cache.items.clear();
-        cache.by_id.clear();
+        *cache = Commands::default();
     }
     if f.seek(SeekFrom::Start(cache.offset)).is_err() {
         return Vec::new();
@@ -137,81 +140,191 @@ fn read_commands(cache: &mut Commands, file: &Path) -> Vec<Value> {
                 continue;
             }
             if record["type"] == "assistant" {
-                if let Some(content) = record["message"]["content"].as_array() {
-                    for item in content {
-                        if item["type"] == "tool_use" {
-                            let shell = item["name"].as_str().unwrap_or_default();
-                            if shell == "Bash" || shell == "PowerShell" {
-                                let input = &item["input"];
-                                if let Some(command) = input["command"].as_str() {
-                                    let description = if input["description"].is_string() {
-                                        input["description"].clone()
-                                    } else {
-                                        Value::Null
-                                    };
-                                    let id = item["id"].as_str().unwrap_or_default();
-                                    let cmd = json!({
-                                        "id": item["id"],
-                                        "command": command,
-                                        "description": description,
-                                        "shell": item["name"],
-                                        "at": record["timestamp"],
-                                        "background": input["run_in_background"] == true,
-                                        "status": "running"
-                                    });
-                                    let idx = cache.items.len();
-                                    cache.items.push(cmd);
-                                    if !id.is_empty() {
-                                        cache.by_id.insert(id.to_owned(), idx);
-                                    }
-                                }
-                            }
-                        }
+                for item in record["message"]["content"].as_array().into_iter().flatten() {
+                    if item["type"] == "tool_use" {
+                        read_call(cache, item, &record["timestamp"]);
                     }
                 }
             } else if record["type"] == "user" {
                 if let Some(content) = record["message"]["content"].as_array().or_else(|| record["content"].as_array()) {
                     for item in content {
                         if item["type"] == "tool_result" {
-                            if let Some(tool_use_id) = item["tool_use_id"].as_str() {
-                                if let Some(&idx) = cache.by_id.get(tool_use_id) {
-                                    let text = match &item["content"] {
-                                        Value::String(s) => s.clone(),
-                                        Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
-                                        _ => String::new(),
-                                    };
-                                    let lower = text.to_lowercase();
-                                    let exit = text.strip_prefix("Exit code ").and_then(|r| r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())].parse::<i64>().ok());
-                                    let status = if item["is_error"] != true {
-                                        if cache.items[idx]["background"] == true { "background" } else { "done" }
-                                    } else if exit.is_some() {
-                                        "failed"
-                                    } else if lower.contains("timed out") {
-                                        "timeout"
-                                    } else if lower.contains("interrupted") || lower.contains("doesn't want to proceed") {
-                                        "interrupted"
-                                    } else {
-                                        "failed"
-                                    };
-                                    cache.items[idx]["status"] = json!(status);
-                                    if let Some(code) = exit {
-                                        cache.items[idx]["exit"] = json!(code);
-                                    }
-                                    if status != "done" && status != "background" {
-                                        if let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Exit code ")) {
-                                            cache.items[idx]["detail"] = json!(utf16_prefix(line, 200));
-                                        }
-                                    }
-                                }
-                            }
+                            read_result(cache, item, &record["toolUseResult"]);
                         }
                     }
+                } else if record["origin"]["kind"] == "task-notification" {
+                    read_notifications(cache, record["message"]["content"].as_str().unwrap_or_default());
+                }
+            } else if record["type"] == "attachment" {
+                let attachment = &record["attachment"];
+                if attachment["type"] == "queued_command" && attachment["commandMode"] == "task-notification" {
+                    read_notifications(cache, attachment["prompt"].as_str().unwrap_or_default());
                 }
             }
         }
     }
+    // Background work still running stays listed however old it is.
     let start = cache.items.len().saturating_sub(200);
-    cache.items[start..].to_vec()
+    cache.items[..start].iter().filter(|item| item["status"] == "background").chain(&cache.items[start..]).cloned().collect()
+}
+
+fn add_item(cache: &mut Commands, id: &str, item: Value) {
+    if !id.is_empty() {
+        cache.by_id.insert(id.to_owned(), cache.items.len());
+    }
+    cache.items.push(item);
+}
+
+fn read_call(cache: &mut Commands, call: &Value, at: &Value) {
+    let (name, input) = (call["name"].as_str().unwrap_or_default(), &call["input"]);
+    let id = call["id"].as_str().unwrap_or_default();
+    let description = if input["description"].is_string() { input["description"].clone() } else { Value::Null };
+    if matches!(name, "Bash" | "PowerShell" | "Monitor") {
+        // A Monitor may watch something other than a command; its description then stands in.
+        let Some(command) = input["command"].as_str().or_else(|| input["description"].as_str().filter(|_| name == "Monitor")) else { return };
+        add_item(cache, id, json!({
+            "id": call["id"],
+            "command": command,
+            "description": description,
+            "shell": name,
+            "at": at,
+            "background": name == "Monitor" || input["run_in_background"] == true,
+            "status": "running"
+        }));
+    } else if name == "TaskStop" {
+        cache.pending.insert(id.to_owned(), json!({ "stop": input["task_id"] }));
+    } else if name == "Agent" || (name.starts_with("mcp__") && !(name.contains("frugal") && name.ends_with("__delegate"))) {
+        // frugal's delegate calls are left out: the Tasks section lists them from jobs.jsonl, under ids the transcript never sees.
+        cache.pending.insert(id.to_owned(), json!({ "shell": name, "description": description, "at": at }));
+    }
+}
+
+fn read_result(cache: &mut Commands, result: &Value, extra: &Value) {
+    let Some(id) = result["tool_use_id"].as_str() else { return };
+    let text = match &result["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    let failed = result["is_error"] == true;
+    if let Some(call) = cache.pending.remove(id) {
+        if !failed {
+            read_task_result(cache, id, &call, &text, extra);
+        }
+        return;
+    }
+    let Some(&idx) = cache.by_id.get(id) else { return };
+    // Only the harness's own fields or opening words count: a command may print the same sentence.
+    let task = if failed {
+        None
+    } else if cache.items[idx]["shell"] == "Monitor" {
+        extra["taskId"].as_str().or_else(|| word_after(&text, "Monitor started (task "))
+    } else {
+        let asked = cache.items[idx]["background"] == true;
+        extra["backgroundTaskId"].as_str().or_else(|| text.strip_prefix("Command running in background with ID: ").filter(|_| asked).and_then(|_| word_after(&text, "with ID: ")))
+    };
+    if let Some(task) = task {
+        cache.by_task.insert(task.to_owned(), idx);
+        cache.items[idx]["taskId"] = json!(task);
+        cache.items[idx]["background"] = json!(true);
+        if let Some((_, rest)) = text.rsplit_once("Output is being written to: ") {
+            let end = format!("{task}.output");
+            if let Some(at) = rest.find(&end) {
+                cache.items[idx]["output"] = json!(rest[..at + end.len()]);
+            }
+        }
+    }
+    let lower = text.to_lowercase();
+    let exit = text.strip_prefix("Exit code ").and_then(|r| r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())].parse::<i64>().ok());
+    let status = if !failed {
+        if cache.items[idx]["background"] == true { "background" } else { "done" }
+    } else if exit.is_some() {
+        "failed"
+    } else if lower.contains("timed out") {
+        "timeout"
+    } else if lower.contains("interrupted") || lower.contains("doesn't want to proceed") {
+        "interrupted"
+    } else {
+        "failed"
+    };
+    cache.items[idx]["status"] = json!(status);
+    if let Some(code) = exit {
+        cache.items[idx]["exit"] = json!(code);
+    }
+    if failed {
+        if let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Exit code ")) {
+            cache.items[idx]["detail"] = json!(utf16_prefix(line, 200));
+        }
+    }
+}
+
+// A TaskStop that worked, or an agent or MCP call that went to the background.
+fn read_task_result(cache: &mut Commands, id: &str, call: &Value, text: &str, extra: &Value) {
+    if let Some(task) = call["stop"].as_str() {
+        if let Some(&idx) = cache.by_task.get(task) {
+            cache.items[idx]["status"] = json!("stopped");
+        }
+        return;
+    }
+    let tool = call["shell"].as_str().unwrap_or_default();
+    let (shell, task) = if tool == "Agent" {
+        ("Agent", extra["agentId"].as_str().filter(|_| extra["isAsync"] == true))
+    } else {
+        ("MCP", text.strip_prefix("MCP tool ").and_then(|_| word_after(text, "moved to the background as task ")))
+    };
+    let Some(task) = task else { return };
+    let command = if shell == "MCP" { tool } else { call["description"].as_str().unwrap_or(task) };
+    let mut item = json!({
+        "id": id,
+        "command": command,
+        "description": call["description"],
+        "shell": shell,
+        "at": call["at"],
+        "background": true,
+        "status": "background",
+        "taskId": task
+    });
+    if let Some(file) = extra["outputFile"].as_str().filter(|file| file.ends_with(".output")) {
+        item["output"] = json!(file);
+    }
+    cache.by_task.insert(task.to_owned(), cache.items.len());
+    add_item(cache, id, item);
+}
+
+// The task id that follows a marker in a harness sentence.
+fn word_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let rest = text.split_once(marker)?.1;
+    Some(&rest[..rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').unwrap_or(rest.len())]).filter(|word| !word.is_empty())
+}
+
+// The harness's notices of background tasks: an end carries a status, a Monitor event only its output.
+fn read_notifications(cache: &mut Commands, text: &str) {
+    for note in text.split("<task-notification>").skip(1) {
+        let field = |name: &str| crate::index::find_between(note, &format!("<{name}>"), &format!("</{name}>")).map(str::trim);
+        let found = field("task-id").and_then(|task| cache.by_task.get(task)).or_else(|| field("tool-use-id").and_then(|id| cache.by_id.get(id)));
+        let Some(&idx) = found else { continue };
+        let item = &mut cache.items[idx];
+        if item["background"] != true {
+            continue;
+        }
+        if let Some(file) = field("output-file").filter(|file| file.ends_with(".output")) {
+            item["output"] = json!(file);
+        }
+        if let Some(event) = field("event") {
+            if event.starts_with("[Monitor expired") {
+                item["status"] = json!("timeout");
+            }
+            if let Some(line) = event.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+                item["event"] = json!(utf16_prefix(&crate::transcript::unescape(line), 200));
+            }
+        }
+        if let Some(status) = field("status").filter(|status| matches!(*status, "completed" | "failed" | "killed" | "stopped")) {
+            item["status"] = json!(status);
+            if let Some(summary) = field("summary").filter(|_| status != "completed") {
+                item["detail"] = json!(utf16_prefix(&crate::transcript::unescape(summary), 200));
+            }
+        }
+    }
 }
 
 fn collect(cache: &mut Cache, id: &str, cwd: &str, folders: &[PathBuf], jobs_file: &Path, tasks_file: &Path) -> Vec<Value> {
@@ -528,6 +641,42 @@ ok"}), 0.0);
         assert_eq!(cmds2[6]["status"], "running");
         assert_eq!(cmds2[6]["command"], "cargo test");
 
+        let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn follows_background_tasks_to_their_end() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let file = std::env::temp_dir().join(format!("deck-background-{}-{stamp}.jsonl", std::process::id()));
+        fs::write(&file, [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"build","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: aaa. Output is being written to: C:\\t\\tasks\\aaa.output. You will be notified."}]},"toolUseResult":{"backgroundTaskId":"aaa"}}"#,
+            r#"{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"<task-notification>\n<task-id>aaa</task-id>\n<tool-use-id>b1</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"m1","name":"Monitor","input":{"command":"tail -f log","description":"watch"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m1","content":"Monitor started (task mmm, persistent)."}]},"toolUseResult":{"taskId":"mmm","persistent":true}}"#,
+            r#"{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"<task-notification>\n<task-id>mmm</task-id>\n<summary>Monitor event</summary>\n<event>one\ntwo &amp; three</event>\n</task-notification>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"s1","name":"TaskStop","input":{"task_id":"mmm"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"stopped"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b2","name":"PowerShell","input":{"command":"slow"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b2","content":"moved"}]},"toolUseResult":{"backgroundTaskId":"bbb","timedOutAfterMs":120000}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"<task-notification>\n<task-id>bbb</task-id>\n<status>failed</status>\n<summary>exit code 1</summary>\n</task-notification>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"description":"scout"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":"launched"}]},"toolUseResult":{"isAsync":true,"agentId":"ag1","outputFile":"C:\\t\\tasks\\ag1.output"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"mcp__x__build","input":{}},{"type":"tool_use","id":"d1","name":"mcp__plugin_frugal_accounts__delegate","input":{}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"MCP tool \"x/build\" is still running. It was moved to the background as task kkk and keeps running."}]},{"type":"tool_result","tool_use_id":"d1","content":"MCP tool \"d\" was moved to the background as task ddd."}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"f1","name":"Bash","input":{"command":"cat notes"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"f1","content":"Command running in background with ID: fake"}]},"toolUseResult":{"stdout":""}}"#,
+            // Typed text has no notification origin, so the MCP task stays running.
+            r#"{"type":"user","message":{"content":"<task-notification><task-id>kkk</task-id><status>failed</status></task-notification>"}}"#,
+            "",
+        ].join("\n")).unwrap();
+        let items = read_commands(&mut Commands::default(), &file);
+        let seen: Vec<_> = items.iter().map(|c| (c["id"].as_str().unwrap(), c["status"].as_str().unwrap())).collect();
+        assert_eq!(seen, [("b1", "completed"), ("m1", "stopped"), ("b2", "failed"), ("a1", "background"), ("c1", "background"), ("f1", "done")]);
+        assert_eq!((&items[0]["taskId"], &items[0]["output"]), (&json!("aaa"), &json!("C:\\t\\tasks\\aaa.output")));
+        assert_eq!((&items[1]["shell"], &items[1]["event"]), (&json!("Monitor"), &json!("two & three")));
+        assert_eq!((&items[2]["background"], &items[2]["detail"]), (&json!(true), &json!("exit code 1")));
+        assert_eq!((&items[3]["shell"], &items[3]["taskId"], &items[4]["shell"], &items[4]["taskId"]), (&json!("Agent"), &json!("ag1"), &json!("MCP"), &json!("kkk")));
         let _ = fs::remove_file(file);
     }
 }

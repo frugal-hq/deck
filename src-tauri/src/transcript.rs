@@ -52,7 +52,7 @@ fn user_text(text: &str) -> String {
 }
 
 // The harness escapes the text it wraps in tags; `&amp;` goes last so `&amp;lt;` stays `&lt;`.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
