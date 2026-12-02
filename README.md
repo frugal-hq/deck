@@ -5,34 +5,96 @@
 
 # Frugal Deck
 
-Open-source desktop client that wraps the official Claude Code CLI. It shows the real terminal and adds around it what it lacks: session history, easy attachments, voice, multiple accounts, usage limits, and automatic handoff with Frugal.
+![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)
+![License: MIT](https://img.shields.io/badge/license-MIT-F5B94A)
+![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB?logo=tauri&logoColor=white)
+![Status: 0.1.0 in development](https://img.shields.io/badge/status-0.1.0%20in%20development-lightgrey)
 
-## Status
+Open-source desktop client that wraps the official Claude Code CLI. It runs the real terminal and adds what the CLI lacks: session history, attachments, voice, several accounts, usage limits, and automatic handoff with [Frugal](https://github.com/frugal-hq/frugal).
 
-In development toward 0.1.0, for Windows 10 and 11. Working today:
+![Frugal Deck with demo sessions grouped by folder](docs/screenshots/sidebar.png)
 
-- The official Claude Code terminal in tabs, with context and usage-limit meters
-- An index of every local session, with search by title and message, an optional AI search, and resume
-- Pins, spaces, and tags
-- Grouping by folder or by topic. Topics and clearer titles come from an optional one-shot Claude call that you start yourself; it uses your account's tokens and sends only titles, folder names, and dates
-- New chats that open in `Frugal Deck/Sessions` in your home folder, or in a folder you choose
-- Chats that join the sessions continued through a Frugal handoff, without any model call, with a Link to chat button and undo. If a handoff has several possible origins, an optional Claude call that you start yourself can pick one
-- Handoffs offered at the end of a turn, and offered again after a restart
-- Attached files and folders, and dictation with a local model or Anthropic's voice mode
-- Several Claude accounts, switched for every open chat at once, with usage limits for each and for Frugal's delegate accounts
-- MCP servers managed in Deck, per folder, workspace, and account, with one sign-in shared by your accounts
-- Settings for permissions, accent color, handoffs, and a debug log
-- An installer and uninstaller, and updates for Deck and for the Frugal plugin
-- A title bar and window controls in Deck's own design
+## Features
 
-Not built yet: opening the next session automatically after a handoff, and translations.
+| Area | What you get |
+|---|---|
+| **Terminal and tabs** | The official Claude Code binary in a PTY (xterm), one tab per chat, pinnable tabs, context and usage-limit meters, optional mouse clicks in menus, optional administrator chats |
+| **Sessions and history** | Index of every local session with search by title and message, optional AI search, resume, pins, spaces and tags, grouping by folder or topic, archive that never deletes, and the last 7, 30 or 90 days (or all) loaded in the sidebar |
+| **Chat history view** | Earlier sessions of a chat show above the terminal as a chat with markdown, plus tasks and commands as system rows |
+| **Handoffs** | Offered at the end of a turn and again after a restart. Starts on its own from 150K tokens of context after a delay you set, with an optional note box. Opens in the same tab with session history, replaces the old tab, or opens a new tab |
+| **Accounts and limits** | Several Claude accounts switched for every open chat at once, usage limits per account, and delegate accounts for Frugal: Claude, Codex, Grok, Antigravity, API keys, and OpenCode with a multi-model picker |
+| **Voice and attachments** | Attach files and folders to the prompt. Dictate with a local whisper.cpp model or with Anthropic's voice mode. Optional screen recorder that sends key frames and speech to a chat |
+| **MCP and plugins** | MCP servers per folder, workspace, group, or all chats, with one sign-in shared by your accounts. Plugins and the Frugal plugin managed in Deck |
+| **Settings and languages** | Permissions, accent color, performance limits for what chats start, privacy, debug log. 18 locale files covering 14 languages, picked from your system language |
+| **Installer and updates** | Styled setup and uninstaller, updates for Deck and for the Frugal plugin |
+
+<details>
+<summary>Settings screenshot</summary>
+
+![Settings, Chats section, with the handoff options](docs/screenshots/settings.png)
+
+</details>
+
+Releases do not carry a downloadable installer yet, so build it from source (below).
 
 ## Principles
 
-1. **The terminal is the real one.** Deck runs the official Claude Code binary unchanged, inside a PTY.
-2. **Zero added tokens.** No feature may add content to the prompt, MCP servers, or model calls. Anything that fails this is out or optional and off.
-3. **Deck never touches your Claude login.** It does not copy or store the Claude sign-in token, and login is always the official flow inside the terminal. The one exception is MCP server sign-ins: Deck copies the `mcpOAuth` entries of `.credentials.json` between your own accounts on this computer, so one sign-in serves them all.
+1. **The terminal is the real one.** Deck runs the official Claude Code binary unchanged, in a PTY.
+2. **Zero added tokens.** No feature adds to the prompt, MCP servers, or model calls. If it does, it is optional and off.
+3. **Deck never touches your Claude login.** Login is the official flow inside the terminal. The one exception: Deck copies the `mcpOAuth` entries of `.credentials.json` between your own accounts on this computer, so one MCP sign-in serves them all.
 4. **Nothing is lost.** Archiving never deletes, and Deck keeps its own copy of every session.
+
+## Install
+
+Build `frugal-deck-setup.exe` (see [Build from source](#build-from-source)); it is written to `setup/target/release/`. It is one window in Deck's own design around the NSIS installer, which runs silently inside it. It:
+
+- installs for the current user (no administrator rights) or for all users (Program Files, Windows asks for permission), in the folder you choose
+- can show your existing Claude Code and Claude Desktop sessions in Deck without moving them, and offers an import and clean step for plugins, MCP servers, and old sessions, with a backup first
+- can install OpenCode so Frugal can delegate light tasks to free models
+- opens Deck when it finishes, and updates an existing install in place
+- doubles as the uninstaller, with choices for what to keep and an optional backup zip
+
+Deck then checks GitHub releases of `frugal-hq/deck` for newer versions. Releases are not signed.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed. Deck wraps it and does not bundle it
+- WebView2 runtime (the installer downloads it if missing)
+- Optional: Node.js and npm for OpenCode, Python for Frugal's delegation, a Frugal plugin install for handoffs
+
+## Build from source
+
+Needs Rust, Node.js, and the Tauri CLI (`cargo install tauri-cli`).
+
+```powershell
+npm install
+
+# 1. The app and its NSIS installer
+cd src-tauri
+cargo tauri build --bundles nsis
+
+# 2. The setup that embeds that installer (frugal-deck-setup.exe)
+cd ../setup
+cargo build --release
+
+# Checks
+cd ..
+foreach ($f in Get-ChildItem test\*.check.mjs) { node $f.FullName }
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+## Project layout
+
+| Folder | Content |
+|---|---|
+| `src/renderer/` | Window UI: `app.js`, styles, markdown, i18n, and `locales/` |
+| `src-tauri/` | Rust backend (PTY, index, accounts, MCP, handoff, voice, recorder, updates) and the NSIS installer files |
+| `setup/` | Rust source and UI of `frugal-deck-setup.exe` |
+| `test/` | Node checks for the renderer (`*.check.mjs`) |
+| `docs/` | Requirements, plan, decisions, research, brand marks, screenshots |
+| `assets/` | App icon |
+| `spikes/` | Throwaway experiments |
 
 ## Documents
 
@@ -45,4 +107,4 @@ Not built yet: opening the next session automatically after a handoff, and trans
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/frugal-hq/deck/blob/main/LICENSE).
