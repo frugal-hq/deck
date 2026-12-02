@@ -3486,7 +3486,7 @@ async function restoreChats(index) {
 }
 let drawnSignature = '';
 let currentIndex;
-const sidebarDays = () => ['7', '30', '90', '0'].find((days) => days === localStorage.getItem('sidebarDays')) ?? '7';
+const sidebarDays = () => ['7', '30', '90', '0'].find((days) => days === localStorage.getItem('sidebarDays')) ?? '0';
 const NO_TOPIC = 'No topic';
 let sessionView = localStorage.getItem('sessionView') === 'topics' ? 'topics' : 'folders';
 

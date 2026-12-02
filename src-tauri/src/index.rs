@@ -990,7 +990,7 @@ pub struct Index {
 impl Default for Index {
     fn default() -> Self {
         let state = json!({ "indexing": true, "sessions": [], "error": null, "ambiguous": [], "modelJoins": 0, "workspaces": {}, "workspaceParents": {}, "modelWorkspaces": 0 });
-        Index { state: Mutex::new(state), jobs: Mutex::new(None), sidebar_days: AtomicU64::new(7) }
+        Index { state: Mutex::new(state), jobs: Mutex::new(None), sidebar_days: AtomicU64::new(0) }
     }
 }
 
@@ -1243,7 +1243,7 @@ fn is_busy(error: &(dyn std::error::Error + 'static)) -> bool {
 
 #[tauri::command]
 pub fn sessions_get(app: AppHandle, days: u64) -> Value {
-    let days = if matches!(days, 0 | 7 | 30 | 90) { days } else { 7 };
+    let days = if matches!(days, 0 | 7 | 30 | 90) { days } else { 0 };
     app.state::<Index>().sidebar_days.store(days, Ordering::Relaxed);
     sidebar_of(&app)
 }
