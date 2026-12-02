@@ -1068,8 +1068,8 @@ fn sidebar(index: &Value, since: Option<&str>, live: impl Fn(&str) -> bool) -> V
     let mut recent = 0;
     for s in &sessions {
         let open = live(s["id"].as_str().unwrap_or_default());
-        let organized = s["pinned"] == true || s["space"].as_str().is_some_and(|space| !space.is_empty()) || s["tags"].as_array().is_some_and(|tags| !tags.is_empty());
-        // Pinned chats and chats kept in a space or tagged show whatever their age.
+        let organized = s["pinned"] == true || ["space", "userGroup"].iter().any(|key| s[*key].as_str().is_some_and(|name| !name.is_empty())) || s["tags"].as_array().is_some_and(|tags| !tags.is_empty());
+        // Pinned chats and chats the user put in a space, a group or under a tag show whatever their age.
         if since.is_some_and(|since| s["lastAt"].as_str().is_none_or(|at| at < since)) && !open && !organized { continue; }
         let topic = early(format!("t:{}", s["topic"].as_str().unwrap_or_default()));
         let folder = early(format!("f:{}", s["cwd"].as_str().unwrap_or_default()));
@@ -2262,13 +2262,14 @@ mod tests {
             {"id":"open", "chatId":"open", "lastAt":"2026-11-11"},
             {"id":"spaced", "chatId":"spaced", "lastAt":"2026-11-11", "space":"Work"},
             {"id":"tagged", "chatId":"tagged", "lastAt":"2026-11-11", "tags":["ref"]},
+            {"id":"grouped", "chatId":"grouped", "lastAt":"2026-11-11", "userGroup":"Kuraka"},
             {"id":"older", "chatId":"older", "lastAt":"2026-11-11"}
         ]});
         let ids = |since| {
             sidebar(&known, since, |id| id == "open")["sessions"].as_array().unwrap().iter().map(|s| s["id"].clone()).collect::<Vec<_>>()
         };
-        assert_eq!(ids(Some("2026-11-24")), ["recent", "chain", "pinned", "open", "spaced", "tagged"]);
-        assert_eq!(ids(None), ["recent", "chain", "pinned", "open", "spaced", "tagged", "older"]);
+        assert_eq!(ids(Some("2026-11-24")), ["recent", "chain", "pinned", "open", "spaced", "tagged", "grouped"]);
+        assert_eq!(ids(None), ["recent", "chain", "pinned", "open", "spaced", "tagged", "grouped", "older"]);
     }
 
     #[test]
