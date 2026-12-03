@@ -1771,7 +1771,7 @@ pub(crate) mod tests {
     #[test]
     fn refresh_reads_only_stale_selected_accounts_and_preserves_failed_readings() {
         let dir = TempDir::new();
-        let mut a = dir.accounts();
+        let a = dir.accounts();
         for name in ["one", "two"] {
             let account = a.prepare_account(&json!(name)).unwrap();
             fs::write(Path::new(string(&account["configDir"])).join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"t"}}"#).unwrap();
