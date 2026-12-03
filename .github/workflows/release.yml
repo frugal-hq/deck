@@ -37,6 +37,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       HEAD_SHA: ${{ github.sha }}
     steps:
+      - run: git config --global init.defaultBranch main
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
