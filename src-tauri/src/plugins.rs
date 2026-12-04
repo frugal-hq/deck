@@ -1,16 +1,54 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use crate::accounts::{array, is_frugal, object, read_json, read_strict, run, string, Accounts};
 use crate::chat::{account_env, claude_env, find_claude, no_claude};
 
 type Result<T> = std::result::Result<T, String>;
 const FRUGAL: &str = "frugal@frugal";
+
+fn expired_orphan(marker: &str, now: u128, installed: bool) -> bool {
+    !installed && marker.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(u128::from(at)) > 24 * 60 * 60 * 1000)
+}
+
+pub fn clean_orphaned_versions(store: &Path) {
+    let Ok(registry) = read_strict(&store.join("plugins/installed_plugins.json"), Value::Null) else { return };
+    let Some(plugins) = registry["plugins"].as_object() else { return };
+    let path_key = |path: &Path| path.to_string_lossy().to_lowercase();
+    let mut installed = BTreeSet::new();
+    for entries in plugins.values() {
+        let Some(entries) = entries.as_array() else { return };
+        for entry in entries {
+            let Some(path) = entry["installPath"].as_str() else { return };
+            let path = Path::new(path);
+            installed.insert(path_key(path));
+            if let Ok(real) = path.canonicalize() { installed.insert(path_key(&real)); }
+        }
+    }
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return };
+    let cache = store.join("plugins/cache");
+    if !cache.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.is_symlink()) { return; }
+    let Ok(root) = cache.canonicalize() else { return };
+    let dirs = |path| fs::read_dir(path).into_iter().flatten().flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink()))
+        .map(|entry| entry.path());
+    for version in dirs(cache).flat_map(dirs).flat_map(dirs) {
+        let Ok(marker) = fs::read_to_string(version.join(".orphaned_at")) else { continue };
+        let Ok(real) = version.canonicalize() else { continue };
+        if real.strip_prefix(&root).is_ok_and(|relative| relative.components().count() == 3)
+            && expired_orphan(&marker, now.as_millis(), installed.contains(&path_key(&version)) || installed.contains(&path_key(&real))) {
+            if let Err(error) = fs::remove_dir_all(&real) {
+                crate::activity::log("plugin", &format!("Could not delete orphaned plugin version {}: {error}", version.display()));
+            }
+        }
+    }
+}
 
 fn filter_states(states: &Value) -> Value {
     json!(states.as_object().into_iter().flatten().filter(|(id, state)| id.as_str() != FRUGAL && matches!(state.as_str(), Some("off" | "auto"))).map(|(id, state)| (id.clone(), state.clone())).collect::<serde_json::Map<_, _>>())
@@ -285,6 +323,17 @@ pub async fn recommend(app: AppHandle, task: String) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::accounts::tests::TempDir;
+
+    #[test]
+    fn only_old_uninstalled_orphans_expire() {
+        let now = 100_000_000;
+        let boundary = 13_600_000;
+        assert!(expired_orphan("13599999\n", now, false));
+        assert!(!expired_orphan("13599999", now, true));
+        for marker in [boundary.to_string(), (boundary + 1).to_string(), (now + 1).to_string(), String::new(), "invalid".into()] {
+            assert!(!expired_orphan(&marker, now, false));
+        }
+    }
 
     #[test]
     fn plugin_states_and_chat_settings() {
