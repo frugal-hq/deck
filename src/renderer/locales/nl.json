@@ -1245,6 +1245,7 @@
   "update.restart.previous.other": "{count} open chats draaien op de vorige frugal",
   "update.restart.tip": "Elke chat met zijn geschiedenis heropenen zodat de nieuwe frugal wordt geladen",
   "update.restart.title": "Elke chat opnieuw starten?",
+  "update.restart.when-idle": "Plug-ins bijgewerkt. Deze chat start opnieuw zodra hij inactief is.",
   "update.source.builds-tip": "Frugal Deck installeren vanuit de installatieprogramma's die in deze map zijn gebouwd",
   "update.source.changed": "frugal wordt nu geïnstalleerd vanaf {source}.",
   "update.source.changing": "Installatiebron van frugal wijzigen…",

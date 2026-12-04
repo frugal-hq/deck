@@ -1245,6 +1245,7 @@
   "update.restart.previous.other": "{count} açık sohbet önceki frugal'ı çalıştırır",
   "update.restart.tip": "Yeni frugal'ı yüklemesi için her sohbeti geçmişiyle yeniden aç",
   "update.restart.title": "Her sohbet yeniden başlatılsın mı?",
+  "update.restart.when-idle": "Eklentiler güncellendi. Bu sohbet boşta olduğunda yeniden başlayacak.",
   "update.source.builds-tip": "Bu klasörde derlenen yükleyicilerden Frugal Deck kur",
   "update.source.changed": "frugal artık {source} kaynağından kuruluyor.",
   "update.source.changing": "frugal'ın kurulduğu yer değiştiriliyor…",

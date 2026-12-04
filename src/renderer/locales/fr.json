@@ -1246,6 +1246,7 @@
   "update.restart.previous.other": "{count} chats ouverts exécutent le frugal précédent",
   "update.restart.tip": "Rouvrir tous les chats avec leur historique pour charger le nouveau frugal",
   "update.restart.title": "Redémarrer tous les chats ?",
+  "update.restart.when-idle": "Plugins mis à jour. Ce chat redémarrera dès qu'il sera inactif.",
   "update.source.builds-tip": "Installer Frugal Deck depuis les installateurs construits dans ce dossier",
   "update.source.changed": "frugal s'installe maintenant depuis {source}.",
   "update.source.changing": "Changement de la source d'installation de frugal…",

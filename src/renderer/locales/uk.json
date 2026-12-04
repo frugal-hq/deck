@@ -1339,6 +1339,7 @@
   "update.restart.previous.other": "Відкриті чати з попередньою версією Frugal: {count}",
   "update.restart.tip": "Повторно відкрити всі чати з їхньою історією, щоб завантажити нову версію Frugal",
   "update.restart.title": "Перезапустити всі чати?",
+  "update.restart.when-idle": "Плагіни оновлено. Цей чат перезапуститься, коли буде вільний.",
   "update.source.builds-tip": "Встановити Frugal Deck за допомогою інсталяторів, зібраних у цій папці",
   "update.source.changed": "Тепер Frugal встановлюється з джерела {source}.",
   "update.source.changing": "Зміна джерела встановлення Frugal…",

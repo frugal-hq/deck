@@ -29,6 +29,8 @@ struct Info {
     bypass: bool,
     admin: bool,
     voice: bool,
+    // An untouched chat can be recreated before there is a transcript to resume.
+    fresh: Option<(Value, Value)>,
 }
 
 // Shared with the pump. A switch mutes the old chat, so its last output and its exit never reach the restarted one.
@@ -143,6 +145,8 @@ pub struct SwitchOptions {
     // The user asked for it: restart even with nothing changed, and stop a turn in progress.
     #[serde(default)]
     restart: bool,
+    #[serde(default, rename = "whenIdle")]
+    when_idle: bool,
     cols: u16,
     rows: u16,
     #[serde(default)]
@@ -256,7 +260,7 @@ fn login_command(exe: PathBuf, args: &[String], env: HashMap<String, String>, cw
     Ok(cmd)
 }
 
-// A bypass or administrator change restarts the chat too, so it waits like an account change; a chat not yet indexed never restarts.
+// Changes that require restarting a chat wait for terminal output to settle.
 fn must_wait(indexed: bool, restart: bool, quiet: Duration) -> bool {
     indexed && restart && quiet < IDLE
 }
@@ -414,6 +418,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
     }
     let session = index.session(id).unwrap_or_default();
     let dir = Path::new(account["configDir"].as_str().unwrap_or_default());
+    let fresh = (!resume && prompt.is_none()).then(|| (group.clone(), space.clone()));
     let group = group.as_str().filter(|group| !group.is_empty());
     let prepared = (|| -> Result<_, Box<dyn std::error::Error>> {
         // A folder removed since its sessions ran comes back empty, so they resume and new chats start there.
@@ -511,7 +516,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
         command.arg("--dangerously-skip-permissions");
     }
     crate::debug_log!("chat", "{id}: claude {} in {} on {}, bypass {bypass}, admin {admin}", if resume { "--resume" } else { "--session-id" }, folder.display(), account["id"]);
-    let info = Info { account: account["id"].as_str().unwrap_or_default().to_owned(), folder, bypass, admin, voice };
+    let info = Info { account: account["id"].as_str().unwrap_or_default().to_owned(), folder, bypass, admin, voice, fresh };
     let exit_token = token.clone();
     let exit_id = id.to_owned();
     if let Err(error) = spawn(app, id, command, size, Some(info), output, true, move |app, _| {
@@ -631,7 +636,6 @@ pub async fn chat_switch_account(app: AppHandle, options: SwitchOptions, output:
 fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> Value {
     let account = app.state::<Mutex<Accounts>>().lock().unwrap().claude_accounts().into_iter().find(|account| account["id"] == o.account_id);
     let session = app.state::<Index>().session(&o.id);
-    let (bypass, admin) = (o.bypass == true, o.admin == true);
     let chats = app.state::<Chats>();
     let mut live = chats.live.lock().unwrap();
     let (Some(account), Some(chat), true, true) = (account, live.get(&o.id), is_size(o.cols), is_size(o.rows)) else {
@@ -640,15 +644,19 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
     let Some(info) = &chat.info else {
         return invalid();
     };
+    let (bypass, admin) = if o.when_idle { (info.bypass, info.admin) } else { (o.bypass == true, o.admin == true) };
     let account_id = account["id"].as_str().unwrap_or_default().to_owned();
     let moving = info.account != account_id;
     // Anthropic voice turns on at launch (Claude Code reads the voice setting only then), so a chat started without it restarts once.
     let flags_changed = bypass != info.bypass || admin != info.admin || (crate::voice::anthropic_voice() && !info.voice);
-    if !o.restart && must_wait(session.is_some(), moving || flags_changed, chat.activity.last_output.lock().unwrap().elapsed()) {
+    let fresh = info.fresh.as_ref().filter(|_| o.when_idle);
+    if o.when_idle && (moving || (session.is_none() && fresh.is_none())) { return json!({ "retry": true }); }
+    if (!o.restart || o.when_idle) && must_wait(session.is_some() || fresh.is_some(), moving || flags_changed || o.when_idle, chat.activity.last_output.lock().unwrap().elapsed()) {
+        if o.when_idle { return json!({ "retry": true }); }
         return json!({ "error": crate::i18n::t("error.claude-busy-switch", &[]) });
     }
     // A bypass or administrator toggle restarts on the chat's own account, which is no reason to make it the primary.
-    if moving || (!flags_changed && !o.restart) {
+    if moving || (!flags_changed && !o.restart && !o.when_idle) {
         let accounts = app.state::<Mutex<Accounts>>();
         let mut a = accounts.lock().unwrap();
         if let Err(error) = a.set_primary(&account_id).and_then(|()| accounts::publish(app, &mut a)) {
@@ -657,15 +665,15 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
         drop(a);
         accounts::read_now(app, &account_id);
     }
-    if !moving && !flags_changed && !o.restart {
+    if !moving && !flags_changed && !o.restart && !o.when_idle {
         return json!({ "ok": true, "account": account_id });
     }
-    let Some(session) = session else {
-        // A chat with no message yet has nothing to resume; it keeps running as it started.
-        if o.restart && !moving && !flags_changed {
-            return json!({ "ok": true, "account": account_id });
-        }
-        return json!({ "error": crate::i18n::t("error.switch-needs-first-message", &[]) });
+    let (folder, resume, group, space) = match (session, fresh) {
+        (Some(session), _) => (session["cwd"].as_str().map(PathBuf::from).unwrap_or_default(), true, Value::Null, Value::Null),
+        (None, Some((group, space))) => (info.folder.clone(), false, group.clone(), space.clone()),
+        // A chat with input and no indexed transcript has nothing safe to resume yet.
+        (None, None) if o.restart && !moving && !flags_changed => return json!({ "ok": true, "account": account_id }),
+        (None, None) => return json!({ "error": crate::i18n::t("error.switch-needs-first-message", &[]) }),
     };
     let mut chat = live.remove(&o.id).unwrap();
     chat.activity.muted.store(true, Ordering::Relaxed);
@@ -674,8 +682,7 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
     let _ = chat.exited.recv();
     drop(chat);
     let _ = app.emit("chat:restarting", [&o.id]);
-    let folder = session["cwd"].as_str().map(PathBuf::from).unwrap_or_default();
-    let mut started = launch(app, &o.id, &o.id, folder, (o.cols, o.rows), true, &Value::Null, &Value::Null, &account, None, bypass, admin, output);
+    let mut started = launch(app, &o.id, &o.id, folder, (o.cols, o.rows), resume, &group, &space, &account, None, bypass, admin, output);
     if started["error"].is_string() {
         started["stopped"] = json!(true);
     }
@@ -799,6 +806,7 @@ pub fn mcp_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex<Acco
 #[tauri::command]
 pub fn chat_input(chats: tauri::State<Chats>, id: String, data: String) {
     if let Some(chat) = chats.live.lock().unwrap().get_mut(&id) {
+        if let Some(info) = chat.info.as_mut() { info.fresh = None; }
         let _ = chat.writer.write_all(data.as_bytes());
     }
 }

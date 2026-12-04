@@ -91,7 +91,6 @@ fn main() {
         .setup(|app| {
             statusline::write_editor(&app.path().app_data_dir()?)?;
             let home = std::path::PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(|| crate::i18n::t("error.no-user-folder", &[]))?);
-            activity::init(app.handle().clone(), home.clone());
             let codex_home = std::env::var_os("CODEX_HOME").filter(|s| !s.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex"));
             let ui = ui_file().and_then(|file| std::fs::read_to_string(file).ok())
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(|v| v.is_object()).unwrap_or_default();
@@ -99,12 +98,14 @@ fn main() {
             debug::init(app.handle().clone(), ui["debugLog"] == "true");
             procs::watch(app.handle().clone());
             let accounts = accounts::Accounts::new(home, codex_home);
+            let (home, store) = (accounts.home.clone(), accounts.store_dir());
             if let Err(error) = accounts.migrate_deck_servers() {
                 debug_log!("mcp", "Failed to migrate Deck MCP servers: {error}");
             }
             // Also covers accounts added to the Frugal pool outside the Deck.
             let _ = accounts.apply_keep_transcripts();
             app.manage(Mutex::new(accounts));
+            activity::init(app.handle().clone(), home, store.clone());
             accounts::watch_caps(app.handle().clone());
             let bounds_file = app.path().app_data_dir()?.join("window.json");
             // Missing or malformed file: the defaults. A rect no longer on any display keeps its size but is recentered.

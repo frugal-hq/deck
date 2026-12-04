@@ -191,7 +191,7 @@ function render() {
     open.setAttribute('aria-label', chat.name);
     if (chat.id === activeId) open.setAttribute('aria-current', 'true');
     else open.removeAttribute('aria-current');
-    chat.tab.classList.toggle('tab--busy', switchBusy.has(chat.id));
+    chat.tab.classList.toggle('tab--busy', switchBusy.has(chat.id) || Boolean(chat.pluginRefresh));
     close.setAttribute('aria-label', t('tab.close.label', { name: chat.name }));
     if (chat.editPanel) chat.editPanel.hidden = chat.id !== activeId;
   }
@@ -200,8 +200,9 @@ function render() {
   $('empty').hidden = Boolean(chat);
   $('readout').hidden = !chat && $('record').getAttribute('aria-pressed') !== 'true';
   syncInfoPanel();
-  $('notice').hidden = !chat?.error;
-  $('notice').textContent = chat?.error ?? '';
+  const notice = chat?.error ?? (chat?.pluginRefresh ? t('update.restart.when-idle') : '');
+  $('notice').hidden = !notice;
+  $('notice').textContent = notice;
   drawHandoff();
   $('mcp-servers').disabled = !chat;
   $('path').disabled = !chat;
@@ -1501,22 +1502,60 @@ function askBusy(busy, someIdle, text) {
 }
 
 // restart: the user chose to stop this chat's turn, or to restart it on its own account.
-async function switchChat(chat, account, restart = false) {
-  const bypass = chatBypass(chat, null);
-  const admin = await confirmAdmin(bypass, chatAdmin(chat, null));
-  const result = await deck.switchAccount({ id: chat.id, accountId: account.id, cols: chat.cols, rows: chat.rows, bypass, admin, restart });
+async function switchChat(chat, account, restart = false, whenIdle = false) {
+  const bypass = whenIdle ? chat.bypassOn : chatBypass(chat, null);
+  const admin = whenIdle ? chat.adminOn : await confirmAdmin(bypass, chatAdmin(chat, null));
+  const result = await deck.switchAccount({ id: chat.id, accountId: account.id, cols: chat.cols, rows: chat.rows, bypass, admin, restart, whenIdle });
+  if (chats.get(chat.id) !== chat) {
+    if (result.ok && !chats.has(chat.id)) deck.kill(chat.id);
+    return result;
+  }
+  if (result.retry) return result;
   if (!result.error) chat.adminOn = admin;
   chat.error = result.error ?? null;
   if (result.stopped) chat.state = 'error';
   if (result.account) chat.account = result.account;
   render();
-  if (!result.error || result.stopped) return;
+  if (!result.error || result.stopped) return result;
   setTimeout(() => {
     if (chat.error !== result.error) return;
     chat.error = null;
     render();
   }, 5000);
+  return result;
 }
+
+let pluginRefreshPending = false;
+async function refreshChatPlugins() {
+  try {
+    const open = restartable().filter((chat) => chat.pluginRefresh);
+    if (!open.length) return;
+    const busy = new Set(await busyChats(open));
+    for (const chat of open) {
+      if (busy.has(chat) || isWorking(chat) || chats.get(chat.id) !== chat || chat.state !== 'running') continue;
+      const refresh = chat.pluginRefresh;
+      const result = await switchChat(chat, { id: chat.account }, false, true);
+      if (!result.retry && chat.pluginRefresh === refresh) chat.pluginRefresh = null;
+    }
+  } catch (error) {
+    deck.debugLog('chat', `Could not refresh chat plugins: ${error}`);
+  } finally {
+    pluginRefreshPending = [...chats.values()].some((chat) => chat.pluginRefresh && ['running', 'starting'].includes(chat.state));
+    if (pluginRefreshPending) setTimeout(refreshChatPlugins, 2000);
+    render();
+  }
+}
+
+deck.onPluginsChanged(() => {
+  const refresh = Symbol();
+  for (const chat of chats.values()) {
+    if (!chat.login && ['running', 'starting'].includes(chat.state)) chat.pluginRefresh = refresh;
+  }
+  render();
+  if (pluginRefreshPending) return;
+  pluginRefreshPending = true;
+  void refreshChatPlugins();
+});
 
 // frugal: readings refresh with each status line, so an idle chat keeps the last one until its next turn.
 function drawMeters() {
@@ -8434,12 +8473,9 @@ async function updateFrugal(button) {
   status.textContent = t('update.plugin.updating');
   try {
     const result = await deck.updateFrugal();
-    const message = t('update.plugin.result', { result });
-    if (/ updated from /.test(result)) await frugalChanged(message);
-    else {
-      await loadUpdates();
-      status.textContent = message;
-    }
+    await loadUpdates();
+    status.textContent = t('update.plugin.result', { result });
+    $('update-plugin-restart').replaceChildren();
   } catch (error) {
     status.textContent = t('update.plugin.error', { error });
   } finally {

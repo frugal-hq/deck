@@ -224,6 +224,8 @@ pub async fn plugin_install(app: AppHandle, id: String) -> Result<String> {
 #[tauri::command]
 pub async fn plugins_update(app: AppHandle, names: Vec<String>) -> Result<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Mutex<Accounts>>().lock().unwrap().store_dir();
+        crate::activity::check_plugins(&store);
         let mut errors = Vec::new();
         let mut markets = BTreeSet::new();
         for (index, name) in names.iter().enumerate() {
@@ -236,11 +238,12 @@ pub async fn plugins_update(app: AppHandle, names: Vec<String>) -> Result<Vec<St
                 let result = {
                     let state = app.state::<Mutex<Accounts>>();
                     let accounts = state.lock().unwrap();
-                    command(&accounts, claude_env(&accounts, Some(&accounts.store_dir())))
+                    command(&accounts, claude_env(&accounts, Some(&store)))
                 }.and_then(|mut command| run(command.args(&args), Duration::from_secs(120)).map_err(|e| e.to_string()));
                 if let Err(error) = result { errors.push(format!("{}: {error}", args.join(" "))); }
             }
         }
+        crate::activity::check_plugins(&store);
         Ok(errors)
     }).await.map_err(|e| e.to_string())?
 }

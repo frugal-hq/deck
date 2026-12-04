@@ -158,6 +158,7 @@
     debugLog: log,
     onDebugLine: (callback) => on('debug:line', callback),
     onActivity: (callback) => on('activity', callback),
+    onPluginsChanged: (callback) => on('plugins:changed', callback),
     continueIn: (options) => invoke('chat:continue', { options, output: output(options.id) }),
     switchAccount: (options) => invoke('chat:switch-account', { options, output: output(options.id) }),
     setLanguage: (language) => invoke('i18n:language', { language }),

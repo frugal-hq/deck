@@ -1198,6 +1198,7 @@
   "update.restart.previous.other": "열린 채팅 {count}개가 이전 frugal을 실행 중입니다",
   "update.restart.tip": "새 frugal을 로드하도록 모든 채팅을 기록과 함께 다시 열기",
   "update.restart.title": "모든 채팅을 다시 시작할까요?",
+  "update.restart.when-idle": "플러그인이 업데이트되었습니다. 이 채팅은 유휴 상태가 되면 다시 시작됩니다.",
   "update.source.builds-tip": "이 폴더에서 빌드한 설치 파일로 Frugal Deck 설치",
   "update.source.changed": "이제 frugal의 설치 소스는 {source}입니다.",
   "update.source.changing": "frugal 설치 소스 변경 중…",

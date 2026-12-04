@@ -160,9 +160,11 @@ pub async fn update_frugal(app: AppHandle) -> Result<String, String> {
         if let Some(error) = source["path"].as_str().filter(|_| source["source"] == "directory").and_then(dirty) {
             return Err(error);
         }
-        step(&["plugin", "marketplace", "update", "frugal"])?;
-        let output = step(&["plugin", "update", "frugal@frugal"])?;
-        relearn(&app);
+        crate::activity::check_plugins(&store);
+        let output = step(&["plugin", "marketplace", "update", "frugal"])
+            .and_then(|_| step(&["plugin", "update", "frugal@frugal"]));
+        crate::activity::check_plugins(&store);
+        let output = output?;
         let output = String::from_utf8_lossy(&output);
         let last = output.lines().map(|line| line.trim_start_matches(|c: char| !c.is_alphanumeric())).filter(|line| !line.is_empty()).last().unwrap_or_default();
         Ok(last.split(" Restart").next().unwrap_or_default().trim_end_matches('.').to_owned())

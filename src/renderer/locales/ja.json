@@ -1198,6 +1198,7 @@
   "update.restart.previous.other": "{count} 件の開いているチャットが以前の frugal で実行中です",
   "update.restart.tip": "すべてのチャットを履歴とともに開き直し、新しい frugal を読み込ませます",
   "update.restart.title": "すべてのチャットを再起動しますか？",
+  "update.restart.when-idle": "プラグインを更新しました。このチャットはアイドル状態になると再起動します。",
   "update.source.builds-tip": "このフォルダーでビルドされたインストーラーから Frugal Deck をインストール",
   "update.source.changed": "frugal は {source} からインストールされるようになりました。",
   "update.source.changing": "frugal のインストール元を変更中…",

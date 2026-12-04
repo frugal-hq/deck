@@ -8,11 +8,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 static WRITE: Mutex<()> = Mutex::new(());
+static PLUGINS: Mutex<Option<PluginVersions>> = Mutex::new(None);
 const SHOWN: usize = 300;
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 
@@ -47,7 +48,49 @@ struct Snapshot {
     logged_in: BTreeMap<String, bool>,
     // By account id: the servers in its mcp-needs-auth-cache.json; an account without the file is left out.
     needs_auth: BTreeMap<String, BTreeSet<String>>,
-    plugins: BTreeMap<String, String>,
+}
+
+type PluginVersions = BTreeMap<String, Vec<(String, String)>>;
+
+fn plugin_versions(installed: &Value) -> PluginVersions {
+    installed["plugins"].as_object().into_iter().flatten().filter_map(|(name, installs)| {
+        let versions: Vec<_> = crate::accounts::array(installs).iter().filter_map(|entry| {
+            Some((entry["version"].as_str()?.to_owned(), entry["installPath"].as_str()?.to_owned()))
+        }).collect();
+        (!versions.is_empty()).then(|| (name.clone(), versions))
+    }).collect()
+}
+
+fn version_changed(old: &PluginVersions, new: &PluginVersions) -> bool {
+    new.iter().any(|(name, versions)| old.get(name).is_some_and(|was| was != versions))
+}
+
+// Update commands and the poller share a baseline so a change is announced once.
+pub fn check_plugins(store: &Path) {
+    let mut last = PLUGINS.lock().unwrap();
+    let Some(installed) = read(&store.join("plugins/installed_plugins.json")) else { return };
+    if !installed["plugins"].is_object() { return; }
+    let now = plugin_versions(&installed);
+    let Some(old) = last.replace(now) else { return };
+    let now = last.as_ref().unwrap();
+    for (name, versions) in now {
+        let version = &versions[0].0;
+        match old.get(name) {
+            None => log("plugin", &format!("{name} {version} added to the store")),
+            Some(was) if was[0].0 != *version => log("plugin", &format!("{name} updated from {} to {version}", was[0].0)),
+            Some(was) if was != versions => log("plugin", &format!("{name} installation changed")),
+            _ => {}
+        }
+    }
+    for name in old.keys().filter(|name| !now.contains_key(*name)) { log("plugin", &format!("{name} removed from the store")); }
+    if version_changed(&old, now) {
+        if let Some(app) = APP.get() {
+            if old.get("frugal@frugal").zip(now.get("frugal@frugal")).is_some_and(|(was, current)| was != current) {
+                crate::mcp::list(&app.state::<Mutex<crate::accounts::Accounts>>(), &json!({ "global": true }));
+            }
+            let _ = app.emit("plugins:changed", [(); 0]);
+        }
+    }
 }
 
 fn read(file: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok() }
@@ -63,9 +106,6 @@ fn snapshot(home: &Path) -> Snapshot {
         if let Some(cache) = dir.and_then(|dir| read(&dir.join("mcp-needs-auth-cache.json"))) {
             s.needs_auth.insert(id.to_owned(), cache.as_object().map(|names| names.keys().cloned().collect()).unwrap_or_default());
         }
-    }
-    for (name, installs) in read(&home.join(".frugal-deck/store/plugins/installed_plugins.json")).unwrap_or_default()["plugins"].as_object().into_iter().flatten() {
-        if let Some(version) = installs[0]["version"].as_str() { s.plugins.insert(name.clone(), version.to_owned()); }
     }
     s
 }
@@ -86,20 +126,13 @@ fn changes(old: &Snapshot, new: &Snapshot) -> Vec<(&'static str, String)> {
         for name in names.difference(was) { out.push(("mcp", format!("{name} needs sign-in in {id}"))); }
         for name in was.difference(names) { out.push(("mcp", format!("{name} connects again in {id}"))); }
     }
-    for (name, version) in &new.plugins {
-        match old.plugins.get(name) {
-            None => out.push(("plugin", format!("{name} {version} added to the store"))),
-            Some(was) if was != version => out.push(("plugin", format!("{name} updated from {was} to {version}"))),
-            _ => {}
-        }
-    }
-    for name in old.plugins.keys().filter(|name| !new.plugins.contains_key(*name)) { out.push(("plugin", format!("{name} removed from the store"))); }
     out
 }
 
-pub fn init(app: AppHandle, home: PathBuf) {
+pub fn init(app: AppHandle, home: PathBuf, store: PathBuf) {
     let _ = FILE.set(home.join(".frugal-deck/activity.jsonl"));
     let _ = APP.set(app);
+    check_plugins(&store);
     std::thread::spawn(move || {
         let mut last = snapshot(&home);
         loop {
@@ -107,6 +140,7 @@ pub fn init(app: AppHandle, home: PathBuf) {
             let now = snapshot(&home);
             for (kind, text) in changes(&last, &now) { log(kind, &text); }
             last = now;
+            check_plugins(&store);
         }
     });
 }
@@ -118,23 +152,32 @@ mod tests {
     #[test]
     fn changes_name_what_moved() {
         let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
-        let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
         let old = Snapshot {
             logged_in: [("main".into(), true), ("x5".into(), true), ("gone".into(), true)].into(),
             needs_auth: [("main".into(), set(&["a", "b"]))].into(),
-            plugins: map(&[("frugal@frugal", "0.30.4"), ("old@m", "1")]),
         };
         let new = Snapshot {
             logged_in: [("main".into(), true), ("x5".into(), false), ("sm".into(), true)].into(),
             needs_auth: [("main".into(), set(&["b", "c"])), ("sm".into(), set(&["z"]))].into(),
-            plugins: map(&[("frugal@frugal", "0.30.5"), ("new@m", "2")]),
         };
         let texts: Vec<_> = changes(&old, &new).into_iter().map(|(_, text)| text).collect();
         assert_eq!(texts, [
             "sm added", "x5 logged out", "gone removed",
             "c needs sign-in in main", "a connects again in main",
-            "frugal@frugal updated from 0.30.4 to 0.30.5", "new@m 2 added to the store", "old@m removed from the store",
         ]);
         assert!(changes(&new, &new).is_empty());
+    }
+
+    #[test]
+    fn restarts_only_for_a_changed_plugin_version_or_path() {
+        let install = |version, path, date| plugin_versions(&json!({"plugins": {"a@m": [
+            {"version": version, "installPath": path, "lastUpdated": date}
+        ]}}));
+        let old = install("1", "/cache/a/1", 10);
+        assert!(!version_changed(&old, &install("1", "/cache/a/1", 20)));
+        assert!(version_changed(&old, &install("2", "/cache/a/1", 10)));
+        assert!(version_changed(&old, &install("1", "/cache/a/2", 10)));
+        assert!(!version_changed(&old, &PluginVersions::new()));
+        assert!(!version_changed(&PluginVersions::new(), &old));
     }
 }

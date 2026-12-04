@@ -1198,6 +1198,7 @@
   "update.restart.previous.other": "{count} 个打开的聊天运行之前的 frugal",
   "update.restart.tip": "重新打开每个聊天及其历史，以加载新的 frugal",
   "update.restart.title": "重启每个聊天？",
+  "update.restart.when-idle": "插件已更新。此聊天将在空闲时重新启动。",
   "update.source.builds-tip": "从该文件夹中构建的安装程序安装 Frugal Deck",
   "update.source.changed": "frugal 现在从 {source} 安装。",
   "update.source.changing": "正在更改 frugal 的安装来源…",
