@@ -1454,7 +1454,7 @@ function drawInfo(chat) {
   const rows = [
     ['topic', t('info.task'), [chat.name, title !== chat.name && title].filter(Boolean).join('\n')],
     ['activity', t('info.state'), STATE_LABEL[chat.state](chat)],
-    ['terminal', t('info.session'), chat.id],
+    ['terminal', t('info.session'), chat.id.split('-')[0], 'info-session'],
     ['user', t('clean.col.account'), account?.name ?? chat.account],
     ['sparkle', t('account.model.label'), chat.model],
     ['gauge', t('sort.effort.label'), chat.effort],
