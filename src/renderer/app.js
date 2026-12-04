@@ -195,7 +195,6 @@ function render() {
   $('notice').hidden = !chat?.error;
   $('notice').textContent = chat?.error ?? '';
   drawHandoff();
-  $('attach').hidden = chat?.state !== 'running';
   $('mcp-servers').disabled = !chat;
   if (!chat) return;
   $('path').textContent = chat.cwd;
@@ -2273,7 +2272,8 @@ function makeDock(chat) {
     deck.input(chat.id, '\x07');
   }, 'term-dock__edit');
   const send = dockButton('send', t('prompt.send.tip'), () => deck.input(chat.id, '\r'), 'term-dock__send');
-  dock.append(edit, send, mic);
+  const attachFiles = dockButton('attach', t('readout.attach.tip'), async () => attach(chat, await deck.pickFiles()), 'term-dock__attach');
+  dock.append(edit, attachFiles, send, mic);
   chat.mic = mic;
   chat.dock = dock;
   chat.el.append(dock);
@@ -3376,11 +3376,6 @@ function attach(chat, files) {
   backToTerminal(chat);
   chat.term.focus();
 }
-
-$('attach').onclick = async () => {
-  const chat = chats.get(activeId);
-  if (chat) attach(chat, await deck.pickFiles());
-};
 
 stage.addEventListener('dragover', (event) => {
   if (chats.get(activeId)?.state !== 'running' || !event.dataTransfer.types.includes('Files')) return;
