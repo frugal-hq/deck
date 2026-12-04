@@ -6,7 +6,7 @@ import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
-import { loadLocale, applyI18n, t, tp, languages, currentLanguage } from './i18n.mjs';
+import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage } from './i18n.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -57,9 +57,16 @@ function statusIcon(status) {
   return svg;
 }
 
+const ROW_STATE = { working: 'is-running', waiting: 'is-waiting', replied: 'is-replied' };
 function setRowStatus(row, status) {
-  row.querySelector('.session__status')?.remove();
   row.classList.toggle('is-attention', Boolean(chats.get(row.dataset.session)?.attention));
+  // A sidebar row always leads with an icon: the terminal at rest, the status mark otherwise.
+  if (row.classList.contains('row')) {
+    row.querySelector(':scope > svg').replaceWith(statusIcon(status));
+    for (const [name, state] of Object.entries(ROW_STATE)) row.classList.toggle(state, name === status);
+    return;
+  }
+  row.querySelector('.session__status')?.remove();
   if (!status) return;
   const svg = statusIcon(status);
   svg.classList.add('session__status');
@@ -186,6 +193,7 @@ function render() {
     else open.removeAttribute('aria-current');
     chat.tab.classList.toggle('tab--busy', switchBusy.has(chat.id));
     close.setAttribute('aria-label', t('tab.close.label', { name: chat.name }));
+    if (chat.editPanel) chat.editPanel.hidden = chat.id !== activeId;
   }
 
   const chat = chats.get(activeId);
@@ -196,8 +204,9 @@ function render() {
   $('notice').textContent = chat?.error ?? '';
   drawHandoff();
   $('mcp-servers').disabled = !chat;
+  $('path').disabled = !chat;
+  $('path').querySelector('span').textContent = chat?.cwd ?? '';
   if (!chat) return;
-  $('path').textContent = chat.cwd;
   drawMeters();
 }
 
@@ -290,7 +299,7 @@ function askRename(account) {
 }
 
 function accountName(account, details) {
-  const button = node('button', 'btn is-linked account__name', account.name);
+  const button = node('button', 'btn btn--ghost account__name', account.name);
   button.type = 'button';
   button.dataset.tip = [account.email, ...details, t('account.rename.tip')].filter(Boolean).join('\n');
   button.onclick = () => askRename(account);
@@ -356,7 +365,7 @@ function setVoice(chat, state, percent) {
   chat.voice = state;
   chat.voicePercent = percent;
   drawChat(chat);
-  const mic = chat.editPanel?.querySelector('.prompt-edit__mic');
+  const mic = chat.editPanel?.querySelector('.editor__mic');
   if (!mic) return;
   mic.setAttribute('aria-pressed', String(state === 'listening' && recording?.area?.form === chat.editPanel));
   mic.disabled = Boolean(state) && state !== 'listening';
@@ -528,7 +537,7 @@ function accountMenu(account, opener) {
     if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInDelegate(account) });
     if (account.capsApply === 'ok') items.push({ label: t('account.limits.menu'), run: () => askLimits(account, opener) });
     if (account.kind === 'api') items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
-    if (account.kind === 'opencode') items.push({ label: t('account.models.edit'), run: () => askModels(account, opener) });
+    if (account.kind === 'opencode') items.push({ label: t('account.models.view'), run: () => askModels(account, opener) });
     items.push({ separator: true }, { label: t('account.remove.action'), danger: true, run: () => confirmAccountAction(
       t('account.remove.title', { name: account.name }),
       t('account.remove.text'),
@@ -558,6 +567,7 @@ function accountMenu(account, opener) {
 function withMenu(target, account) {
   const button = moreButton(account.name, () => accountMenu(account, button));
   button.classList.replace('group__new', 'account__more');
+  button.classList.toggle('btn--ghost', target.classList.contains('acct'));
   button.dataset.account = account.id;
   target.oncontextmenu = (event) => {
     event.preventDefault();
@@ -755,42 +765,6 @@ function modelFacts(id) {
   return facts;
 }
 
-// Accounts whose model list is expanded; the rows are redrawn often.
-const openModels = new Set();
-
-// An OpenCode account's models behind a disclosure: one muted line per provider, then each model's availability, data policy and score.
-function modelsRow(account) {
-  const models = account.models ?? [];
-  const gone = new Set(unavailableModels(models, opencodeListed));
-  const details = node('details', 'account__models');
-  details.open = openModels.has(account.id);
-  details.ontoggle = () => { details.open ? openModels.add(account.id) : openModels.delete(account.id); };
-  const summary = node('summary');
-  summary.dataset.models = account.id;
-  const lines = node('span', 'account__lines');
-  for (const [provider, names] of groupModels(models)) {
-    const [before, after] = t('common.label-value', { label: provider, value: '\n' }).split('\n');
-    const line = node('span', 'account__detail');
-    line.append(before, ...names.flatMap((name, index) => {
-      const shown = gone.has(`${provider}/${name}`) ? node('span', 'is-gone', name) : name;
-      return index ? [', ', shown] : [shown];
-    }), after);
-    lines.append(line);
-  }
-  if (gone.size) lines.append(node('span', 'account__detail account__gone', t('common.label-value', { label: [...gone].map(shortModel).join(', '), value: t('account.models.gone') })));
-  summary.append(disclosure(), lines);
-  const list = node('ul', 'account__list');
-  list.append(...models.map((id) => {
-    const item = node('li', 'model-line');
-    item.append(node('span', gone.has(id) ? 'model-line__name is-gone' : 'model-line__name', shortModel(id)), ...modelFacts(id));
-    if (gone.has(id)) item.append(node('span', 'model-line__note', t('account.models.gone')));
-    else if (opencodeListed) item.append(node('span', 'account__detail', t('account.models.available')));
-    return item;
-  }));
-  details.append(summary, list);
-  return details;
-}
-
 // The models the installed OpenCode lists, as checkboxes grouped by provider with a filter. The first one picked is the account's default.
 // The backend lists them on start() and again on Refresh, so the picker only shows loading, error and the list.
 function modelPicker(root) {
@@ -866,22 +840,77 @@ function modelPicker(root) {
   };
 }
 
-const editPicker = modelPicker($('models-picker'));
 const modelsDialog = $('models-dialog');
 let modelsFor = null;
 
-function askModels(account, opener) {
-  modelsFor = { account, opener };
-  $('models-title').textContent = t('account.models.title', { name: account.name });
-  $('models-error').textContent = '';
-  editPicker.reset(account.models ?? []);
-  editPicker.start();
-  modelsDialog.showModal();
+// The dialog edits a draft: a removed model stays in the list, struck through, until Save, so Undo puts it back where it was.
+function drawModelsDraft() {
+  const { draft } = modelsFor;
+  const gone = new Set(unavailableModels(draft.map((entry) => entry.id), opencodeListed));
+  $('models-list').replaceChildren(...draft.map((entry) => {
+    // As the preview's models dialog: a model removed from the draft is .is-gone; one OpenCode no longer offers is .is-stale.
+    const item = node('li');
+    item.classList.toggle('is-gone', entry.removed);
+    const name = shortModel(entry.id);
+    const label = t(entry.removed ? 'account.models.undo-remove' : 'account.models.remove', { name });
+    const toggle = node('button', 'btn btn--icon btn--ghost');
+    toggle.type = 'button';
+    toggle.dataset.tip = label;
+    toggle.setAttribute('aria-label', label);
+    const mark = icon(entry.removed ? 'undo' : 'trash');
+    mark.classList.add('icon--sm');
+    toggle.append(mark);
+    toggle.onclick = () => { entry.removed = !entry.removed; drawModelsDraft(); $('models-list').children[draft.indexOf(entry)].querySelector('button').focus(); };
+    const facts = node('small');
+    facts.append(...modelFacts(entry.id));
+    item.append(node('span', gone.has(entry.id) ? 'is-stale' : '', name), facts, toggle);
+    if (gone.has(entry.id)) item.dataset.tip = t('account.models.gone');
+    return item;
+  }));
+  const taken = new Set(draft.map((entry) => entry.id));
+  const select = $('models-new');
+  select.replaceChildren(...[...groupModels((opencodeListed ?? []).filter((id) => !taken.has(id)))].map(([provider, names]) => {
+    const group = node('optgroup');
+    group.label = provider;
+    const ids = names.map((name) => `${provider}/${name}`);
+    group.append(...(provider === 'opencode' ? sortByScore(ids) : ids).map((id) => new Option(id.slice(provider.length + 1), id)));
+    return group;
+  }));
+  $('models-add').disabled = select.disabled = !select.options.length;
 }
 
+async function loadModelsList(force = false) {
+  const { draft } = modelsFor;
+  drawState($('models-state'), t('common.loading'), false);
+  try {
+    await listOpencodeModels(force);
+    drawState($('models-state'), opencodeListed?.length ? '' : t('account.models.empty'), false);
+  } catch (cause) {
+    drawState($('models-state'), t('account.models.error', { error: cause?.message ?? String(cause) }), true);
+  }
+  if (modelsFor?.draft === draft) drawModelsDraft();
+}
+
+function askModels(account, opener) {
+  modelsFor = { account, opener, draft: (account.models ?? []).map((id) => ({ id, removed: false })) };
+  $('models-title').textContent = t('account.models.title', { name: account.name });
+  $('models-error').textContent = '';
+  drawModelsDraft();
+  modelsDialog.showModal();
+  loadModelsList();
+}
+
+$('models-state').querySelector('button').onclick = () => loadModelsList(true);
+$('models-add').onclick = () => {
+  modelsFor.draft.push({ id: $('models-new').value, removed: false });
+  drawModelsDraft();
+  $('models-new').focus();
+};
+
 $('models-form').onsubmit = async (event) => {
+  if (event.submitter?.value === 'cancel') return; // Close and Cancel let the dialog close without saving.
   event.preventDefault();
-  const models = editPicker.selected();
+  const models = modelsFor.draft.filter((entry) => !entry.removed).map((entry) => entry.id);
   if (!models.length) { $('models-error').textContent = t('account.models.required'); return; }
   const button = $('models-save');
   button.disabled = true;
@@ -897,14 +926,13 @@ $('models-form').onsubmit = async (event) => {
     button.removeAttribute('aria-busy');
   }
 };
-$('models-cancel').onclick = () => modelsDialog.close();
 modelsDialog.addEventListener('close', () => {
   const { account, opener } = modelsFor;
   (opener.isConnected ? opener : $('settings-accounts').querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
 });
 
-function useButton(account) {
-  const button = node('button', 'btn', t('account.use'));
+function useButton(account, label = t('account.use')) {
+  const button = node('button', 'btn', label);
   button.type = 'button';
   button.dataset.tip = switchable(account).length ? t('account.use.restart-tip') : t('account.use.new-tip');
   button.onclick = () => useAccount(account);
@@ -966,61 +994,111 @@ function claudeNotes(account) {
   return notes;
 }
 
-// Settings shows one block per account: its name, a muted line on its state and its actions, then one line per live limit.
-function accountRow(account, claude, featured) {
-  const block = node('div', 'account-row');
-  const row = node('div', 'row');
-  const main = node('div', 'row__main');
-  const controls = node('div', 'row__controls');
-  const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
+// How an account stands, as a dot colour, a short label and the full text for its tooltip.
+function accountStatus(account, supported, defaultGone) {
+  if (!supported) return ['bad', t('account.status.attention'), t('account.unsupported')];
+  if (!account.signedIn) return ['warn', t('account.signed-out')];
+  if (defaultGone) return ['warn', t('account.status.attention'), t('account.models.default-gone')];
+  if (trainingBlocked(account)) return ['bad', t('account.status.blocked'), t('account.training-blocked')];
+  if (account.exhaustedUntil) return ['warn', t('account.status.limit'), delegateState(account)];
+  return ['ok', t('account.steps.ready'), 'kind' in account ? delegateState(account) : ''];
+}
+
+// A limit as a preview line: its label, reset, percent and a thin bar. A window with no reading, or one that has already reset, is 0% until it is used.
+function limitLine(label, limit) {
+  const pct = Math.min(100, Math.round(limit?.pct ?? 0));
+  const line = node('div', 'lim2');
+  line.classList.toggle('is-high', pct >= WARN_PCT);
+  line.style.setProperty('--v', `${pct}%`);
+  line.dataset.tip = limitTip(label, limit ?? {});
+  line.append(node('span', '', label), limit?.resetsAt ? resetNode('small', '', limit) : node('small', '', t('usage.resets-when-used')), node('b', '', t('common.percent', { percent: pct })), node('i'));
+  return line;
+}
+
+// An API key's spend this period as a line: against its spend limit with a bar, or the amount alone. Spend from an earlier period counts as none.
+function spendLine(account) {
+  const period = account.spendPeriod ?? 'month';
+  const spent = account.spend?.since === periodStart(period) ? Number(account.spend.usd) || 0 : 0;
+  const capped = typeof account.spendLimit === 'number';
+  const pct = capped ? Math.min(100, Math.round(account.spendLimit > 0 ? (spent / account.spendLimit) * 100 : 100)) : 0;
+  const line = node('div', 'lim2');
+  line.classList.toggle('is-high', pct >= WARN_PCT);
+  line.style.setProperty('--v', `${pct}%`);
+  line.dataset.tip = capped
+    ? t(`account.spend.of.${period}`, { spent: usd.format(spent), limit: usd.format(account.spendLimit) })
+    : t(`account.spend.this.${period}`, { spent: usd.format(spent) });
+  line.append(node('span', '', t('account.spend.label')), node('small', '', capped ? t('account.spend.cap', { limit: usd.format(account.spendLimit) }) : t('account.spend.no-cap')), node('b', '', usd.format(spent)), node('i'));
+  return line;
+}
+
+// Settings shows one card per account: its kind mark, name, plan and state, its actions, then its limits. Every card is the same size.
+// A Claude or Codex account always shows its 5-hour and weekly limits, 0% when unused; other kinds show the limits they report.
+function accountRow(account, claude) {
+  const card = node('article', 'acct');
+  const primary = account.id === accountState.primary;
+  const kind = claude ? 'claude' : account.kind;
+  const supported = claude || ACCOUNT_KINDS.has(account.kind);
   const defaultGone = account.kind === 'opencode' && unavailableModels((account.models ?? []).slice(0, 1), opencodeListed).length > 0;
-  block.classList.toggle('is-unavailable', defaultGone);
-  main.append(accountName(account, [claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age]));
-  // Kinds frugal no longer runs (Gemini before its move to API keys) can only be removed.
-  const notes = claude ? claudeNotes(account) : !ACCOUNT_KINDS.has(account.kind) ? [t('account.unsupported')]
-    : account.signedIn ? [defaultGone ? t('account.models.default-gone') : trainingBlocked(account) ? node('span', 'is-warn', t('account.training-blocked')) : delegateState(account)] : [t('account.signed-out')];
-  if (account.kind === 'api' && account.model) notes.unshift(account.model);
-  if (notes.length) {
-    const meta = node('span', 'row__meta');
-    meta.append(...notes.flatMap((note, index) => (index ? [' · ', note] : [note])));
-    main.append(meta);
+  card.classList.toggle('is-main', primary);
+  card.classList.toggle('is-out', !account.signedIn);
+  const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
+  const tile = node('span', `ent__tile k-${kind}`);
+  tile.setAttribute('aria-label', kindName(kind));
+  tile.append(kindIcon(kind));
+  const title = node('span', '', account.name);
+  const tip = [account.email, claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age].filter(Boolean).join('\n');
+  if (tip) title.dataset.tip = tip;
+  const name = node('span', 'ent__name');
+  name.append(title);
+  if (primary) name.append(node('span', 'badge', t('account.primary')));
+  const sub = account.sameLogin?.length
+    ? node('span', 'ent__sub is-warn', t('account.same-sign-in', { names: account.sameLogin.join(', ') }))
+    : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(kind), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
+  const text = node('div', 'ent__text');
+  text.append(name, sub);
+  const [tone, label, stateTip] = accountStatus(account, supported, defaultGone);
+  const dot = node('span', `dot dot--${tone}`, label);
+  if (stateTip) dot.dataset.tip = stateTip;
+  const corner = node('div', 'acct__corner');
+  corner.append(dot);
+  if (claude && account.signedIn && !primary) {
+    const use = useButton(account, t('account.use-primary'));
+    use.classList.add('acct__act');
+    corner.append(use);
   }
-  if (account.id === accountState.primary) controls.append(node('span', 'tag tag--primary', t('account.primary')));
-  if (claude && account.signedIn && (!featured || switchable(account).length)) controls.append(useButton(account));
-  controls.append(withMenu(block, account));
-  row.append(main, controls);
-  block.append(row, ...accountLimits(account).filter(([, limit]) => limit).map(([label, limit]) => limitRow(label, limit)));
-  if (account.kind === 'api') block.append(spendRow(account));
-  if (account.kind === 'opencode') block.append(modelsRow(account));
-  return block;
+  corner.append(withMenu(card, account));
+  const head = node('header', 'acct__head');
+  head.append(tile, text, corner);
+  card.append(head);
+  // Only a provider that trains on its traffic turns the dot red on a supported account; the note says where to allow it.
+  const blocked = supported && tone === 'bad';
+  if (blocked) card.append(node('p', 'acct__note', t('account.training-note')));
+  const always = account.signedIn && (kind === 'claude' || kind === 'codex');
+  const lines = node('div', 'acct__lims');
+  lines.append(...accountLimits(account).filter(([, limit]) => always || limit).map(([limitLabel, limit]) => limitLine(limitLabel, limit)));
+  if (account.kind === 'api') lines.append(spendLine(account));
+  if (lines.childElementCount) card.append(lines);
+  const signable = claude || (ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account));
+  if (!account.signedIn && supported) {
+    const foot = node('footer', 'acct__foot acct__foot--note');
+    foot.append(node('p', 'acct__note', signable ? t('account.sign-in-note') : t('account.signed-out')));
+    if (signable) {
+      const signInButton = node('button', 'btn btn--accent', t('account.steps.sign-in'));
+      signInButton.type = 'button';
+      signInButton.onclick = () => (claude ? signIn(account) : signInDelegate(account));
+      foot.append(signInButton);
+    }
+    card.append(foot);
+  } else if (!blocked && !lines.childElementCount && !accountsLoading && !accountsError) {
+    card.append(node('p', 'acct__note', !supported ? t('account.unsupported') : claude ? t(account.signedIn ? 'account.no-reading.signed-in' : 'account.no-reading.signed-out') : delegateState(account)));
+  }
+  return card;
 }
 
 // Settings lists accounts by kind in this order; the keys match the kind options in the Add account dialog.
 const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity'], ['opencode', t('account.kind.opencode')], ['api', t('account.kind.api')]]);
 const kindName = (kind) => ACCOUNT_KINDS.get(kind) ?? kind;
 const kindIcon = (kind) => icon(ACCOUNT_KINDS.has(kind) ? `kind-${kind}` : 'puzzle');
-
-function kindSection(kind, rows) {
-  const section = node('section', 'account-kind');
-  const head = node('div', 'account-kind__head');
-  const title = node('h4', 'account-kind__title', kindName(kind));
-  title.prepend(kindIcon(kind));
-  title.id = `settings-kind-${kind}`;
-  section.setAttribute('aria-labelledby', title.id);
-  head.append(title);
-  if (ACCOUNT_KINDS.has(kind)) {
-    const label = t('settings.accounts.add-kind', { kind: kindName(kind) });
-    const add = node('button', 'btn btn--icon');
-    add.type = 'button';
-    add.dataset.tip = label;
-    add.setAttribute('aria-label', label);
-    add.append(icon('plus'));
-    add.onclick = () => addAccount(kind);
-    head.append(add);
-  }
-  section.append(head, ...rows);
-  return section;
-}
 
 function drawState(panel, status, failed) {
   panel.querySelector('[role="status"]').textContent = status;
@@ -1042,19 +1120,19 @@ function drawAccounts() {
   $('usage-delegates').hidden = !others.length;
   $('usage-delegate-count').textContent = others.length ? delegateSummary(others) : '';
 
-  if (!settingsDialog.open || $('settings-accounts').closest('.settings__section').hidden) return;
+  if (!settingsDialog.open || $('settings-accounts').closest('[data-section]').hidden) return;
   drawAccountStatus($('settings-accounts-state'), accounts.length ? '' : t('account.empty'));
   const ordered = main ? [main, ...accounts.filter((account) => account !== main)] : accounts;
-  const kinds = new Set([...ACCOUNT_KINDS.keys(), ...others.map((other) => other.kind)]);
+  const kinds = [...ACCOUNT_KINDS.keys()];
+  const rank = (other) => (kinds.includes(other.kind) ? kinds.indexOf(other.kind) : kinds.length);
+  const rest = others.filter((other) => other.kind !== 'claude').sort((a, b) => rank(a) - rank(b));
   // A failed listing marks nothing; the model picker's Retry asks again.
   if (!opencodeAsked && others.some((other) => other.kind === 'opencode')) listOpencodeModels().catch((error) => console.warn('opencode:models', error));
-  const focused = $('settings-accounts').contains(document.activeElement) ? document.activeElement.dataset.models : null;
-  $('settings-accounts').replaceChildren(...[...kinds].flatMap((kind) => {
-    const list = kind === 'claude' ? ordered : others.filter((other) => other.kind === kind);
-    return list.length ? [kindSection(kind, list.map((account) => accountRow(account, kind === 'claude', account === main)))] : [];
-  }));
-  if (focused) $('settings-accounts').querySelector(`[data-models="${CSS.escape(focused)}"]`)?.focus();
+  $('settings-accounts-claude').replaceChildren(...ordered.map((account) => accountRow(account, true)));
+  $('settings-accounts-other').replaceChildren(...rest.map((account) => accountRow(account, false)));
+  $('settings-accounts-other-empty').hidden = rest.length > 0;
   drawOrder();
+  applySettingsFilter();
 }
 
 // The delegation order loads with the Accounts section; a move or a mode change saves at once, then reloads it.
@@ -1086,41 +1164,131 @@ function delegateOrder() {
 
 function moveOrder(index, step) {
   const [list, primary] = delegateOrder();
+  orderMoved = list[index].id;
   [list[index], list[index + step]] = [list[index + step], list[index]];
   delegationOrder.list = [...list, ...primary];
   drawOrder();
   setOrder('custom', delegationOrder.list.map((entry) => entry.id));
 }
 
+// Custom order: drag a row or press the arrow keys on its grip. Each list sorts only its own rows; an OpenCode account's models sort inside its row.
+let orderDragging = false;
+let orderMoved = null;
+function sortable(list, save) {
+  let dragged = null;
+  const clear = () => { for (const item of list.children) item.classList.remove('is-over-top', 'is-over-bot'); };
+  const upper = (item, event) => { const box = item.getBoundingClientRect(); return event.clientY < box.top + box.height / 2; };
+  for (const item of list.children) {
+    item.draggable = true;
+    item.ondragstart = (event) => {
+      event.stopPropagation();
+      dragged = item;
+      orderDragging = true;
+      item.classList.add('is-drag');
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', item.dataset.id);
+    };
+    item.ondragend = (event) => {
+      event.stopPropagation();
+      item.classList.remove('is-drag');
+      clear();
+      dragged = null;
+      orderDragging = false;
+    };
+    item.ondragover = (event) => {
+      if (!dragged) return;
+      event.stopPropagation();
+      if (dragged === item) return;
+      event.preventDefault();
+      clear();
+      item.classList.add(upper(item, event) ? 'is-over-top' : 'is-over-bot');
+    };
+    item.ondrop = (event) => {
+      if (!dragged) return;
+      event.stopPropagation();
+      event.preventDefault();
+      clear();
+      orderDragging = false;
+      if (dragged === item) return;
+      item[upper(item, event) ? 'before' : 'after'](dragged);
+      orderMoved = dragged.dataset.id;
+      save([...list.children].map((child) => child.dataset.id));
+    };
+  }
+}
+
+function gripButton(id, name, move) {
+  const grip = node('button', 'grip');
+  grip.type = 'button';
+  grip.dataset.move = id;
+  grip.setAttribute('aria-label', t('settings.accounts.order.grip', { name }));
+  const mark = icon('grip');
+  mark.classList.add('icon--sm');
+  grip.append(mark);
+  grip.onkeydown = (event) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    move(event.key === 'ArrowUp' ? -1 : 1);
+  };
+  return grip;
+}
+
+// The models' order is the account's model list; the first one is its default.
+async function reorderModels(account, ids) {
+  account.models = ids;
+  drawOrder();
+  try {
+    await deck.setAccountModels(account.id, ids);
+  } catch (error) {
+    showStatus('accounts-status', t('account.models.save-error', { error: error?.message ?? String(error) }), true);
+  }
+  setAccounts(await deck.getAccounts());
+}
+
+function orderModels(entry, delegate, name, custom) {
+  const list = node('ol', 'sub');
+  list.setAttribute('aria-label', t('settings.accounts.order.models', { name }));
+  delegate.models.forEach((model, index) => {
+    const item = node('li');
+    item.dataset.id = model;
+    item.append(node('span', 'ord__name', shortModel(model)), node('span', 'status'), gripButton(`model:${entry.id}:${model}`, shortModel(model), (step) => {
+      const ids = delegate.models.slice();
+      const to = index + step;
+      if (to < 0 || to >= ids.length) return;
+      [ids[index], ids[to]] = [ids[to], ids[index]];
+      orderMoved = model;
+      reorderModels(delegate, ids);
+    }));
+    list.append(item);
+  });
+  if (custom) sortable(list, (ids) => reorderModels(delegate, ids));
+  return list;
+}
+
 function orderRow(entry, index, count, custom) {
   const name = accountLabel(entry.id);
-  const row = node('li', 'row');
-  const main = node('span', 'row__main');
-  main.append(node('span', 'row__name', name));
+  const row = node('li');
+  row.dataset.id = entry.id;
+  const label = node('span', 'ord__name');
+  const mark = kindIcon(entry.kind);
+  mark.classList.add('icon--sm', `k-${entry.kind}`);
+  label.append(mark, name);
   const stats = entry.tries
     ? t('settings.accounts.order.stats', { ok: entry.ok, tries: entry.tries, rate: Math.round((entry.rate ?? 0) * 100) })
     : t('settings.accounts.order.no-tasks');
-  row.append(node('span', 'order__pos', String(index + 1)), main, node('span', 'row__meta', kindName(entry.kind)), node('span', 'row__meta', stats));
-  if (!custom) return row;
-  const controls = node('span', 'row__controls');
-  for (const [step, dir] of [[-1, 'up'], [1, 'down']]) {
-    const label = t(`settings.accounts.order.move-${dir}`, { name });
-    const button = node('button', `btn btn--icon order__${dir}`);
-    button.type = 'button';
-    button.dataset.move = `${entry.id}:${dir}`;
-    button.dataset.tip = label;
-    button.setAttribute('aria-label', label);
-    button.append(icon('chevron'));
-    button.disabled = index + step < 0 || index + step >= count;
-    button.onclick = () => moveOrder(index, step);
-    controls.append(button);
-  }
-  row.append(controls);
+  row.append(label, node('span', 'status', stats), gripButton(entry.id, name, (step) => {
+    if (index + step < 0 || index + step >= count) return;
+    orderMoved = entry.id;
+    moveOrder(index, step);
+  }));
+  const delegate = accountState.others.find((other) => other.id === entry.id);
+  if (entry.kind === 'opencode' && delegate?.models?.length) row.append(orderModels(entry, delegate, name, custom));
   return row;
 }
 
-// A redraw keeps keyboard focus on the same move button, or its sibling once the row reaches an end.
+// A redraw keeps keyboard focus on the same grip. It waits for a drag to end, so the dragged row is not replaced under the pointer.
 function drawOrder() {
+  if (orderDragging) return;
   const { list, error } = delegationOrder;
   const [shown] = delegateOrder();
   const mode = list?.[0]?.mode === 'custom' ? 'custom' : 'recommended';
@@ -1132,11 +1300,21 @@ function drawOrder() {
   $('settings-order-hint').textContent = t(`settings.accounts.order.${mode}-hint`);
   $('settings-order-hint').hidden = Boolean(error) || !shown.length;
   const box = $('settings-order');
+  box.classList.toggle('is-locked', mode !== 'custom');
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.move : null;
   box.replaceChildren(...(error || !list ? [] : shown.map((entry, index) => orderRow(entry, index, shown.length, mode === 'custom'))));
-  if (!focused) return;
-  const button = box.querySelector(`[data-move="${CSS.escape(focused)}"]`);
-  (button?.disabled ? button.parentElement.querySelector('button:not(:disabled)') : button)?.focus();
+  if (mode === 'custom') {
+    sortable(box, (ids) => {
+      delegationOrder.list = [...ids.map((id) => shown.find((entry) => entry.id === id)), ...delegateOrder()[1]];
+      drawOrder();
+      setOrder('custom', delegationOrder.list.map((entry) => entry.id));
+    });
+  }
+  if (orderMoved) {
+    box.querySelector(`[data-id="${CSS.escape(orderMoved)}"]`)?.classList.add('is-moved');
+    orderMoved = null;
+  }
+  if (focused) box.querySelector(`[data-move="${CSS.escape(focused)}"]`)?.focus();
 }
 
 // Model training: frugal skips accounts whose provider may train on their traffic until the user allows them here.
@@ -1170,18 +1348,25 @@ async function loadTraining() {
 
 function trainingRow(candidate, allowed) {
   const name = accountState?.others.find((other) => other.id === candidate.id)?.name ?? candidate.id;
-  const item = node('li');
-  const label = node('label', 'organize__check');
-  const box = node('input');
+  const row = node('div', 'ent ent--plain');
+  const text = node('div', 'ent__text');
+  const title = node('span', 'ent__name');
+  const mark = kindIcon(candidate.kind);
+  mark.classList.add('icon--sm', `k-${candidate.kind}`);
+  title.append(mark, node('span', '', name));
+  text.append(title, node('span', 'ent__sub', [candidate.model, candidate.reason].filter(Boolean).join(' · ')));
+  const box = node('input', 'switch');
   box.type = 'checkbox';
+  box.setAttribute('role', 'switch');
+  box.setAttribute('aria-label', name);
   box.value = candidate.id;
   box.checked = allowed.has(candidate.id);
   box.disabled = training.busy;
   box.onchange = () => toggleTraining(box, name);
-  label.append(box, kindIcon(candidate.kind), node('span', '', name),
-    node('span', 'settings__hint', [candidate.model, candidate.reason].filter(Boolean).join(' · ')));
-  item.append(label);
-  return item;
+  const controls = node('div', 'ent__ctl');
+  controls.append(box);
+  row.append(text, controls);
+  return row;
 }
 
 function drawTraining() {
@@ -1354,7 +1539,15 @@ function drawMeters() {
   const warning = worst >= WARN_PCT;
   button.classList.toggle('is-warn', warning);
   button.dataset.tip = warning ? t('usage.limit-warning.tip') : t('usage.open.tip');
-  button.textContent = warning ? t('usage.limit-percent', { percent: Math.round(worst) }) : context === null ? t('usage.label') : t('usage.context-percent', { percent: Math.round(context) });
+  if (warning) button.textContent = t('usage.limit-percent', { percent: Math.round(worst) });
+  else if (context === null) button.textContent = t('usage.label');
+  else {
+    const bar = node('span', 'ctx__bar');
+    const fill = node('i');
+    fill.style.width = `${Math.min(100, Math.max(0, context))}%`;
+    bar.append(fill);
+    button.replaceChildren(t('usage.context.label'), bar, t('common.percent', { percent: Math.round(context) }));
+  }
   drawAccounts();
 }
 
@@ -1451,7 +1644,7 @@ function drawInfo(chat) {
     canSwitch && !chat.adminOn && !adminOn() && infoAction('lock', t('badge.admin.tip'), () => toggleAdmin(chat)),
   ].filter(Boolean);
   const rows = [
-    ['topic', t('info.task'), [chat.name, title !== chat.name && title].filter(Boolean).join('\n')],
+    ['topic', t('info.task'), chat.name, null, [], [chat.name, title !== chat.name && title].filter(Boolean).join('\n')],
     ['activity', t('info.state'), STATE_LABEL[chat.state](chat)],
     ['terminal', t('info.session'), chat.id.split('-')[0], 'info-session'],
     ['user', t('clean.col.account'), account?.name ?? chat.account],
@@ -1472,37 +1665,40 @@ function drawInfo(chat) {
 ${t('chat.link.linked-tip')}` : t('chat.link.tip'), linkChat),
     sessionCount >= 2 && infoLink('topic', t('info.sessions'), String(sessionCount), t('info.sessions.tip'), showChatHistory),
   ].filter(Boolean);
-  $('info-details').replaceChildren(...rows.filter(([, , value]) => value != null && value !== '').map((row) => infoRow(...row)), ...links);
+  $('info-details').replaceChildren(...rows.filter(([, , value]) => value != null && value !== '').flatMap((row) => infoRow(...row)), ...links.flat());
   const sessionId = $('info-session');
   if (sessionId) sessionId.dataset.tip = chat.id;
 }
-// A key-value row of the details panel: icon and label at the start, value at the end.
-function infoRow(name, label, value, id, actions = []) {
-  const row = node('div', 'info-panel__row');
+// A key-value pair of the details panel: icon and label at the start, value at the end.
+function infoRow(name, label, value, id, actions = [], tip) {
   const term = node('dt', '', label);
-  term.prepend(icon(name));
-  const detail = node('dd', '', value);
-  if (id) detail.id = id;
-  detail.append(...actions);
-  row.append(term, detail);
-  return row;
+  const mark = icon(name);
+  mark.classList.add('icon--sm');
+  term.prepend(mark);
+  const detail = node('dd');
+  const text = node('span', 'kv__v', value);
+  if (id) text.id = id;
+  if (tip) text.dataset.tip = tip;
+  detail.append(text, ...actions);
+  return [term, detail];
 }
-// A details row that is itself the control: its value is a button whose hit area covers the whole row.
+// A details value that is itself the control.
 function infoLink(name, label, value, tip, run) {
-  const row = infoRow(name, label, '');
-  row.classList.add('info-panel__row--link');
-  const button = node('button', 'info-panel__link', value);
+  const [term, detail] = infoRow(name, label, '');
+  const button = node('button', 'kv__v kv__link', value);
   button.type = 'button';
   button.dataset.tip = tip;
   button.onclick = () => run(button);
-  row.querySelector('dd').append(button);
-  return row;
+  detail.replaceChildren(button);
+  return [term, detail];
 }
-// A small icon action at the end of a details row.
+// A small icon action at the end of a details value.
 function infoAction(name, tip, run) {
-  const button = node('button', 'btn btn--icon');
+  const button = node('button', 'btn btn--icon btn--ghost');
   button.type = 'button';
-  button.append(icon(name));
+  const mark = icon(name);
+  mark.classList.add('icon--sm');
+  button.append(mark);
   button.dataset.tip = tip;
   button.setAttribute('aria-label', tip);
   button.onclick = run;
@@ -1536,16 +1732,209 @@ function taskState(task) {
   return timedOut(task.result) || timedOut(task.failures?.at(-1)?.reason) ? 'timeout' : 'failed';
 }
 const stateLabel = (state, task) => (state === 'retried' ? tp('info.status.retried', task.failures.length) : TASK_STATUS[state]);
-const STATUS_MARK = { done: 'check', retried: 'check-retry', changed: 'alert', timeout: 'clock', failed: 'x', cancelled: 'cancel', interrupted: 'cancel', stopped: 'cancel', killed: 'cancel', retrying: 'retry', background: 'moon' };
+const STATUS_MARK = { running: 'working', live: 'live', done: 'check', retried: 'check-retry', changed: 'alert', timeout: 'clock', failed: 'x', cancelled: 'cancel', interrupted: 'cancel', stopped: 'cancel', killed: 'cancel', retrying: 'retry', background: 'moon' };
 const TASK_RANK = { running: 0, retrying: 0, failed: 1, changed: 1, timeout: 1, cancelled: 2, done: 2, retried: 2 };
 function statusMark(state, label) {
-  const mark = node('span', `info-panel__status is-${state}`);
-  mark.append(state === 'running' ? statusIcon('working') : icon(STATUS_MARK[state]));
+  const mark = node('span', `st is-${state}`);
+  // Inlined, so CSS can move the parts: loops while work goes on, once for failed, timeout and changed, still when done.
+  const svg = inlineIcon(STATUS_MARK[state]);
+  svg.setAttribute('aria-hidden', 'true');
+  mark.append(svg);
   mark.setAttribute('role', 'img');
   mark.setAttribute('aria-label', label);
-  mark.dataset.tip = label;
   return mark;
 }
+const typeChip = (type, label) => node('span', `chip chip--${type}`, label);
+const listItem = (child) => {
+  const item = node('li');
+  item.append(child);
+  return item;
+};
+
+// Every activity row has a detail card: a hover or keyboard focus shows it beside the row, a click pins it there
+// until a click outside or Escape. A row carries its card's key in data-card and builds the content in row.card().
+const card = node('div', 'card');
+card.popover = 'manual';
+document.body.append(card);
+const CARD_DELAY = 250;
+let cardRow = null;
+let cardPinned = false;
+let cardTimer = 0;
+const rowControl = (row) => (row.matches('button') ? row : row.querySelector('button'));
+
+function cardBlock(label, text) {
+  const block = node('div');
+  block.append(node('div', 'card__label', label), node('pre', '', text));
+  return block;
+}
+
+function copyFromCard(text) {
+  return (button) => navigator.clipboard.writeText(text).then(
+    () => {
+      button.textContent = t('info.card.copied');
+      button.disabled = true;
+    },
+    (error) => {
+      deck.debugLog('ui', `copy failed: ${error}`);
+      showUndo(t('earlier.copy-failed'), null, true);
+    },
+  );
+}
+
+function cardButton(act, label, run, tone) {
+  const button = node('button', tone ? `btn btn--${tone}` : 'btn', label);
+  button.type = 'button';
+  button.dataset.act = act;
+  button.onclick = () => run(button);
+  return button;
+}
+
+function drawCard() {
+  const data = cardRow.card();
+  const head = node('div', 'card__head');
+  head.append(statusMark(data.state, data.status), node('strong', 'card__title', data.title));
+  if (cardPinned) {
+    const close = node('button', 'card__close');
+    close.type = 'button';
+    close.dataset.act = 'close';
+    close.setAttribute('aria-label', t('common.close'));
+    const mark = icon('x');
+    mark.classList.add('icon--sm');
+    close.append(mark);
+    close.onclick = () => closeCard(true);
+    head.append(close);
+  }
+  const sub = node('span', 'card__sub');
+  sub.append(typeChip(...data.type), node('span', data.bad ? 'is-bad' : '', data.sub));
+  head.append(sub);
+  const body = node('div', 'card__body');
+  if (data.why) {
+    const why = node('div', 'card__why');
+    const text = node('span');
+    text.append(data.why);
+    why.append(statusMark('failed', t('info.failed.label')), text);
+    body.append(why);
+  }
+  if (data.cmd) body.append(cardBlock(t('task.command'), data.cmd));
+  if (data.rows.length) {
+    const list = node('dl');
+    for (const [name, value] of data.rows) list.append(node('dt', '', name), node('dd', '', value));
+    body.append(list);
+  }
+  if (data.out) body.append(cardBlock(data.outLabel, data.out));
+  card.replaceChildren(head);
+  if (body.childElementCount) card.append(body);
+  if (!cardPinned) {
+    const foot = node('div', 'card__foot');
+    const pin = icon('pin');
+    pin.classList.add('icon--sm');
+    foot.append(pin, data.hint ?? t('info.card.click'));
+    card.append(foot);
+  } else if (data.actions.length) {
+    const bar = node('div', 'card__acts');
+    bar.append(...data.actions.map((action) => cardButton(...action)));
+    card.append(bar);
+  }
+}
+
+// To the left of its row, or to the right when the window has no room there.
+function placeCard() {
+  const row = cardRow.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = card;
+  const pad = 8;
+  const left = row.left - width - pad >= pad ? row.left - width - pad : Math.min(row.right + pad, innerWidth - width - pad);
+  card.style.left = `${Math.max(pad, left)}px`;
+  card.style.top = `${Math.max(pad, Math.min(row.top - pad, innerHeight - height - pad))}px`;
+}
+
+function releaseRow() {
+  if (!cardRow) return;
+  cardRow.classList.remove('is-tip', 'is-pinned');
+  rowControl(cardRow)?.setAttribute('aria-expanded', 'false');
+}
+
+function openCard(row, pinned) {
+  clearTimeout(cardTimer);
+  releaseRow();
+  cardRow = row;
+  cardPinned = pinned;
+  drawCard();
+  card.classList.toggle('is-pinned', pinned);
+  card.setAttribute('role', pinned ? 'dialog' : 'tooltip');
+  card.setAttribute('aria-label', card.querySelector('.card__title').textContent);
+  // A row in a modal dialog keeps its card inside it: anything outside a modal is inert.
+  const host = row.closest('dialog') ?? document.body;
+  if (card.parentElement !== host) host.append(card);
+  if (!card.matches(':popover-open')) card.showPopover();
+  row.classList.add(pinned ? 'is-pinned' : 'is-tip');
+  rowControl(row)?.setAttribute('aria-expanded', String(pinned));
+  placeCard();
+  card.classList.add('is-on');
+}
+
+function closeCard(refocus = false) {
+  clearTimeout(cardTimer);
+  const row = cardRow;
+  releaseRow();
+  cardRow = null;
+  cardPinned = false;
+  card.classList.remove('is-on', 'is-pinned');
+  if (card.matches(':popover-open')) card.hidePopover();
+  if (refocus && row) rowControl(row)?.focus();
+}
+
+// The lists are redrawn every few seconds: focus and the open card move to the new row.
+function replaceRows(list, items) {
+  const focused = list.contains(document.activeElement) ? document.activeElement.closest('[data-card]')?.dataset.card : null;
+  const act = card.contains(document.activeElement) ? document.activeElement.dataset.act : null;
+  list.replaceChildren(...items);
+  const find = (root, key) => [...root.querySelectorAll('[data-card]')].find((row) => row.dataset.card === key);
+  if (focused) {
+    const row = find(list, focused);
+    if (row) rowControl(row)?.focus();
+  }
+  if (!cardRow || cardRow.isConnected) return;
+  const row = find(document, cardRow.dataset.card);
+  // A row may reappear in a list redrawn next, so only a row still gone after the whole redraw closes its card.
+  if (!row) return queueMicrotask(() => cardRow && !cardRow.isConnected && closeCard());
+  openCard(row, cardPinned);
+  if (act) card.querySelector(`[data-act="${act}"]`)?.focus();
+}
+
+document.addEventListener('pointerover', (event) => {
+  if (cardPinned || card.contains(event.target)) return;
+  const row = event.target.closest('[data-card]');
+  const end = event.target.closest('.end');
+  if (row && row === cardRow && !end) return;
+  closeCard();
+  if (row && !end) cardTimer = setTimeout(() => row.isConnected && openCard(row, false), CARD_DELAY);
+});
+document.documentElement.addEventListener('pointerleave', () => cardPinned || closeCard());
+document.addEventListener('focusin', (event) => {
+  if (cardPinned || card.contains(event.target)) return;
+  const row = event.target.closest('[data-card]');
+  if (row && event.target.matches(':focus-visible:not(.end)')) openCard(row, false);
+  else if (cardRow) closeCard();
+});
+document.addEventListener('click', (event) => {
+  if (card.contains(event.target)) return;
+  const row = event.target.closest('[data-card]');
+  if (row && !event.target.closest('.end')) {
+    if (cardPinned && cardRow === row) closeCard();
+    else openCard(row, true);
+  } else if (cardPinned) closeCard();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !cardRow) return;
+  if (document.querySelector('dialog:modal') && !cardRow.closest('dialog')) return;
+  if (cardPinned) event.preventDefault();
+  closeCard(cardPinned);
+});
+document.addEventListener('scroll', (event) => {
+  if (!cardRow || !event.target.contains?.(cardRow)) return;
+  if (cardPinned) placeCard();
+  else closeCard();
+}, true);
 
 function taskCauseChip(cause) {
   return TASK_CAUSES.includes(cause) ? node('span', 'tag tag--cause', failureLabels.causes[cause]) : null;
@@ -1574,60 +1963,70 @@ function infoTime(at) {
   return Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 }
 
-function activityLines(title, detail, type) {
-  const main = node('span', 'row__main');
-  const meta = node('span', 'row__name row__meta');
-  if (type) meta.append(node('span', `tag tag--${type}`, t(`info.task.type.${type}`)), detail ? ' ' : '');
-  meta.append(detail);
-  main.append(node('span', 'row__name', title), meta);
-  return main;
+// An activity row: status mark, title, an optional meta line under it and an optional value at its end.
+function actRow(key, state, status, title, { meta, end, bad } = {}) {
+  const row = node('button', meta ? 'act' : 'act act--cmd');
+  row.type = 'button';
+  row.dataset.card = key;
+  row.setAttribute('aria-expanded', 'false');
+  const main = node('span', 'act__main');
+  main.append(node('span', 'act__t', title));
+  if (meta) {
+    const line = node('span', 'act__m');
+    line.append(...meta);
+    main.append(line);
+  }
+  row.append(statusMark(state, status), main);
+  if (end) row.append(node('span', bad ? 'act__end r' : 'act__end', end));
+  return row;
 }
 
 function taskRow(task, twoLine = false) {
-  // A button only so the details tooltip is reachable by keyboard; it has no click action.
   const local = isLocal(task);
-  const row = node('button', `row row--interactive info-panel__task${local ? ' is-local' : ''}`);
-  row.type = 'button';
   const state = taskState(task);
-  row.append(statusMark(state, stateLabel(state, task)));
+  const status = stateLabel(state, task);
   const account = taskAccount(task);
   const title = task.check ? commandTitle(task.check) : task.description || task.name;
   const seconds = task.running && task.updatedAt ? Math.round((Date.now() - task.updatedAt) / 1000) : task.seconds;
   const cost = task.cost != null && t('common.cost-usd', { amount: task.cost.toFixed(2) });
+  // A run job is a command frugal ran on this computer, with no model or account: its own chip, not Delegate plus Local.
+  const type = /:agent-[^:]+\.jsonl$/.test(task.key) ? 'subagent' : task.kind === 'run' ? 'run' : 'delegate';
+  const typeLabel = t(`info.task.type.${type}`);
+  let row;
   if (twoLine) {
-    // A run job is a command frugal ran on this computer, with no model or account: its own badge, not Delegate plus Local.
-    const type = /:agent-[^:]+\.jsonl$/.test(task.key) ? 'subagent' : task.kind === 'run' ? 'run' : 'delegate';
-    const time = taskSpan(seconds) || infoTime(task.updatedAt);
-    row.append(activityLines(title, [type !== 'run' && account, cost, time].filter(Boolean).join(' · '), type));
+    const wrong = state === 'failed' || state === 'timeout' || state === 'changed';
+    const rest = [type !== 'run' && account, cost, taskSpan(seconds) || infoTime(task.updatedAt)].filter(Boolean).join(' · ');
+    row = actRow(task.key, state, status, title, { meta: [typeChip(type, typeLabel), ...(wrong ? [node('span', 'r', status), rest ? ' · ' : ''] : []), rest] });
   } else {
-    if (local) row.append(node('span', 'tag tag--cause', t('info.local.label')));
-    else if (account) row.append(node('span', 'row__meta row__meta--path', account));
-    row.append(node('span', 'row__name', title), node('span', 'row__meta', taskSpan(seconds)));
+    row = actRow(task.key, state, status, title, { end: [local ? t('info.local.label') : account, taskSpan(seconds)].filter(Boolean).join(' · ') });
   }
-  const tokens = task.tokens && tp('task.tokens', task.tokens, { count: compact.format(task.tokens) });
-  const chat = task.chat && currentIndex?.sessions?.find((s) => s.id === task.chat)?.title;
-  const label = (name, value) => (value ? t('common.label-value', { label: name, value }) : '');
-  const details = [
-    task.check ? label(t('task.command'), task.check) : label(t('info.task'), task.description),
-    label(t('clean.col.status'), taskStatus(task)),
-    whyFailed(task),
-    label(t('mcp.add.type.label'), task.kind),
-    label(t('task.level'), task.level),
-    label(t('clean.col.account'), task.kind === 'run' && !task.account ? t('task.ran-here') : taskAccount(task)),
-    label(t('account.model.label'), task.model),
-    label(t('task.time'), taskSpan(task.seconds)),
-    label(t('task.spend'), [tokens, cost].filter(Boolean).join(', ')),
-    label(t('task.chat'), chat),
-    label(t('task.when'), task.updatedAt && new Date(task.updatedAt).toLocaleString()),
-    task.result ? `\n${task.result}` : '',
-  ].filter(Boolean);
-  const tip = node('span');
-  details.forEach((detail, index) => {
-    if (index) tip.append('\n');
-    tip.append(detail);
-  });
-  row.dataset.tip = tip.textContent;
-  row.tipContent = tip;
+  row.card = () => {
+    const tokens = task.tokens && tp('task.tokens', task.tokens, { count: compact.format(task.tokens) });
+    const chat = task.chat && currentIndex?.sessions?.find((s) => s.id === task.chat)?.title;
+    return {
+      state, status, title, type: [type, typeLabel],
+      sub: [taskStatus(task), taskSpan(seconds)].filter(Boolean).join(' · '),
+      bad: isFailed(task),
+      why: whyFailed(task),
+      cmd: task.check,
+      rows: [
+        [t('info.task'), !task.check && task.description !== title && task.description],
+        [t('mcp.add.type.label'), task.kind],
+        [t('task.level'), task.level],
+        [t('clean.col.account'), task.kind === 'run' && !task.account ? t('task.ran-here') : account],
+        [t('account.model.label'), task.model],
+        [t('task.spend'), [tokens, cost].filter(Boolean).join(', ')],
+        [t('task.chat'), chat],
+        [t('task.when'), task.updatedAt && new Date(task.updatedAt).toLocaleString()],
+      ].filter(([, value]) => value),
+      out: task.result,
+      outLabel: t('info.card.result'),
+      actions: [
+        task.check && ['copy', t('info.card.copy-command'), copyFromCard(task.check)],
+        task.result && ['copy-result', t('info.card.copy-result'), copyFromCard(task.result)],
+      ].filter(Boolean),
+    };
+  };
   return row;
 }
 
@@ -1648,7 +2047,14 @@ function activityMore(id, remaining, expanded, label = 'sidebar.show-more') {
   const more = $(`${id}-more`);
   more.hidden = remaining <= 0;
   if (!more.hidden) more.textContent = expanded ? t('sidebar.show-less') : tp(label, remaining);
+  const mark = icon('chevron-down');
+  mark.classList.add('icon--sm');
+  more.append(mark);
   more.setAttribute('aria-expanded', String(expanded));
+}
+// A section's sum at the end of its title: what needs a look in bold, then the total.
+function sectionSum(id, strong, rest) {
+  $(`${id}-sum`).replaceChildren(...[strong && node('b', '', strong), strong && rest && ' · ', rest].filter(Boolean));
 }
 
 // Keep running work and the latest 20 ended tasks, with five local rows until expanded.
@@ -1666,7 +2072,9 @@ function drawSubagents(tasks, commands) {
   let localCount = 0;
   const visible = shown.filter((item) => !item.local || ++localCount <= LOCAL_SHOWN || infoLocalExpanded);
   $('info-subagents').hidden = !shown.length;
-  $('info-tasks-list').replaceChildren(...visible.map(({ task, command }) => task ? taskRow(task, true) : commandRow(command)));
+  replaceRows($('info-tasks-list'), visible.map(({ task, command }) => listItem(task ? taskRow(task, true) : commandRow(command))));
+  const running = shown.filter((item) => item.running).length;
+  sectionSum('info-tasks', running && t('info.sum.running', { count: running }), String(shown.length));
   activityMore('info-tasks', localCount - LOCAL_SHOWN, infoLocalExpanded);
 }
 $('info-tasks-more').onclick = () => {
@@ -1674,36 +2082,48 @@ $('info-tasks-more').onclick = () => {
   drawSubagents(infoTasks, infoCommands);
 };
 
+const CHIP_TYPE = { Bash: 'bash', PowerShell: 'ps', MCP: 'mcp', Agent: 'subagent' };
 function commandRow(command) {
-  // A button so the details tooltip is reachable by keyboard; a click opens the output file of a background task, if it has one.
-  const row = node('button', 'row row--interactive info-panel__task');
-  row.type = 'button';
   const state = ['running', 'failed', 'timeout', 'interrupted', 'background', 'stopped', 'killed'].includes(command.status) ? command.status : 'done';
   const status = state === 'failed' && command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS[state];
   const at = Date.parse(command.at);
   const time = infoTime(at);
   const title = command.description || commandTitle(command.command);
-  row.append(statusMark(state, status));
-  if (command.shell === 'Monitor') row.append(activityLines(title, command.event || time));
-  else if (command.background === true) row.append(activityLines(title, time, command.shell.toLowerCase()));
-  else row.append(node('span', 'row__name', title), node('span', 'row__meta', time));
-  if (command.output) row.onclick = () => deck.openLink(command.output);
-  const label = (name, value) => (value ? t('common.label-value', { label: name, value }) : '');
-  row.dataset.tip = [
-    label(t('task.command'), command.command),
-    label(t('clean.col.status'), status),
-    command.detail,
-    label(t('info.commands.event'), command.event),
-    label(t('mcp.add.type.label'), command.shell),
-    label(t('info.commands.task-id'), command.taskId),
-    label(t('info.commands.output'), command.output),
-    label(t('task.when'), time && new Date(at).toLocaleString()),
-  ].filter(Boolean).join('\n');
+  const monitor = command.shell === 'Monitor';
+  const type = monitor ? ['monitor', t('info.task.type.monitor')]
+    : CHIP_TYPE[command.shell] ? [CHIP_TYPE[command.shell], t(`info.task.type.${command.shell.toLowerCase()}`)]
+    : ['proc', command.shell];
+  const mark = monitor && state === 'running' ? 'live' : state;
+  const key = `${command.shell}:${command.taskId ?? ''}:${command.at}:${command.command}`;
+  const failed = state === 'failed' && command.exit != null;
+  const row = monitor
+    ? actRow(key, mark, status, title, { meta: [command.event || status], end: isRunningCommand(command) ? t('sidebar.age.now') : time })
+    : command.background === true
+      ? actRow(key, mark, status, title, { meta: [typeChip(...type), [state !== 'done' && status, time].filter(Boolean).join(' · ')] })
+      : actRow(key, mark, status, title, { end: failed ? t('info.card.exit', { code: command.exit }) : time, bad: failed });
+  row.card = () => ({
+    state: mark, status, title, type,
+    sub: [status, time].filter(Boolean).join(' · '),
+    bad: state === 'failed' || state === 'timeout',
+    cmd: command.command,
+    rows: [
+      [t('info.commands.event'), command.event],
+      [t('info.commands.task-id'), command.taskId],
+      [t('info.commands.output'), command.output],
+      [t('task.when'), time && new Date(at).toLocaleString()],
+    ].filter(([, value]) => value),
+    out: command.detail,
+    outLabel: t('info.card.output'),
+    actions: [
+      command.command && ['copy', t('info.card.copy-command'), copyFromCard(command.command)],
+      command.output && ['open', t('info.card.open-output'), () => deck.openLink(command.output)],
+    ].filter(Boolean),
+  });
   return row;
 }
 function drawCommandSection(id, commands, expanded, label) {
   $(id).hidden = !commands.length;
-  $(`${id}-list`).replaceChildren(...commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map(commandRow));
+  replaceRows($(`${id}-list`), commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map((command) => listItem(commandRow(command))));
   activityMore(id, commands.length - COMMANDS_SHOWN, expanded, label);
 }
 
@@ -1716,6 +2136,9 @@ function drawCommands(commands) {
     .sort((a, b) => isRunningCommand(b) - isRunningCommand(a));
   drawCommandSection('info-monitors', monitors, infoMonitorsExpanded);
   drawCommandSection('info-commands', history, infoCommandsExpanded, 'info.commands.more');
+  const live = monitors.filter(isRunningCommand).length;
+  sectionSum('info-monitors', live && t('info.sum.live', { count: live }), String(monitors.length));
+  sectionSum('info-commands', '', String(history.length));
 }
 $('info-monitors-more').onclick = () => {
   infoMonitorsExpanded = !infoMonitorsExpanded;
@@ -1726,43 +2149,123 @@ $('info-commands-more').onclick = () => {
   drawCommands(infoCommands);
 };
 
+// 0 idle to 3 heavy: the value's colour stands in for a bar.
+const LOAD_STEPS = { cpu: [1, 10, 25], gpu: [1, 10, 25], ram: [100 * 1024 ** 2, 500 * 1024 ** 2, 1024 ** 3] };
+const loadLevel = (kind, value) => LOAD_STEPS[kind].filter((step) => value >= step).length;
+
+let procSort = 'cpu';
+let procListOpen = true;
+let procData = null;
+const procValue = (proc, kind) => (kind === 'ram' ? proc.ram_bytes : kind === 'gpu' ? proc.gpu_pct ?? 0 : proc.cpu_pct);
+const procText = (kind, value) => (kind === 'ram' ? sizeText(value, 1024) : t('common.percent', { percent: Math.round(value) }));
+const procName = (kind) => t(`info.procs.${kind}.label`);
+
 function procRow(chat, proc) {
-  // The command, PID and GPU go in the tooltip.
-  const row = node('div', 'row info-panel__task');
+  const row = node('li', proc.background ? 'proc is-left' : 'proc');
+  row.dataset.card = `proc:${proc.pid}:${proc.started_ms}`;
   row.dataset.process = `${proc.pid}:${proc.started_ms}`;
-  const usage = [t('info.procs.cpu', { percent: Math.round(proc.cpu_pct) }), sizeText(proc.ram_bytes, 1024)];
-  const gpu = proc.gpu_pct != null ? [t('info.procs.gpu', { percent: Math.round(proc.gpu_pct) })] : [];
-  row.dataset.tip = [proc.cmd || proc.name, t('info.procs.pid', { pid: proc.pid }), [...usage, ...gpu].join(' · ')].join('\n');
-  row.append(node('span', 'row__name', proc.name), node('span', 'row__meta', usage.join(' · ')));
-  const controls = node('div', 'row__controls');
-  if (!proc.is_chat && !/^claude\.exe$/i.test(proc.name) && proc.started_ms) {
-    const end = node('button', 'btn btn--icon');
+  const title = proc.name.replace(/\.exe$/i, '');
+  const main = node('button', 'act__main');
+  main.type = 'button';
+  main.setAttribute('aria-expanded', 'false');
+  main.append(node('span', 'act__t', title), node('span', 'act__m', proc.name));
+  const value = procValue(proc, procSort);
+  row.append(main, node('span', `proc__v lv-${loadLevel(procSort, value)}`, procText(procSort, value)));
+  const canEnd = !proc.is_chat && !/^claude\.exe$/i.test(proc.name) && Boolean(proc.started_ms);
+  const end = node(canEnd ? 'button' : 'span', canEnd ? 'end' : 'lock');
+  const mark = icon(canEnd ? 'x' : 'lock');
+  mark.classList.add('icon--sm');
+  end.append(mark);
+  if (canEnd) {
     end.type = 'button';
-    end.append(icon('x'));
-    end.setAttribute('aria-label', t('info.procs.end.action'));
+    end.setAttribute('aria-label', `${t('info.procs.end.action')}: ${proc.name}`);
     end.dataset.tip = t('info.procs.end.action');
     end.onclick = () => endProcess(chat, proc);
-    controls.append(end);
+  } else {
+    end.setAttribute('role', 'img');
+    end.setAttribute('aria-label', t('info.procs.kept'));
   }
-  row.append(controls);
+  row.append(end);
+  row.card = () => ({
+    state: 'live', status: t('chat.state.running'), title, type: ['proc', proc.name],
+    sub: proc.started_ms ? t('info.procs.since', { time: infoTime(proc.started_ms) }) : '',
+    cmd: proc.cmd,
+    rows: [
+      [t('info.procs.pid.label'), String(proc.pid)],
+      ...['cpu', 'ram', 'gpu'].filter((kind) => kind !== 'gpu' || proc.gpu_pct != null).map((kind) => [procName(kind), procText(kind, procValue(proc, kind))]),
+    ],
+    hint: canEnd ? t('info.procs.end.hint') : t('info.procs.kept.hint'),
+    actions: [
+      proc.cmd && ['copy', t('info.card.copy-command'), copyFromCard(proc.cmd)],
+      canEnd && ['end', t('info.procs.end.action'), () => {
+        closeCard();
+        endProcess(chat, proc);
+      }, 'bad'],
+    ].filter(Boolean),
+  });
   return row;
 }
-function drawProcs(chat, { processes, totals }) {
-  const background = processes.filter((proc) => proc.background);
+function drawProcs(chat, data) {
+  const { processes, totals } = data;
+  procData = { chat, data };
+  if (procSort === 'gpu' && totals.gpu_pct == null) procSort = 'cpu';
+  const total = { cpu: totals.cpu_pct, ram: totals.ram_bytes, gpu: totals.gpu_pct };
+  const res = $('info-procs-res');
+  res.hidden = !processes.length;
+  for (const button of res.children) {
+    const kind = button.dataset.k;
+    button.hidden = total[kind] == null;
+    button.setAttribute('aria-expanded', String(procListOpen && kind === procSort));
+    if (button.hidden) continue;
+    const text = procText(kind, total[kind]);
+    button.querySelector('span').textContent = text;
+    button.setAttribute('aria-label', `${procName(kind)} ${text}`);
+    button.dataset.tip = t('info.procs.sort.tip', { name: procName(kind), value: text });
+  }
+  $('info-procs-plist').hidden = !procListOpen;
+  const sorted = [...processes].sort((a, b) => procValue(b, procSort) - procValue(a, procSort));
+  const here = sorted.filter((proc) => !proc.background);
+  const background = sorted.filter((proc) => proc.background);
+  replaceRows($('info-procs-list'), processes.length ? here.map((proc) => procRow(chat, proc)) : [listItem(emptyState(t('info.procs.empty')))]);
+  $('info-procs-left').hidden = !background.length;
+  replaceRows($('info-procs-background'), background.map((proc) => procRow(chat, proc)));
   const end = $('info-procs-end');
-  end.disabled = !background.length || end.getAttribute('aria-busy') === 'true';
-  end.dataset.tip = background.length ? t('info.procs.background.action') : t('info.procs.background.none');
-  end.onclick = () => endBackground(chat, background);
-  const list = $('info-procs-list');
-  const percent = (value) => t('common.percent', { percent: Math.round(value) });
-  const usage = [['menu', t('info.procs.label'), String(processes.length)], ['gauge', t('info.procs.cpu.label'), percent(totals.cpu_pct)],
-    ['memory', t('info.procs.ram.label'), sizeText(totals.ram_bytes, 1024)], ...(totals.gpu_pct != null ? [['gpu', t('info.procs.gpu.label'), percent(totals.gpu_pct)]] : [])];
-  $('info-procs-count').replaceChildren(...usage.map((row) => infoRow(...row)));
-  const focused = document.activeElement?.closest('[data-process]')?.dataset.process;
-  const rows = processes.sort((a, b) => b.ram_bytes - a.ram_bytes).map((proc) => procRow(chat, proc));
-  list.replaceChildren(...(rows.length ? rows : [emptyState(t('info.procs.empty'))]));
-  if (focused) (rows.find((row) => row.dataset.process === focused)?.querySelector('button') ?? $('info-procs').firstElementChild).focus();
+  end.textContent = t('info.procs.end-all', { count: background.length });
+  end.disabled = end.getAttribute('aria-busy') === 'true';
+  if (!background.length) $('info-procs-confirm').hidden = true;
+  $('info-procs-confirm-text').textContent = tp('info.procs.background.text', background.length);
+  $('info-procs-go').onclick = () => {
+    $('info-procs-confirm').hidden = true;
+    endBackground(chat, background);
+  };
+  // What runs here first, then what wants a look.
+  $('info-procs-sum').replaceChildren(t('info.sum.here', { count: here.length }), ...(background.length ? [' · ', node('b', '', t('info.sum.background', { count: background.length }))] : []));
 }
+function clearProcs() {
+  procData = null;
+  $('info-procs-res').hidden = true;
+  $('info-procs-left').hidden = true;
+  $('info-procs-confirm').hidden = true;
+  $('info-procs-plist').hidden = false;
+  $('info-procs-list').replaceChildren();
+  $('info-procs-background').replaceChildren();
+  $('info-procs-sum').replaceChildren();
+}
+for (const button of $('info-procs-res').children) {
+  button.onclick = () => {
+    procListOpen = button.dataset.k !== procSort || !procListOpen;
+    procSort = button.dataset.k;
+    if (procData) drawProcs(procData.chat, procData.data);
+  };
+}
+$('info-procs-end').onclick = () => {
+  $('info-procs-confirm').hidden = false;
+  $('info-procs-cancel').focus();
+};
+$('info-procs-cancel').onclick = () => {
+  $('info-procs-confirm').hidden = true;
+  $('info-procs-end').focus();
+};
 
 let procsPolling;
 let procsFailed = false;
@@ -1775,7 +2278,7 @@ async function refreshProcs(chat, generation) {
   }
   if (procsFailed) return;
   const list = $('info-procs-list');
-  if (!list.childElementCount) list.replaceChildren(emptyState(t('common.loading')));
+  if (!list.childElementCount) list.replaceChildren(listItem(emptyState(t('common.loading'))));
   if (chat.state === 'starting') return;
   procsPolling = generation;
   try {
@@ -1784,13 +2287,12 @@ async function refreshProcs(chat, generation) {
   } catch (error) {
     if (!procsVisible(generation) || $('confirm-dialog').open) return;
     procsFailed = true;
-    $('info-procs-end').disabled = true;
-    $('info-procs-count').textContent = '';
-    list.replaceChildren(emptyState(t('info.procs.error', { error }), () => {
+    clearProcs();
+    list.replaceChildren(listItem(emptyState(t('info.procs.error', { error }), () => {
       procsFailed = false;
       list.replaceChildren();
       refreshProcs(chat, generation);
-    }));
+    })));
   } finally {
     if (procsPolling === generation) procsPolling = undefined;
   }
@@ -1800,13 +2302,12 @@ async function endProcess(chat, proc) {
   if (await askConfirm(t('info.procs.end.title', { name: proc.name }), text, t('info.procs.end.action'), true)) endProcesses(chat, [proc]);
 }
 async function endBackground(chat, procs) {
-  const text = tp('info.procs.background.text', procs.length);
-  if (!await askConfirm(t('info.procs.background.title'), text, t('info.procs.background.confirm'), true)) return;
   const end = $('info-procs-end');
   end.disabled = true;
   end.setAttribute('aria-busy', 'true');
   await endProcesses(chat, procs, true);
   end.removeAttribute('aria-busy');
+  end.disabled = false;
 }
 // The kill refuses the chat's root and rechecks each pid and start time, so a reused pid is never ended.
 async function endProcesses(chat, procs, report = false) {
@@ -1863,12 +2364,11 @@ function syncInfoPanel() {
   infoLocalExpanded = false;
   infoCommandsExpanded = false;
   infoMonitorsExpanded = false;
+  closeCard();
   drawSubagents([], []);
   drawCommands([]);
   procsFailed = false;
-  $('info-procs-end').disabled = true;
-  $('info-procs-list').replaceChildren();
-  $('info-procs-count').textContent = '';
+  clearProcs();
   showStatus('info-procs-status', '');
   if (!open) return;
   infoElapsedClock = setInterval(() => {
@@ -1916,7 +2416,8 @@ function showEarlier(chat) {
   const top = node('div', 'earlier__top');
   // The observer watches this, not the status row: a hidden element never intersects, so older sessions would stop loading.
   const sentinel = node('div', 'earlier__sentinel');
-  panel.append(sentinel, top);
+  // Older sessions go in after the status row, so this marker stays at the bottom, right above the terminal.
+  panel.append(sentinel, top, node('div', 'earlier__now', t('earlier.now')));
   chat.shell.prepend(panel);
   const earlier = { panel, top, sentinel, next: chat.chain.length - 1, loading: false };
   // Within a screen of the top, the next older session loads; observing again after each load asks again while it is still near.
@@ -2050,6 +2551,18 @@ async function openEarlier(id) {
   showUndo(t('error.transcript-missing'), null, true);
 }
 
+const earlierWho = (row) => (row?.classList.contains('earlier__msg--user') ? 'You' : row?.classList.contains('earlier__msg--event') ? 'System event' : 'Claude');
+
+function earlierButton(className, name, label, run) {
+  const button = node('button', `btn btn--icon btn--ghost ${className}`);
+  button.type = 'button';
+  button.setAttribute('aria-label', label);
+  button.dataset.tip = label;
+  button.append(icon(name));
+  button.onclick = run;
+  return button;
+}
+
 // A right-click, the menu key or Shift+F10 on a message or on selected text; the last two arrive as the same contextmenu event.
 function wireCite(chat, panel) {
   panel.addEventListener('contextmenu', (event) => {
@@ -2062,12 +2575,20 @@ function wireCite(chat, panel) {
     const section = (row ?? event.target).closest('.earlier__session');
     if (!section || (!row && !selected)) return;
     const text = selected || (earlierRaw.get(row) ?? row.textContent);
-    const who = row?.classList.contains('earlier__msg--user') ? 'You' : row?.classList.contains('earlier__msg--event') ? 'System event' : 'Claude';
+    const who = earlierWho(row);
     openMenu(event.clientX, event.clientY, [
       { label: t('earlier.cite'), run: () => citeEarlier(chat, section, who, text) },
       { label: t('earlier.copy'), run: () => copyEarlier(text) },
       { label: t('earlier.open'), run: () => openEarlier(section.dataset.session) },
     ], row ?? undefined);
+  });
+  // The buttons that float over a message do what its menu does.
+  panel.addEventListener('click', (event) => {
+    const act = event.target.closest('[data-act]');
+    if (!act) return;
+    const row = act.closest('[data-uuid]');
+    if (act.dataset.act === 'copy') copyEarlier(earlierRaw.get(row));
+    else citeEarlier(chat, row.closest('.earlier__session'), earlierWho(row), earlierRaw.get(row));
   });
 }
 
@@ -2077,7 +2598,7 @@ function earlierStatus(earlier, text, retry) {
   if (!text) return;
   earlier.top.append(node('p', 'earlier__note', text));
   if (retry) {
-    const button = node('button', 'btn btn--bar', t('common.retry'));
+    const button = node('button', 'btn', t('common.retry'));
     button.type = 'button';
     button.onclick = retry;
     earlier.top.append(button);
@@ -2172,7 +2693,12 @@ const messageClock = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute:
 const clockOf = (time) => (time && !Number.isNaN(Date.parse(time)) ? messageClock.format(new Date(time)) : '');
 // The raw markdown of each message row, which a cite or a copy quotes instead of the rendered text.
 const earlierRaw = new WeakMap();
-const TOOLS_FOLD = 3;
+const TOOL_ICON = { Read: 'file', Write: 'file', Edit: 'pen', MultiEdit: 'pen', NotebookEdit: 'pen', Grep: 'search', Glob: 'search', Bash: 'terminal', PowerShell: 'terminal' };
+// A tool line reads "Name file", "Name: argument" or just "Name"; any other shape is all argument.
+const toolParts = (text) => {
+  const [, name = '', arg = text] = /^([A-Za-z][\w.-]*)(?::?\s+|$)([\s\S]*)$/.exec(text) ?? [];
+  return { name, arg };
+};
 // What the harness injected, not what anyone typed: its icon, and the label of a background task by its status.
 const EVENT_ICON = { task: 'tasks', bash: 'terminal', 'command-output': 'terminal', interrupt: 'cancel' };
 const TASK_LABEL = { completed: 'earlier.task-completed', failed: 'earlier.task-failed', stopped: 'earlier.task-stopped', killed: 'earlier.task-stopped' };
@@ -2210,40 +2736,65 @@ function earlierRow(message) {
   if (message.role === 'event') return row;
   earlierRaw.set(row, message.text);
   if (message.role === 'tool') {
+    const { name, arg } = toolParts(message.text);
     row.dataset.tip = message.text;
-    row.textContent = message.text;
-  } else if (message.kind === 'command') {
+    row.append(icon(TOOL_ICON[name] ?? 'tools'), node('span', 'earlier__tool-name', name), node('span', 'earlier__tool-arg', arg));
+    return row;
+  }
+  if (message.kind === 'command') {
     row.classList.add('earlier__msg--command');
     row.append(node('code', 'earlier__command', message.text));
   } else row.append(renderMarkdown(message.text));
+  const acts = node('div', 'earlier__acts');
+  for (const [act, name, label] of [['cite', 'quote', t('earlier.cite')], ['copy', 'copy', t('earlier.copy')]]) {
+    const button = earlierButton('earlier__act', name, label);
+    button.dataset.act = act;
+    acts.append(button);
+  }
+  row.append(acts);
   return row;
 }
 
-// Messages in turns: a run from one sender shares a label. Tool calls belong to Claude and sit together, and an event sits inside the turn around it.
+// A run of tool calls, folded: how many, how many of each tool, and the list.
+function earlierTools(messages) {
+  const details = node('details', 'earlier__tools');
+  const summary = node('summary');
+  const kinds = new Map();
+  for (const { text } of messages) {
+    const { name } = toolParts(text);
+    if (name) kinds.set(name, (kinds.get(name) ?? 0) + 1);
+  }
+  const chips = node('span', 'earlier__kinds');
+  chips.append(...[...kinds].map(([name, count]) => node('span', 'earlier__kind', `${name} ${count}`)));
+  summary.append(disclosure(), node('span', 'earlier__count', tp('earlier.tools', messages.length)), chips);
+  const list = node('div', 'earlier__toollist');
+  list.append(...messages.map(earlierRow));
+  details.append(summary, list);
+  return details;
+}
+
+// Messages in turns: a run from one sender shares an avatar and a label. Tool calls belong to Claude and fold together, and an event sits inside the turn around it.
 function earlierTurn(who, messages) {
   const turn = node('div', `earlier__turn earlier__turn--${who}`);
+  const name = t(who === 'user' ? 'earlier.you' : 'earlier.claude');
+  const avatar = node('span', 'earlier__avatar', who === 'user' ? Array.from(name)[0] : undefined);
+  avatar.setAttribute('aria-hidden', 'true');
+  if (who !== 'user') avatar.append(icon('sparkle'));
   const label = node('div', 'earlier__who');
-  label.append(node('span', 'earlier__name', t(who === 'user' ? 'earlier.you' : 'earlier.claude')));
+  label.append(node('span', 'earlier__name', name));
   const time = clockOf(messages.find((message) => message.time)?.time);
   if (time) label.append(node('span', 'earlier__time', time));
-  turn.append(label);
+  const body = node('div', 'earlier__body');
   for (let i = 0; i < messages.length;) {
     if (messages[i].role !== 'tool') {
-      turn.append(earlierRow(messages[i++]));
+      body.append(earlierRow(messages[i++]));
       continue;
     }
-    const tools = [];
-    while (i < messages.length && messages[i].role === 'tool') tools.push(earlierRow(messages[i++]));
-    if (tools.length <= TOOLS_FOLD) {
-      turn.append(...tools);
-      continue;
-    }
-    const details = node('details', 'earlier__tools');
-    const summary = node('summary', '', tp('earlier.tools', tools.length));
-    summary.append(disclosure());
-    details.append(summary, ...tools);
-    turn.append(details);
+    const from = i;
+    while (i < messages.length && messages[i].role === 'tool') i++;
+    body.append(earlierTools(messages.slice(from, i)));
   }
+  turn.append(avatar, label, body);
   return turn;
 }
 
@@ -2252,7 +2803,12 @@ function earlierSession(id, { path, messages, model }, opening) {
   const started = messages.find((message) => message.time)?.time;
   const date = started ? resetExact.format(new Date(started)) : '';
   Object.assign(section.dataset, { session: id, path, date });
-  section.append(node('h3', 'earlier__head', [date, model].filter(Boolean).join(' \u00b7 ')));
+  const head = node('h3', 'earlier__head');
+  if (date) head.append(node('span', '', date));
+  if (date && model) head.append(node('span', 'earlier__dot'));
+  if (model) head.append(node('span', 'earlier__model', model));
+  head.append(earlierButton('earlier__open', 'external', t('earlier.open'), () => openEarlier(id)));
+  section.append(head);
   if (!messages.length) section.append(node('p', 'earlier__note', t('earlier.empty')));
   let who = null;
   let run = [];
@@ -2273,17 +2829,21 @@ function earlierSession(id, { path, messages, model }, opening) {
   }
   endTurn();
   const card = node('div', 'earlier__card');
-  const details = node('details');
-  const summary = node('summary', '', t('earlier.prompt'));
-  summary.append(disclosure());
-  details.append(summary, node('p', 'earlier__text', opening));
-  card.append(node('p', 'earlier__continued', t('earlier.continued')));
-  if (opening) card.append(details);
+  const title = node('div', 'earlier__card-head');
+  title.append(icon('handoff'), node('span', '', t('earlier.continued')));
+  card.append(title);
+  if (opening) {
+    const details = node('details');
+    const summary = node('summary');
+    summary.append(disclosure(), t('earlier.prompt'));
+    details.append(summary, node('pre', '', opening));
+    card.append(details);
+  }
   section.append(card);
   return section;
 }
 
-// The terminal pane's dock: edit, send and the mic.
+// A chat's controls at the end of the bottom bar: attach, dictate, the editor and send.
 function makeDock(chat) {
   const mic = node('div', 'term-mic');
   const record = node('button', 'term-mic__record');
@@ -2300,29 +2860,39 @@ function makeDock(chat) {
   more.setAttribute('aria-label', t('voice.options'));
   more.onclick = () => micMenu(chat);
   mic.append(record, more);
-  const dock = node('div', 'term-dock');
-  const dockButton = (name, tip, run, extra = '') => {
-    const button = node('button', `term-dock__btn ${extra}`.trim());
+  const dock = node('div', 'foot__slot');
+  const dockButton = (name, tip, run, classes = 'btn btn--icon btn--ghost') => {
+    const button = node('button', `${classes} dock__btn`);
     button.type = 'button';
     button.append(icon(name));
     button.dataset.tip = tip;
     button.setAttribute('aria-label', tip);
     button.onclick = () => {
-      run();
-      chat.term.focus();
+      if (run() !== false) chat.term.focus();
     };
     return button;
   };
-  const edit = dockButton('edit', t('prompt.edit.tip'), () => {
+  const edit = dockButton('pen', t('prompt.edit.tip'), () => {
+    // An editor already open keeps its text; the pen only returns to it.
+    if (chat.editPanel) {
+      chat.editPanel.querySelector('textarea').focus();
+      return false;
+    }
     holdOutput(chat);
     deck.input(chat.id, '\x07');
-  }, 'term-dock__edit');
-  const send = dockButton('send', t('prompt.send.tip'), () => deck.input(chat.id, '\r'), 'term-dock__send');
-  const attachFiles = dockButton('attach', t('readout.attach.tip'), async () => attach(chat, await deck.pickFiles()), 'term-dock__attach');
-  dock.append(edit, attachFiles, send, mic);
+  });
+  const send = dockButton('send', t('prompt.send.tip'), () => deck.input(chat.id, '\r'), 'btn btn--accent send');
+  send.append(node('span', '', t('prompt.send.label')));
+  edit.dataset.kbd = 'Ctrl+G';
+  send.dataset.kbd = 'Enter';
+  const attachFiles = dockButton('attach', t('readout.attach.tip'), () => {
+    deck.pickFiles().then((files) => attach(chat, files));
+  });
+  dock.append(node('span', 'sep'), attachFiles, mic, edit, send);
   chat.mic = mic;
   chat.dock = dock;
-  chat.el.append(dock);
+  chat.pen = edit;
+  $('dock-slot').append(dock);
   drawChat(chat);
 }
 
@@ -2412,8 +2982,9 @@ function drawMic(chat, running) {
   }[state];
   chat.mic.dataset.state = state;
   chat.mic.hidden = !chat.account;
-  chat.dock.hidden = !chat.account;
-  for (const button of chat.dock.querySelectorAll('.term-dock__btn')) button.disabled = !running;
+  chat.dock.hidden = !chat.account || chat.id !== activeId;
+  chat.pen.setAttribute('aria-pressed', String(Boolean(chat.editPanel)));
+  for (const button of chat.dock.querySelectorAll('.dock__btn')) button.disabled = !running;
   chat.mic.toggleAttribute('data-idle', state !== 'listening' && !running);
   const record = chat.mic.querySelector('.term-mic__record');
   record.disabled = state === 'busy' || (state !== 'off' && state !== 'listening' && !running);
@@ -2443,25 +3014,31 @@ function releaseOutput(chat) {
 function promptPanel(chat, text) {
   chat.editPanel?.remove();
   chat.editPanel = null;
-  const form = node('form', 'prompt-edit');
+  const form = node('form', 'editor');
   form.setAttribute('aria-label', t('prompt.edit.label'));
-  const area = node('textarea', 'prompt-edit__text');
+  const area = node('textarea');
+  area.setAttribute('aria-label', t('prompt.edit.label'));
   area.spellcheck = false;
   area.value = text;
-  const files = node('ul', 'prompt-edit__files');
+  const files = node('ul', 'editor__files');
   files.setAttribute('aria-label', t('prompt.attachments'));
   const thumbs = new Map();
   const fileItem = (file) => {
-    const item = node('li', 'prompt-edit__file');
+    const item = node('li', 'attach');
     item.dataset.tip = file;
-    const thumb = node('img', 'prompt-edit__thumb');
-    thumb.alt = '';
+    // A file with no thumbnail keeps the paper clip.
+    const clip = icon('attach');
+    clip.classList.add('icon--sm');
     if (!thumbs.has(file)) thumbs.set(file, deck.thumbnail(file));
-    thumbs.get(file).then((url) => (url ? (thumb.src = url) : thumb.remove()));
+    thumbs.get(file).then((url) => {
+      if (url) clip.replaceWith(Object.assign(node('img', 'attach__thumb'), { alt: '', src: url }));
+    });
     const name = folderName(file);
-    const remove = node('button', 'prompt-edit__remove');
+    const remove = node('button', 'btn btn--icon btn--ghost attach__remove');
     remove.type = 'button';
-    remove.append(icon('x'));
+    const cross = icon('x');
+    cross.classList.add('icon--sm');
+    remove.append(cross);
     remove.setAttribute('aria-label', t('prompt.remove-file', { name }));
     remove.onclick = () => {
       const mention = mentionOf(file);
@@ -2471,7 +3048,7 @@ function promptPanel(chat, text) {
       area.setSelectionRange(start, start + mention.length + (area.value[start + mention.length] === ' ' ? 1 : 0));
       document.execCommand('delete');
     };
-    item.append(thumb, node('span', 'prompt-edit__name', name), remove);
+    item.append(clip, node('span', 'attach__name', name), remove);
     return item;
   };
   const drawFiles = () => {
@@ -2511,8 +3088,8 @@ function promptPanel(chat, text) {
     event.stopPropagation();
     insertFiles([...event.dataTransfer.files].map((file) => deck.pathForFile(file)).filter(Boolean));
   });
-  const actions = node('div', 'prompt-edit__actions');
-  const mic = node('button', 'btn btn--icon prompt-edit__mic');
+  const actions = node('div', 'editor__foot');
+  const mic = node('button', 'btn btn--icon btn--ghost editor__mic');
   mic.type = 'button';
   mic.append(icon('mic'));
   mic.setAttribute('aria-pressed', 'false');
@@ -2522,18 +3099,23 @@ function promptPanel(chat, text) {
   // Anthropic voice needs a chat launched with it, and that restart would drop this edit.
   mic.hidden = voiceMode() === 'off' || (voiceMode() === 'anthropic' && !chat.voiceOn);
   mic.onclick = () => toggleDictation(chat, area);
-  actions.append(mic);
-  const cancel = node('button', 'btn', t('common.cancel'));
+  const tools = node('div', 'editor__end');
+  tools.append(mic);
+  actions.append(files, node('span', '', t('prompt.save-hint', { keys: shortcutOf('send') })), tools);
+  const cancel = node('button', 'btn btn--ghost', t('common.cancel'));
   cancel.type = 'button';
   cancel.dataset.tip = t('prompt.discard-tip');
-  const save = node('button', 'btn btn--primary', t('common.save'));
+  cancel.dataset.kbd = 'Esc';
+  const save = node('button', 'btn btn--accent', t('common.save'));
   save.type = 'submit';
   save.dataset.tip = t('prompt.save-tip');
-  actions.append(cancel, save);
+  save.dataset.kbd = 'send';
+  tools.append(cancel, save);
   const done = (text) => {
     deck.saveEdit(chat.id, text);
     if (chat.editPanel === form) chat.editPanel = null;
     form.remove();
+    drawChat(chat);
     releaseOutput(chat);
     if (chat.id === activeId) chat.term.focus();
   };
@@ -2543,7 +3125,7 @@ function promptPanel(chat, text) {
     done(area.value);
   };
   form.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    if (matchesShortcut(event, 'send')) {
       event.preventDefault();
       form.onsubmit(event);
     } else if (event.key === 'Escape') {
@@ -2551,10 +3133,12 @@ function promptPanel(chat, text) {
       cancel.click();
     }
   });
-  form.append(files, area, actions);
+  form.append(area, actions);
   drawFiles();
   chat.editPanel = form;
-  chat.el.append(form);
+  form.hidden = chat.id !== activeId;
+  $('editor-slot').append(form);
+  drawChat(chat);
   area.focus();
 }
 
@@ -2768,6 +3352,7 @@ accountForm.onchange = accountFields;
 accountDialog.oncancel = (event) => { event.preventDefault(); cancelAccountAdd(); };
 $('account-cancel').onclick = cancelAccountAdd;
 $('account-add').onclick = () => addAccount();
+$('account-add-other').onclick = () => addAccount('codex');
 deck.onAccountCliLine((line) => {
   if (!accountAdd?.busy) return;
   const log = $('account-log');
@@ -2950,8 +3535,10 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   el.className = 'term';
   const shell = chain?.length ? node('div', 'chat-scroll') : null;
   shell?.append(el);
-  stage.append(shell ?? el);
-  const term = new Terminal({ scrollback: 10000, ...termOptions() });
+  $('term-area').append(shell ?? el);
+  const options = termOptions();
+  options.theme.background = token('--color-paper'); // The stage's own surface.
+  const term = new Terminal({ scrollback: 10000, ...options });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
@@ -3197,6 +3784,106 @@ function answerTrustPrompt(chat) {
   setTimeout(() => answerTrustPrompt(chat), TRUST_RETRY_MS);
 }
 
+// A shortcut is a combo like "Ctrl+Shift+K". The Settings > Shortcuts rows record it; the handlers below compare against it.
+const SHORTCUTS = { palette: 'Ctrl+Shift+K', send: 'Ctrl+Enter', rec: 'Ctrl+Shift+R' };
+const shortcutName = (action) => t(action === 'rec' ? 'settings.recorder.title' : `settings.shortcuts.${action}.label`);
+function savedShortcuts() {
+  try { return JSON.parse(localStorage.getItem('shortcuts')) ?? {}; } catch { return {}; }
+}
+const shortcutOf = (action) => (typeof savedShortcuts()[action] === 'string' ? savedShortcuts()[action] : SHORTCUTS[action]);
+// null while only a modifier is down.
+function comboOf(event) {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(event.key)) return null;
+  const key = event.key === ' ' ? 'Space' : event.key === '+' ? 'Plus' : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  return [event.ctrlKey && 'Ctrl', event.metaKey && 'Meta', event.altKey && 'Alt', event.shiftKey && 'Shift', key].filter(Boolean).join('+');
+}
+const matchesShortcut = (event, action) => comboOf(event) === shortcutOf(action);
+
+const settingsSearch = $('settings-search');
+const searchedLoaded = new Set();
+const shortcutRow = (action) => settingsDialog.querySelector(`[data-row="${action}"]`);
+let recordingShortcut = null;
+function showShortcut(action, combo = shortcutOf(action)) {
+  const button = shortcutRow(action).querySelector('[data-edit]');
+  for (const keys of settingsDialog.querySelectorAll(`kbd[data-sc="${action}"]`)) {
+    keys.replaceChildren(...combo.split('+').map((part) => node('b', '', part === 'Plus' ? '+' : part)));
+  }
+  button.setAttribute('aria-label', t('settings.shortcuts.change', { name: shortcutName(action) }));
+}
+function drawShortcut(action) {
+  showShortcut(action);
+  const reset = shortcutRow(action).querySelector('[data-reset]');
+  const label = t('settings.shortcuts.reset', { name: shortcutName(action) });
+  reset.hidden = shortcutOf(action) === SHORTCUTS[action];
+  reset.dataset.tip = label;
+  reset.setAttribute('aria-label', label);
+}
+function shortcutWarning(action, text) {
+  const warning = shortcutRow(action).querySelector('[data-warn]');
+  warning.hidden = !text;
+  warning.querySelector('span').textContent = text ?? '';
+}
+function stopRecording() {
+  if (!recordingShortcut) return;
+  const { action, button } = recordingShortcut;
+  recordingShortcut = null;
+  button.setAttribute('aria-pressed', 'false');
+  shortcutWarning(action);
+  showShortcut(action);
+}
+function setShortcut(action, combo) {
+  const saved = savedShortcuts();
+  if (combo === SHORTCUTS[action]) delete saved[action]; else saved[action] = combo;
+  localStorage.setItem('shortcuts', JSON.stringify(saved));
+  stopRecording();
+  shortcutWarning(action);
+  drawShortcut(action);
+}
+for (const action of Object.keys(SHORTCUTS)) {
+  const row = shortcutRow(action);
+  const button = row.querySelector('[data-edit]');
+  button.onclick = () => {
+    const again = recordingShortcut?.button === button;
+    stopRecording();
+    if (again) return;
+    recordingShortcut = { action, button };
+    button.setAttribute('aria-pressed', 'true');
+    button.querySelector('kbd').textContent = t('settings.shortcuts.press');
+  };
+  button.onblur = stopRecording;
+  row.querySelector('[data-reset]').onclick = () => {
+    setShortcut(action, SHORTCUTS[action]);
+    button.focus();
+  };
+  drawShortcut(action);
+}
+$('settings-recorder-keys').setAttribute('aria-label', t('settings.shortcuts.change', { name: shortcutName('rec') }));
+$('settings-recorder-keys').onclick = () => {
+  clearSettingsSearch();
+  showSettingsSection('shortcuts');
+  shortcutRow('rec').querySelector('[data-edit]').focus();
+};
+$('shortcuts-reset-all').onclick = () => {
+  stopRecording();
+  localStorage.removeItem('shortcuts');
+  for (const action of Object.keys(SHORTCUTS)) { shortcutWarning(action); drawShortcut(action); }
+};
+// Before the palette's own capture listener, so a key pressed while recording is only recorded.
+window.addEventListener('keydown', (event) => {
+  if (!recordingShortcut) return;
+  if (event.key === 'Tab') return stopRecording();
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const { action } = recordingShortcut;
+  if (event.key === 'Escape') return stopRecording();
+  const combo = comboOf(event);
+  if (!combo) return;
+  if (!event.ctrlKey && !event.altKey) return shortcutWarning(action, t('settings.shortcuts.need-modifier'));
+  const clash = Object.keys(SHORTCUTS).find((other) => other !== action && shortcutOf(other) === combo);
+  if (clash) return shortcutWarning(action, t('settings.shortcuts.clash', { name: shortcutName(clash) }));
+  setShortcut(action, combo);
+}, true);
+
 const confirmsClose = () => localStorage.getItem('confirmClose') !== 'false';
 const setConfirmsClose = (on) => localStorage.setItem('confirmClose', on);
 
@@ -3211,7 +3898,7 @@ function askConfirm(title, message, ok, danger = false) {
   $('confirm-title').textContent = title;
   $('confirm-message').textContent = message;
   $('confirm-ok').textContent = ok;
-  $('confirm-ok').classList.toggle('btn--primary', !danger);
+  $('confirm-ok').classList.toggle('btn--accent', !danger);
   $('confirm-ok').classList.toggle('btn--danger', danger);
   dialog.returnValue = ''; // Esc and the backdrop leave the last value in place.
   dialog.showModal();
@@ -3220,9 +3907,15 @@ function askConfirm(title, message, ok, danger = false) {
   });
 }
 
-const askBypass = () => askConfirm(t('dialog.bypass.title'), t('dialog.bypass.text'), t('badge.bypass.label'));
-const askAdmin = () => askConfirm(t('dialog.admin.title'), t('dialog.admin.text'), t('dialog.admin.action'));
-const askBoth = () => askConfirm(t('dialog.admin-bypass.title'), t('dialog.admin-bypass.text'), t('dialog.admin-bypass.action'));
+// The close button in a dialog's head acts as Escape: the dialog's own cancel handling runs, then it closes.
+document.addEventListener('click', (event) => {
+  const dialog = event.target.closest('.mdl__close')?.closest('dialog');
+  if (dialog?.open && dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+});
+
+const askBypass = () => askConfirm(t('dialog.bypass.title'), t('dialog.bypass.text'), t('badge.bypass.label'), true);
+const askAdmin = () => askConfirm(t('dialog.admin.title'), t('dialog.admin.text'), t('dialog.admin.action'), true);
+const askBoth = () => askConfirm(t('dialog.admin-bypass.title'), t('dialog.admin-bypass.text'), t('dialog.admin-bypass.action'), true);
 // Bypass and administrator together are confirmed once, across restarts, until either setting is turned off.
 // Declined, the chat starts without administrator rights.
 const BOTH_ACCEPTED = 'adminBypassAccepted';
@@ -3286,6 +3979,8 @@ async function closeChat(id, force = false) {
   chat.earlier?.resize.disconnect();
   chat.term.dispose();
   chat.root.remove();
+  chat.dock?.remove();
+  chat.editPanel?.remove();
   if (![...chats.values()].some((other) => other !== chat && other.tab === chat.tab)) fadeOut(chat.tab); // A handoff in progress shares its tab.
   chats.delete(id);
   sendAttention();
@@ -3465,8 +4160,8 @@ function columnResizer(resizer, panel, { min, max, base, variable, key, side }) 
   };
   setWidth(Number(localStorage.getItem(key)) || base);
 }
-columnResizer($('sidebar-resize'), document.querySelector('.sidebar'), { min: 220, max: 520, base: 280, variable: '--sidebar-width', key: 'sidebarWidth', side: 1 });
-columnResizer($('info-resize'), $('info-panel'), { min: 220, max: 560, base: 288, variable: '--info-width', key: 'infoWidth', side: -1 });
+columnResizer($('sidebar-resize'), document.querySelector('.side'), { min: 220, max: 520, base: 280, variable: '--sidebar-width', key: 'sidebarWidth', side: 1 });
+columnResizer($('info-resize'), $('info-panel'), { min: 220, max: 560, base: 280, variable: '--info-width', key: 'infoWidth', side: -1 });
 
 deck.onExit((id, code) => {
   const chat = chats.get(id);
@@ -3672,7 +4367,7 @@ function branchElements(spaces, groups, byTopic) {
 const workspaceCount = (workspace) => workspace.chats.length + workspace.groups.reduce((total, [, list]) => total + list.length, 0) + workspace.spaces.reduce((total, child) => total + workspaceCount(child), 0);
 
 // The filtered list's top level is inside the selected workspace.
-const parentSpace = (element) => (element.parentElement?.classList.contains('group--workspace') ? element.parentElement.dataset.workspace : filteredWorkspace?.name ?? '');
+const parentSpace = (element) => element.parentElement?.closest('.ws')?.dataset.workspace ?? filteredWorkspace?.name ?? '';
 
 function placeGroup(key, workspace) {
   if (key.startsWith('workspace:')) deck.setWorkspaceParent(key.slice('workspace:'.length), workspace);
@@ -3802,10 +4497,24 @@ function sessionTip(session, sessions) {
 
 const tipText = ({ title, rows, hint }) => [title, ...rows.map(([label, value]) => t('common.label-value', { label, value })), hint].join('\n');
 
-function sessionButton(session) {
+const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
+function ageText(at) {
+  const ms = Date.now() - at;
+  if (ms < 60000) return t('sidebar.age.now');
+  if (ms < 3600000) return t('sidebar.age.minutes', { count: Math.floor(ms / 60000) });
+  if (ms < DAY_MS) return t('sidebar.age.hours', { count: Math.floor(ms / 3600000) });
+  if (ms < 2 * DAY_MS) return t('sidebar.age.days', { count: 1 });
+  return (ms < 7 * DAY_MS ? weekday : shortDate).format(at);
+}
+setInterval(() => {
+  for (const age of $('groups').querySelectorAll('[data-at]')) age.textContent = ageText(Number(age.dataset.at));
+}, 60000);
+
+// side: a sidebar row, with a leading status icon and the chat's age at the end.
+function sessionButton(session, side = false) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'session';
+  button.className = side ? 'row session' : 'session';
   button.dataset.session = session.id;
   // The list redraws once a day per session, so the tip is read again from the index on each hover.
   const sessions = session.earlier ? session.earlier.length + 1 : 0;
@@ -3817,14 +4526,21 @@ function sessionButton(session) {
   button.addEventListener('pointerover', refreshTip);
   button.addEventListener('focusin', refreshTip);
   const title = document.createElement('span');
-  title.className = 'session__title';
+  title.className = side ? 'session__title row__t' : 'session__title';
   title.textContent = session.title;
+  if (side) button.append(icon('terminal'));
   button.append(title);
   if (session.tags.length) {
     const tags = document.createElement('span');
     tags.className = 'session__tags';
     tags.textContent = session.tags.map((tag) => `#${tag}`).join(' ');
     button.append(tags);
+  }
+  if (side) {
+    const at = Date.parse(session.lastAt) || Number(session.lastAt);
+    const age = node('span', 'count', ageText(at));
+    age.dataset.at = at;
+    button.append(age);
   }
   setRowStatus(button, chats.get(session.id)?.status);
   button.oncontextmenu = (event) => {
@@ -3846,7 +4562,7 @@ function addFolderLabel(row, session) {
 
 // The folder lives in the row's tip, so the title keeps the room up to the sessions button.
 function chatElement(chat) {
-  const first = sessionButton(chat);
+  const first = sessionButton(chat, true);
   configureChatDrag(first, chat);
   if (!chat.earlier.length) return first;
   const container = document.createElement('div');
@@ -3870,12 +4586,12 @@ function chatElement(chat) {
     else openGroups.delete(key);
     syncSummary();
   };
-  history.append(summary, foldLine(history), ...chat.earlier.map((session) => sessionButton(session)));
+  history.append(summary, ...chat.earlier.map((session) => sessionButton(session, true)));
   container.append(first, history);
   return container;
 }
 
-// The line beside an open group or chat folds it. The summary does the same from the keyboard.
+// The line beside an open group or workspace folds it. The summary does the same from the keyboard.
 function foldLine(details) {
   const line = node('div', 'tree-rail');
   line.ariaHidden = 'true';
@@ -3891,7 +4607,7 @@ function limitedChats(key, chats) {
   const limit = groupLimit();
   if (chats.length <= limit) return chats.map((chat) => chatElement(chat));
   const all = openGroups.has(`more:${key}`);
-  const more = node('button', 'session group__more', all ? t('sidebar.show-less') : tp('sidebar.show-more', chats.length - limit));
+  const more = node('button', 'row more', all ? t('sidebar.show-less') : tp('sidebar.show-more', chats.length - limit));
   more.type = 'button';
   more.onclick = () => {
     if (all) openGroups.delete(`more:${key}`);
@@ -4028,59 +4744,55 @@ function groupMenu(key, label, byTopic) {
 
 const groupLabel = (key) => key === NO_TOPIC ? t('sidebar.no-topic') : key;
 
-function groupElement(key, chats, byTopic) {
-  const group = document.createElement('details');
-  group.className = 'group';
-  group.open = openGroups.has(key);
-  group.ontoggle = () => (group.open ? openGroups.add(key) : openGroups.delete(key));
-  const summary = document.createElement('summary');
-  summary.className = 'group__name';
-  const label = byTopic ? groupLabel(key) : folderName(key);
-  summary.dataset.tip = byTopic ? label : key;
-  const name = document.createElement('span');
-  name.className = 'group__label';
-  name.textContent = label;
-  const count = document.createElement('span');
-  count.className = 'group__count measured';
-  count.textContent = chats.length;
+// A group's or workspace's children, listed inside it beside its line.
+function chatList(elements, className = 'chats') {
+  const list = node('ul', className);
+  list.append(...elements.map(listItem));
+  return list;
+}
+
+function treeSummary(iconName, label, count) {
+  const summary = node('summary', 'row');
   const chevron = icon('chevron');
-  chevron.classList.add('group__chevron');
-  summary.append(chevron, icon(key === NO_TOPIC ? 'inbox' : byTopic ? 'topic' : 'folder'), name, count);
-  if (key === NO_TOPIC) group.classList.add('group--none');
-  else {
+  chevron.classList.add('icon--sm', 'chev');
+  summary.append(chevron, icon(iconName), node('span', 'row__t', label), node('span', 'count', count));
+  return summary;
+}
+
+function treeElement(key, className) {
+  const element = node('details', className);
+  element.open = openGroups.has(key);
+  element.ontoggle = () => (element.open ? openGroups.add(key) : openGroups.delete(key));
+  return element;
+}
+
+function groupElement(key, chats, byTopic) {
+  const group = treeElement(key, key === NO_TOPIC ? 'ws ws--none' : 'ws');
+  const label = byTopic ? groupLabel(key) : folderName(key);
+  const summary = treeSummary(key === NO_TOPIC ? 'inbox' : byTopic ? 'topic' : 'folder', label, chats.length);
+  summary.dataset.tip = byTopic ? label : key;
+  if (key !== NO_TOPIC) {
     summary.append(newChatButton(chats, byTopic ? key : undefined, label));
     addMenu(summary, label, () => groupMenu(key, label, byTopic));
   }
-  group.append(summary, foldLine(group), ...limitedChats(key, chats));
+  group.append(summary, foldLine(group), chatList(limitedChats(key, chats)));
   configureGroupDrag(summary, group, key);
   return group;
 }
 
 function workspaceElement(workspace, byTopic) {
   const key = spaceKey(workspace.name);
-  const group = document.createElement('details');
-  group.className = 'group group--workspace';
+  const group = treeElement(key, 'ws ws--workspace');
   group.dataset.workspace = workspace.name;
-  group.open = openGroups.has(key);
-  group.ontoggle = () => (group.open ? openGroups.add(key) : openGroups.delete(key));
-  const summary = document.createElement('summary');
-  summary.className = 'group__name';
+  const nested = workspace.spaces.length > 0;
+  const summary = treeSummary(nested ? 'workspace' : 'topic', workspace.name, workspaceCount(workspace));
+  if (nested) summary.querySelector('.chev + .icon').classList.add('is-group');
   summary.dataset.tip = workspace.name;
-  const name = document.createElement('span');
-  name.className = 'group__label';
-  name.textContent = workspace.name;
-  const count = document.createElement('span');
-  count.className = 'group__count measured';
-  count.textContent = workspaceCount(workspace);
-  const chevron = icon('chevron');
-  chevron.classList.add('group__chevron');
-  summary.append(chevron, icon('workspace'), name, count);
   addMenu(summary, workspace.name, () => workspaceMenu(workspace.name));
   group.append(
     summary,
     foldLine(group),
-    ...branchElements(workspace.spaces, workspace.groups, byTopic),
-    ...limitedChats(key, workspace.chats),
+    chatList([...branchElements(workspace.spaces, workspace.groups, byTopic), ...limitedChats(key, workspace.chats)]),
   );
   configureGroupDrag(summary, group, key);
   return group;
@@ -4099,7 +4811,7 @@ function pinnedElement(sessions) {
   const heading = document.createElement('h2');
   heading.className = 'pinned__title';
   heading.textContent = t('sidebar.pinned');
-  section.append(heading, ...sessions.map((chat) => chatElement(chat)));
+  section.append(heading, chatList(sessions.map((chat) => chatElement(chat)), 'chats chats--flat'));
   return section;
 }
 
@@ -4119,7 +4831,7 @@ function* workspaceEntries(spaces, depth = 0) {
   }
 }
 
-function drawSpaces(chats, index, treeSpaces) {
+function drawSpaces(chats, index, treeSpaces, loose) {
   const parents = index.workspaceParents ?? {};
   const names = [
     ...treeSpaces.map(({ name }) => name),
@@ -4134,16 +4846,29 @@ function drawSpaces(chats, index, treeSpaces) {
     { value: '', label: t('sidebar.all-workspaces'), icon: 'workspace' },
     { value: null, label: t('organize.workspace.placeholder'), icon: 'inbox' },
     ...Array.from(workspaceEntries(workspaces), ({ workspace, depth }) => ({
-      value: workspace.name.toLowerCase(), label: workspace.name, icon: 'workspace', depth, workspace,
+      value: workspace.name.toLowerCase(), label: workspace.name, icon: workspace.spaces.length ? 'workspace' : 'topic', depth, workspace,
     })),
   ];
   const chosen = spaceOptions.find((option) => option.value === spaceFilter) ?? spaceOptions[0];
   spaceFilter = chosen.value;
   filteredWorkspace = chosen.workspace;
-  const caret = icon('chevron');
-  caret.classList.add('disclosure');
-  spaceFilterButton.replaceChildren(icon(chosen.icon), node('span', 'group__label', chosen.label), caret);
-  spaceFilterButton.hidden = !spaceNames.length;
+  const counts = new Map(treeSpaces.map((workspace) => [workspace.name.toLowerCase(), workspaceCount(workspace)]));
+  const countOf = (value) => (value === '' ? chats.length : value === null ? loose : counts.get(value) ?? 0);
+  // Rebuilt only on a change: replacing the options closes an open picker.
+  const view = JSON.stringify(spaceOptions.map(({ value, label, depth }) => [value, label, depth, countOf(value)]));
+  if (view !== drawnSpaces) {
+    drawnSpaces = view;
+    for (const option of spaceSelect.querySelectorAll('option')) option.remove();
+    spaceSelect.append(...spaceOptions.map(({ value, label, icon: name, depth = 0 }, index) => {
+      const option = node('option');
+      option.value = String(index);
+      option.style.setProperty('--depth', depth);
+      option.append(icon(name), node('span', 'row__t', label), node('span', 'count', countOf(value)));
+      return option;
+    }));
+  }
+  spaceSelect.value = String(spaceOptions.indexOf(chosen));
+  spaceSelect.hidden = !spaceNames.length;
 }
 
 function drawGroupNames(index) {
@@ -4151,7 +4876,8 @@ function drawGroupNames(index) {
 }
 
 let drawnView;
-const spaceFilterButton = $('space-filter');
+const spaceSelect = $('space-filter');
+let drawnSpaces = '';
 let spaceFilter = '';
 let filteredWorkspace;
 let spaceNames = [];
@@ -4215,7 +4941,7 @@ function renderSessions(index) {
   const keyOf = (chat) => (byTopic ? chat.topic ?? NO_TOPIC : chat.cwd);
   const tree = buildTree(allChats.filter((chat) => !chat.pinned), keyOf, index.workspaces, index.workspaceParents);
   const treeSpaces = Array.from(workspaceEntries(tree.workspaces), ({ workspace }) => workspace);
-  drawSpaces(allChats, index, treeSpaces);
+  drawSpaces(allChats, index, treeSpaces, tree.groups.reduce((total, [, list]) => total + list.length, 0));
   drawGroupNames(index);
   if (sortDialog.open && !$('sort-groups').hidden) drawSortGroups();
   const workspaceNames = filteredWorkspace && new Set(Array.from(workspaceEntries([filteredWorkspace]), ({ workspace }) => workspace.name.toLowerCase()));
@@ -4234,7 +4960,7 @@ function renderSessions(index) {
   list.replaceChildren(
     ...(pinned.length ? [pinnedElement(pinned)] : []),
     ...branchElements(spaces, groups, byTopic),
-    ...(selected ? limitedChats(spaceKey(selected.name), selected.chats) : []),
+    ...(selected ? [chatList(limitedChats(spaceKey(selected.name), selected.chats), 'chats chats--flat')] : []),
   );
   // Only a change of view fades: the list also rebuilds while transcripts update.
   const view = JSON.stringify([sessionView, spaceFilter]);
@@ -4429,10 +5155,14 @@ paletteQuery.onkeydown = (event) => {
 
 // Capture phase: xterm must never see this key, and Ctrl+K stays with the TUI (delete to end of line).
 window.addEventListener('keydown', (event) => {
-  if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey || event.key.toLowerCase() !== 'k') return;
+  const palette = matchesShortcut(event, 'palette');
+  const record = !document.querySelector('dialog:modal') && matchesShortcut(event, 'rec') && !$('record').hidden && !$('record').disabled;
+  if (!palette && !record) return;
   event.preventDefault();
   event.stopPropagation();
-  if (!event.repeat) togglePalette();
+  if (event.repeat) return;
+  if (palette) togglePalette();
+  else $('record').click();
 }, true);
 
 let undoAction = null;
@@ -4617,6 +5347,7 @@ function ask({ title, text, value = null, names = [], action, danger = false, ru
   askNames = names;
   askRun = run;
   $('ask-submit').textContent = action;
+  $('ask-submit').classList.toggle('btn--accent', !danger);
   $('ask-submit').classList.toggle('btn--danger', danger);
   askDialog.showModal();
   if (value !== null) input.select();
@@ -4754,19 +5485,10 @@ $('organize-unlink').onclick = () => {
   deck.link(organizing.id, null);
   showUndo(t('organize.unlinked'));
 };
-spaceFilterButton.setAttribute('aria-description', t('sidebar.space-filter.label'));
-spaceFilterButton.onclick = () => {
-  if (spaceFilterButton.ariaExpanded === 'true') return menu.hidePopover();
-  const { left, bottom } = spaceFilterButton.getBoundingClientRect();
-  openMenu(left, bottom + 4, spaceOptions.map(({ value, label, icon, depth }) => ({
-    label, icon, depth, checked: value === spaceFilter,
-    run: () => {
-      if (value === spaceFilter) return;
-      spaceFilter = value;
-      drawnSignature = '';
-      renderSessions(currentIndex);
-    },
-  })), spaceFilterButton);
+spaceSelect.onchange = () => {
+  spaceFilter = spaceOptions[Number(spaceSelect.value)].value;
+  drawnSignature = '';
+  renderSessions(currentIndex);
 };
 
 const viewRadios = document.querySelectorAll('input[name="session-view"]');
@@ -4949,27 +5671,38 @@ const debugConsole = $('debug-console');
 const DEBUG_KEEP = 2000;
 // Settings and MCP servers share one layout: a nav of tabs and one section shown at a time.
 function showSection(dialog, name) {
-  const sections = [...dialog.querySelectorAll('.settings__section:not(.settings__section .settings__section)')];
+  const sections = [...(dialog === settingsDialog
+    ? dialog.querySelectorAll('.body > section[data-section]')
+    : dialog.querySelectorAll('.settings__section:not(.settings__section .settings__section)'))];
   if (!sections.some((section) => section.dataset.section === name)) name = sections[0].dataset.section;
-  for (const tab of dialog.querySelectorAll('.settings__tab')) {
+  for (const tab of dialog.querySelectorAll('.nav .tab, .settings__tab')) {
     if (tab.dataset.section === name) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
   for (const section of sections) section.hidden = section.dataset.section !== name;
+  if (dialog === settingsDialog) {
+    $('settings-head-title').textContent = t(dialog.querySelector('.tab[aria-current]').dataset.i18n);
+    dialog.querySelector('.body').scrollTop = 0;
+  }
   return name;
 }
 for (const dialog of document.querySelectorAll('dialog.settings')) {
-  dialog.querySelector('.settings__nav').onclick = (event) => {
-    const tab = event.target.closest('.settings__tab');
+  dialog.querySelector('.nav, .settings__nav').onclick = (event) => {
+    const tab = event.target.closest('.tab, .settings__tab');
     if (!tab) return;
-    if (dialog.id === 'settings-dialog') showSettingsSection(tab.dataset.section);
+    if (dialog.id === 'settings-dialog') {
+      settingsSearch.value = '';
+      searchedLoaded.clear();
+      clearSettingsFilter();
+      showSettingsSection(tab.dataset.section);
+    }
+    else if (dialog.id === 'mcp-dialog') showMcpSection(tab.dataset.section);
     else showSection(dialog, tab.dataset.section);
   };
 }
 // Tabs merged into one section each; also maps tabs saved before the merge.
-const SETTINGS_MOVED = { appearance: 'general', permissions: 'general', handoff: 'chats', recorder: 'voice', privacy: 'system', performance: 'system', updates: 'system', activity: 'debug' };
-function showSettingsSection(name) {
-  name = showSection(settingsDialog, SETTINGS_MOVED[name] ?? name);
+const SETTINGS_MOVED = { appearance: 'general', permissions: 'general', handoff: 'chats', recorder: 'tools', privacy: 'system', performance: 'system', updates: 'system', activity: 'debug' };
+function loadSection(name) {
   if (name === 'accounts' && settingsDialog.open) {
     loadAccounts(true);
     loadOrder();
@@ -4979,9 +5712,76 @@ function showSettingsSection(name) {
   if (name === 'debug') debugConsole.scrollTop = debugConsole.scrollHeight;
   if (name === 'system' && !updatesBusy) loadUpdates();
   if (name === 'system' && !perfTimer && !perfWrite) loadPerf();
+}
+function showSettingsSection(name) {
+  stopRecording();
+  name = showSection(settingsDialog, SETTINGS_MOVED[name] ?? name);
+  loadSection(name);
   localStorage.setItem('settingsSection', name);
   return name;
 }
+
+const SETTINGS_ITEMS = '.row, .settings__row, .acct, .ent, .form-area, .perf, .area, .feed';
+// The search box keeps the rows, cards and groups that match, and the sections that hold any. A section whose tab matches stays whole.
+function clearSettingsFilter() {
+  for (const element of settingsDialog.querySelectorAll('.is-filtered')) element.classList.remove('is-filtered');
+  $('settings-nomatch').hidden = true;
+}
+function applySettingsFilter() {
+  const query = settingsSearch.value.trim().toLowerCase();
+  if (!query) return;
+  clearSettingsFilter();
+  const matches = (element) => element.textContent.toLowerCase().includes(query);
+  let any = false;
+  for (const section of settingsDialog.querySelectorAll('.body > section[data-section]')) {
+    const name = section.dataset.section;
+    const tab = settingsDialog.querySelector(`.tab[data-section="${name}"]`);
+    const whole = [...tab.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.toLowerCase().includes(query));
+    let shown = whole;
+    for (const item of section.querySelectorAll(SETTINGS_ITEMS)) {
+      const hit = whole || matches(item);
+      item.classList.toggle('is-filtered', !hit);
+      shown ||= hit;
+    }
+    for (const group of section.querySelectorAll('.group, .settings__group, .account-kind')) {
+      const items = [...group.querySelectorAll(SETTINGS_ITEMS)];
+      const hit = whole || (items.length ? items.some((item) => !item.classList.contains('is-filtered')) : matches(group));
+      group.classList.toggle('is-filtered', !hit);
+      shown ||= hit;
+    }
+    section.hidden = !shown;
+    any ||= shown;
+    if (shown && !searchedLoaded.has(name)) {
+      searchedLoaded.add(name);
+      loadSection(name);
+    }
+  }
+  $('settings-nomatch').hidden = any;
+}
+function searchSettings() {
+  stopRecording();
+  if (settingsSearch.value.trim()) return applySettingsFilter();
+  searchedLoaded.clear();
+  clearSettingsFilter();
+  showSettingsSection(localStorage.getItem('settingsSection'));
+}
+function clearSettingsSearch() {
+  if (!settingsSearch.value) return;
+  settingsSearch.value = '';
+  searchSettings();
+}
+settingsSearch.oninput = searchSettings;
+settingsSearch.onkeydown = (event) => {
+  if (event.key === 'Enter') event.preventDefault();
+  if (event.key === 'Escape' && settingsSearch.value) {
+    event.preventDefault();
+    clearSettingsSearch();
+  }
+};
+$('settings-search-clear').onclick = () => {
+  clearSettingsSearch();
+  settingsSearch.focus();
+};
 // MCP servers, Plugins and Delegate tasks load when their section shows in the open dialog.
 function loadSettingsPanel(name) {
   if (name === 'mcp') openMcpDialog({ global: true });
@@ -5003,7 +5803,11 @@ let perfLoading = false;
 let perfTimer;
 let perfWrite;
 let perfRevision = 0;
-const perfMode = () => settingsDialog.querySelector('[name="perf-mode"]:checked').value;
+const perfRadios = [...settingsDialog.querySelectorAll('[name="perf-mode"]')];
+const perfInputs = [...settingsDialog.querySelectorAll('.read input')];
+let perfEditing = false;
+// The dial holds the presets; with none picked, the limits are the user's own.
+const perfMode = () => perfRadios.find((radio) => radio.checked)?.value ?? 'custom';
 const perfFields = () => PERF_FIELDS.filter((item) => !item.gpu || perfMachine.gpus.length);
 const perfValue = (field, value) => (field !== 'parallel' ? t('common.percent', { percent: value }) : value ? String(value) : t('settings.performance.no-limit'));
 const budgetText = (budget) => perfFields().map(({ field }) => `${t(`settings.performance.${field}`)} ${perfValue(field, budget[field])}`).join(' · ');
@@ -5015,33 +5819,26 @@ function drawPerf() {
   const mode = perfMode();
   const custom = mode === 'custom';
   const budget = custom ? perfCustom : perf.presets[mode];
-  $('perf-about').hidden = custom;
-  $('perf-about').textContent = custom ? '' : t(`settings.performance.${mode}.about`);
-  $('perf-budgets').replaceChildren(...perfFields().map(({ field, min, max }) => {
-    const label = t(`settings.performance.${field}`);
-    const row = node('div', 'cap');
-    const caption = node(custom ? 'label' : 'span', 'cap__label', label);
-    const value = node(custom ? 'output' : 'span', 'cap__value', perfValue(field, budget[field]));
-    row.append(caption);
-    if (custom) {
-      const slider = Object.assign(node('input'), { id: `perf-${field}`, type: 'range', min, max, step: 1, value: budget[field] });
-      caption.htmlFor = slider.id;
-      value.setAttribute('for', slider.id);
-      slider.oninput = () => {
-        perfCustom[field] = Number(slider.value);
-        value.textContent = perfValue(field, perfCustom[field]);
-        savePerf();
-      };
-      row.append(slider);
-    }
-    row.append(value);
-    return row;
-  }));
+  $('perf-about').textContent = t(perfEditing ? 'settings.performance.custom.edit' : custom ? 'settings.performance.custom' : `settings.performance.${mode}.about`);
+  $('perf-dial').classList.toggle('is-off', custom);
+  $('perf-dial').style.setProperty('--p', Math.max(0, perfRadios.findIndex((radio) => radio.checked)) / (perfRadios.length - 1));
+  const shown = perfFields().map(({ field }) => field);
+  for (const input of perfInputs) {
+    const { field } = input.dataset;
+    input.closest('label').hidden = !shown.includes(field);
+    input.readOnly = !perfEditing;
+    // No limit reads as the ∞ placeholder; while editing it is the 0 that sets it.
+    input.value = field === 'parallel' && !budget[field] && !perfEditing ? '' : Math.round(budget[field]);
+  }
+  $('perf-adjust').setAttribute('aria-pressed', perfEditing);
+  $('perf-adjust').querySelector('span').textContent = t(perfEditing ? 'settings.performance.done' : 'settings.performance.adjust');
 }
 function showPerf() {
   perfCustom = perf.custom && { ...perf.custom };
-  settingsDialog.querySelector(`[name="perf-mode"][value="${perf.mode}"]`).checked = true;
-  $('perf-machine').textContent = machineText(perfMachine);
+  perfEditing = false;
+  for (const radio of perfRadios) radio.checked = radio.value === perf.mode;
+  const spec = machineText(perfMachine).split(' · ');
+  $('perf-machine').replaceChildren(...spec.flatMap((part, index) => index ? [node('i'), part] : [part]));
   $('perf-idle').value = perf.idle_minutes;
   drawPerf();
 }
@@ -5049,7 +5846,8 @@ async function loadPerf() {
   if (perfLoading) return;
   perfLoading = true;
   $('perf-body').hidden = true;
-  $('perf-suggest-row').hidden = true;
+  $('perf-machine').hidden = true;
+  $('perf-suggest').hidden = true;
   $('perf-idle-row').hidden = true;
   $('perf-state').replaceChildren(emptyState(t('common.loading')));
   try {
@@ -5057,7 +5855,8 @@ async function loadPerf() {
     showPerf();
     $('perf-state').replaceChildren();
     $('perf-body').hidden = false;
-    $('perf-suggest-row').hidden = false;
+    $('perf-machine').hidden = false;
+    $('perf-suggest').hidden = false;
     $('perf-idle-row').hidden = false;
   } catch (error) {
     $('perf-state').replaceChildren(emptyState(t('settings.performance.error', { error }), loadPerf));
@@ -5092,14 +5891,46 @@ function savePerf() {
     }
   }, PERF_SAVE_MS);
 }
-for (const radio of settingsDialog.querySelectorAll('[name="perf-mode"]')) {
+for (const radio of perfRadios) {
   radio.onchange = () => {
-    if (radio.value === 'custom' && !perfCustom) {
-      const { cpu, ram, gpu, parallel } = perf.presets[perf.mode];
-      perfCustom = { cpu, ram, gpu, parallel };
-    }
+    perfEditing = false;
     drawPerf();
     savePerf();
+  };
+}
+$('perf-adjust').onclick = () => {
+  const mode = perfMode();
+  perfEditing = !perfEditing;
+  if (!perfEditing) return drawPerf();
+  if (mode !== 'custom') {
+    if (!perfCustom) {
+      const { cpu, ram, gpu, parallel } = perf.presets[mode];
+      perfCustom = { cpu, ram, gpu, parallel };
+    }
+    for (const radio of perfRadios) radio.checked = false;
+    savePerf();
+  }
+  drawPerf();
+  perfInputs[0].select();
+};
+for (const input of perfInputs) {
+  const { field } = input.dataset;
+  const [min, max] = [Number(input.min), Number(input.max)];
+  input.oninput = () => {
+    const value = input.valueAsNumber;
+    if (!perfEditing || !Number.isInteger(value) || value < min || value > max) return;
+    perfCustom[field] = value;
+    savePerf();
+  };
+  // Leaving the field brings an empty or out-of-range value back into range.
+  input.onchange = () => {
+    if (!perfEditing) return;
+    const value = input.valueAsNumber;
+    if (!Number.isNaN(value)) {
+      perfCustom[field] = Math.min(max, Math.max(min, Math.round(value)));
+      savePerf();
+    }
+    drawPerf();
   };
 }
 $('perf-idle').onchange = async ({ target }) => {
@@ -5133,7 +5964,7 @@ async function askPerf(profile) {
   const { mode, custom, reason } = reply.suggestion;
   const budget = mode === 'custom' ? custom : perf.presets[mode];
   const cancel = node('button', 'btn', t('common.cancel'));
-  const apply = node('button', 'btn btn--primary', t('common.apply'));
+  const apply = node('button', 'btn btn--accent', t('common.apply'));
   cancel.type = apply.type = 'button';
   cancel.onclick = () => {
     perfSuggestion.hidden = true;
@@ -5206,6 +6037,9 @@ function updateExternalCount() {
 
 async function openSettings(section = localStorage.getItem('settingsSection')) {
   const group = section;
+  settingsSearch.value = '';
+  searchedLoaded.clear();
+  clearSettingsFilter();
   section = showSettingsSection(section);
   $('settings-confirm-close').checked = confirmsClose();
   $('settings-always-trust').checked = alwaysTrusts();
@@ -5226,18 +6060,19 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-handoff-mode').value = handoffMode();
   $('settings-handoff-auto').checked = handoffAuto();
   $('settings-handoff-delay').value = handoffDelay();
-  $('settings-handoff-delay').disabled = !handoffAuto();
+  syncHandoffDelay();
   $('settings-handoff-note').checked = handoffNotes();
   $('settings-accent').querySelector(`[value="${accentHue()}"]`).checked = true;
   $('settings-tooltips').value = tooltipPlacement();
   $('settings-reopen').checked = reopensChats();
   $('settings-recorder').checked = recorderOn();
   $('settings-volume').value = notifyVolume();
-  $('settings-volume-value').value = t('common.percent', { percent: notifyVolume() });
+  drawSettingsVolume($('settings-volume'));
   $('settings-group-limit').value = groupLimit();
   $('settings-sidebar-days').value = sidebarDays();
   $('settings-debug').checked = localStorage.getItem('debugLog') === 'true';
   debugConsole.replaceChildren();
+  debugConsole.dataset.empty = t('settings.debug.empty');
   showDebugLines(await deck.debugLines());
   if (!settingsDialog.open) {
     settingsDialog.showModal();
@@ -5256,12 +6091,18 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
 // Settings > Debug: the console shows debug.rs's last lines and follows new ones while the dialog is open.
 function showDebugLines(lines) {
   const atEnd = debugConsole.scrollHeight - debugConsole.scrollTop - debugConsole.clientHeight < 24;
-  debugConsole.append(...lines.map((line) => `${line}
-`));
+  for (const line of lines) {
+    const entry = node('span');
+    const [time, body] = /^(\S+)(\s.*)$/.exec(line)?.slice(1) ?? ['', line];
+    if (time) entry.append(node('span', 't', time));
+    entry.append(body, '\n');
+    debugConsole.append(entry);
+  }
   while (debugConsole.childNodes.length > DEBUG_KEEP) debugConsole.firstChild.remove();
+  const count = debugConsole.childNodes.length;
+  $('debug-count').textContent = t('settings.debug.lines', { count: count.toLocaleString(currentLanguage()) });
   if (atEnd) debugConsole.scrollTop = debugConsole.scrollHeight;
 }
-const activityLine = ({ at, kind, text }) => `${new Date(at).toLocaleString()}  ${kind}  ${text}\n`;
 let pendingActivity = null;
 
 async function loadActivity() {
@@ -5293,11 +6134,20 @@ $('activity-retry').onclick = loadActivity;
 
 function showActivity(entries) {
   const activityLog = $('activity-log');
-  const atEnd = activityLog.scrollHeight - activityLog.scrollTop - activityLog.clientHeight < 24;
-  activityLog.append(...entries.map(activityLine));
+  for (const { at, kind, text } of entries) {
+    const date = new Date(at);
+    const time = node('time', '', date.toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+    time.dataset.tip = date.toLocaleString(currentLanguage());
+    const symbol = { account: 'user', plugin: 'puzzle', mcp: 'plug', clean: 'check', states: 'alert' }[kind] ?? 'activity';
+    const row = node('li');
+    const marker = icon(symbol);
+    if (kind === 'plugin' || kind === 'clean') marker.classList.add('ok');
+    if (kind === 'mcp' || kind === 'states') marker.classList.add('warn');
+    row.append(time, marker, node('span', '', text));
+    activityLog.prepend(row);
+  }
   activityLog.hidden = !activityLog.hasChildNodes();
   $('activity-state').hidden = !activityLog.hidden && $('activity-retry').hidden;
-  if (atEnd) activityLog.scrollTop = activityLog.scrollHeight;
 }
 deck.onDebugLine((line) => {
   if ($('settings-dialog').open) showDebugLines([line]);
@@ -5323,6 +6173,7 @@ $('debug-reveal').onclick = () => deck.debugReveal();
 $('debug-clear').onclick = () => {
   deck.debugClear();
   debugConsole.replaceChildren();
+  showDebugLines([]);
 };
 const describe = (node) => (node instanceof Element ? `${node.localName}${node.id ? `#${node.id}` : ''}${[...node.classList].map((name) => `.${name}`).join('')}` : '');
 // A click names the element that got it and its parents, so a control that ignores clicks shows what covers it.
@@ -5331,6 +6182,15 @@ document.addEventListener('pointerdown', (event) => {
 }, true);
 window.addEventListener('error', (event) => deck.debugLog('error', `${event.message} at ${event.filename}:${event.lineno}:${event.colno}`));
 window.addEventListener('unhandledrejection', (event) => deck.debugLog('error', `unhandled rejection: ${event.reason?.stack ?? event.reason}`));
+for (const button of settingsDialog.querySelectorAll('.step [data-step]')) {
+  button.onclick = () => {
+    const input = button.closest('.field').querySelector('input');
+    if (input.disabled) return;
+    if (button.dataset.step === '1') input.stepUp();
+    else input.stepDown();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+}
 $('settings-group-limit').onchange = (event) => {
   const value = Number(event.target.value);
   if (!Number.isInteger(value) || value < 1 || value > 500) {
@@ -5346,9 +6206,14 @@ $('settings-sidebar-days').onchange = (event) => {
   loadSidebar();
 };
 $('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
+function syncHandoffDelay() {
+  for (const control of $('settings-handoff-delay').closest('.field').querySelectorAll('input, button')) {
+    control.disabled = !handoffAuto();
+  }
+}
 $('settings-handoff-auto').onchange = (event) => {
   localStorage.setItem('handoffAuto', event.target.checked);
-  $('settings-handoff-delay').disabled = !event.target.checked;
+  syncHandoffDelay();
 };
 $('settings-handoff-delay').onchange = (event) => {
   const value = Number(event.target.value);
@@ -5390,14 +6255,40 @@ const MCP_RECOMMENDED = [
   { name: 'asana', transport: 'sse', target: 'https://mcp.asana.com/sse' },
 ];
 
+// The last good listing of each scope stays after the 30 s cache lapses or a change clears it: it shows at once and a fresh one replaces it.
+// The global one also survives a restart.
+const mcpLast = new Map();
+const MCP_STORED = 'mcpGlobalList';
+
 function fetchMcp(scope, maxAge) {
   const key = mcpKey(scope);
   const known = mcpCache.get(key);
   if (known && Date.now() - known.at < maxAge) return known.pending;
   const pending = deck.mcpList(scope).catch((error) => ({ error: String(error) }));
   mcpCache.set(key, { pending, at: Date.now() });
-  pending.then((result) => { if (result?.error && mcpCache.get(key)?.pending === pending) mcpCache.delete(key); });
+  pending.then((result) => {
+    if (result?.error) {
+      if (mcpCache.get(key)?.pending === pending) mcpCache.delete(key);
+      return;
+    }
+    mcpRemember(scope, result);
+  });
   return pending;
+}
+
+function mcpRemember(scope, result) {
+  mcpLast.set(mcpKey(scope), result);
+  if (!scope.global) return;
+  try { localStorage.setItem(MCP_STORED, JSON.stringify(result)); } catch { /* the stored copy is only a head start */ }
+}
+
+function mcpKnown(scope) {
+  const last = mcpLast.get(mcpKey(scope));
+  if (last || !scope.global) return last ?? null;
+  try {
+    const stored = JSON.parse(localStorage.getItem(MCP_STORED));
+    return Array.isArray(stored?.servers) ? stored : null;
+  } catch { return null; }
 }
 
 // "√ Connected" or "✗ Failed to connect - ECONNREFUSED…": the words without the mark, and their first part.
@@ -5407,57 +6298,110 @@ function mcpStatus(status) {
 }
 
 // Checked means on in the chats this dialog applies to.
+// A server's name as rows show it: without the plugin: or claude.ai prefix, which the row names as its source.
+const mcpLabel = (name) => name.replace(/^plugin:[^:]+:/, '').replace(/^claude\.ai /, '');
+const mcpSource = (name) => name.match(/^plugin:([^:]+):/)?.[1] ?? (/^claude\.ai /.test(name) ? 'claude.ai' : '');
+
+function mcpEntry(name, badge, full = name) {
+  const item = node('div', 'ent ent--plain');
+  const text = node('div', 'ent__text');
+  const title = node('span', 'ent__name');
+  const label = node('span', '', name);
+  if (full !== name) label.dataset.tip = full;
+  title.append(label);
+  if (badge) title.append(node('span', 'badge badge--muted', badge));
+  const sub = node('span', 'ent__sub');
+  const controls = node('div', 'ent__ctl');
+  text.append(title, sub);
+  item.append(text, controls);
+  return { item, sub, controls };
+}
+
 function mcpRow(row) {
-  const item = node('div', 'row row--interactive');
-  const label = node('label', 'row__main organize__check');
-  const controls = node('div', 'row__controls');
-  const input = document.createElement('input');
+  const name = mcpLabel(row.name);
+  const { item, sub, controls } = mcpEntry(name, row.badge, row.name);
+  const input = node('input', 'switch');
   input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
+  input.setAttribute('aria-label', name);
   input.checked = row.checked;
   input.dataset.name = row.name;
-  // Frugal's own servers are always on: the Deck delegates through them.
-  if (row.name.startsWith('plugin:frugal:')) {
-    input.checked = input.disabled = true;
-    item.dataset.tip = t('mcp.frugal.always-tip');
-  }
   if (row.deck) input.dataset.deck = '1';
-  label.append(input, node('span', 'row__name', row.name));
-  item.append(label, controls);
-  if (row.status) {
-    const status = node('span', 'row__meta', row.status);
-    status.title = row.title ?? row.status;
-    controls.append(status);
+  const frugal = row.name.startsWith('plugin:frugal:');
+  const status = row.status ? node('span', '', row.status) : null;
+  if (status) {
+    status.dataset.tip = row.title ?? row.status;
+    sub.append(status);
   }
+  if (frugal) sub.append(`· ${t('mcp.frugal.about')}`);
+  else if (row.note) sub.append(`· ${row.note}`);
+  if (row.path) {
+    const path = node('span', 'path', row.path);
+    path.dataset.tip = row.path;
+    sub.append('·', path);
+  }
+  let signIn = null;
   if (row.signIn) {
-    const button = node('button', 'btn btn--bar', row.signIn);
-    button.type = 'button';
-    button.dataset.tip = row.signInOn.length ? t('mcp.sign-in.accounts-tip', { accounts: row.signInOn.join(', ') }) : t('mcp.sign-in.shared-tip');
-    button.onclick = () => openMcpLogin(row);
-    controls.append(button);
+    signIn = node('button', row.signInAccent ? 'btn btn--accent' : 'btn', row.signIn);
+    signIn.type = 'button';
+    signIn.dataset.tip = row.signInOn.length ? t('mcp.sign-in.accounts-tip', { accounts: row.signInOn.join(', ') }) : t('mcp.sign-in.shared-tip');
+    signIn.onclick = () => openMcpLogin(row);
+    controls.append(signIn);
   }
+  let access = null;
   if (row.access) {
-    const state = accessState(row);
+    const state = access = accessState(row);
     mcpAccess.set(row.name, state);
-    const button = node('button', 'btn btn--bar');
-    button.type = 'button';
-    button.setAttribute('aria-haspopup', 'dialog');
-    button.dataset.tip = row.delegable ? t('mcp.access.kinds-tip') : t('mcp.access.chat-tip');
-    button.onclick = () => openAccess(state);
-    state.button = button;
-    drawAccessButton(state);
-    controls.append(button);
+    state.select = accessSelect(state, t('mcp.access.title', { name }));
+    state.button = state.select;
+    controls.append(state.select);
+    // The delegate kinds and the move to the Deck have no room in the row; this opens them.
+    if (state.kinds || row.import || row.everywhere) {
+      const more = node('button', 'btn btn--icon btn--ghost');
+      more.type = 'button';
+      more.setAttribute('aria-haspopup', 'dialog');
+      more.setAttribute('aria-label', t('mcp.access.kinds-tip'));
+      more.dataset.tip = row.delegable ? t('mcp.access.kinds-tip') : t('mcp.access.chat-tip');
+      more.append(icon('settings'));
+      more.onclick = () => openAccess(state);
+      state.button = more;
+      controls.append(more);
+    }
   }
+  // Frugal's own servers are always on: the Deck delegates through them.
+  if (frugal) {
+    input.checked = input.disabled = input.hidden = true;
+    item.dataset.tip = t('mcp.frugal.always-tip');
+    const locked = node('span', 'status lockd');
+    locked.innerHTML = '<svg class="icon icon--sm" aria-hidden="true"><use href="#i-lock"/></svg>';
+    locked.append(t('mcp.frugal.always'));
+    controls.append(locked);
+  }
+  controls.append(input);
   if (row.removable) {
-    const button = node('button', 'btn btn--bar btn--icon');
+    const button = node('button', 'btn btn--icon btn--ghost');
     button.type = 'button';
-    button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>';
-    button.setAttribute('aria-label', t('prompt.remove-file', { name: row.name }));
+    button.append(icon('trash'));
+    button.setAttribute('aria-label', t('prompt.remove-file', { name }));
     button.dataset.tip = row.deck
       ? t('mcp.remove.deck-tip')
       : t('mcp.remove.accounts-tip', { accounts: row.accounts.join(', ') });
     button.onclick = () => removeMcp(row, button);
     controls.append(button);
   }
+  // An off server waits: its access is disabled, and a Deck server says Off and hides Sign in. A toggle or a reverted save ('input') syncs it.
+  const sync = () => {
+    if (access) access.select.disabled = !input.checked;
+    if (!row.deck) return;
+    if (signIn) signIn.hidden = !input.checked;
+    if (!status) return;
+    const tone = input.checked ? row.tone : 'off';
+    status.className = tone ? `dot dot--${tone}` : 'dot';
+    status.textContent = input.checked ? row.status : t('mcp.status.off');
+  };
+  if (status) status.className = row.tone ? `dot dot--${row.tone}` : 'dot';
+  input.addEventListener('input', sync);
+  sync();
   return item;
 }
 
@@ -5473,9 +6417,35 @@ function accessState(row) {
   return { row, ids, off: new Set((mcpShown.accountsOff?.[row.name] ?? []).filter((id) => ids.includes(id))), mode, kinds, button: null };
 }
 
+// The select shows the mode; changing it saves at once, and a failed save puts the previous choice back.
+function accessSelect(state, label) {
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', label);
+  const shown = document.createElement('button');
+  shown.append(document.createElement('selectedcontent'));
+  select.append(shown);
+  for (const mode of ['checked', 'auto', 'delegates']) {
+    const option = new Option('', mode);
+    const body = node('span', 'opt', t(`mcp.access.${mode}.label`));
+    body.append(node('small', '', t(`mcp.access.${mode}.hint`)));
+    option.append(body);
+    select.append(option);
+  }
+  select.value = state.mode;
+  select.onchange = () => {
+    const previous = state.mode;
+    const next = select.value;
+    state.mode = next;
+    saveMcp('mcp-error', () => {
+      if (state.mode !== next) return;
+      state.mode = select.value = previous;
+    });
+  };
+  return select;
+}
+
 function drawAccessButton(state) {
-  state.button.textContent = MCP_MODES[state.mode];
-  state.button.toggleAttribute('data-mode', state.mode !== 'checked');
+  state.select.value = state.mode;
 }
 
 function openAccess(state) {
@@ -5565,7 +6535,7 @@ async function removeMcp(row, button) {
     return;
   }
   message.textContent = t('mcp.remove.done', { name: row.name });
-  button.closest('.row').remove();
+  button.closest('.ent').remove();
   mcpAccess.delete(row.name);
   refreshMcp();
 }
@@ -5635,50 +6605,76 @@ deck.onExit((id, code) => { if (mcpLogin?.id === id && code === 0) closeMcpLogin
 $('mcp-login-account').onchange = startMcpLogin;
 $('mcp-login-close').onclick = closeMcpLogin;
 
-// A server the backup holds that is gone from its account, folder or the Deck; Restore puts its saved config back.
+// A server the backup holds that is gone from its account, folder or the Deck. Restore puts its saved config back; Delete erases it for good.
 function removedRow(entry) {
-  const row = node('div', 'row');
-  const main = node('div', 'row__main');
-  const controls = node('div', 'row__controls');
+  const { item: row, sub, controls } = mcpEntry(mcpLabel(entry.name), undefined, entry.name);
   const where = entry.folder ? t('mcp.removed.location', { account: entry.account, folder: entry.folder }) : entry.account;
-  const status = node('span', 'row__meta', where);
-  status.title = t('mcp.removed.location-tip', { target: entry.target, where });
-  const button = node('button', 'btn btn--bar', t('common.restore'));
-  button.type = 'button';
-  button.onclick = async () => {
-    button.disabled = true;
+  const status = node('span', '', where);
+  status.dataset.tip = t('mcp.removed.location-tip', { target: entry.target, where });
+  sub.append(status);
+  const message = (text, failed = false) => {
+    $('mcp-error').hidden = false;
+    showStatus('mcp-error', text, failed);
+  };
+  const restore = node('button', 'btn', t('common.restore'));
+  restore.type = 'button';
+  restore.dataset.tip = t('mcp.removed.hint');
+  const forget = node('button', 'btn btn--ghost', t('common.delete'));
+  forget.type = 'button';
+  forget.setAttribute('aria-label', t('mcp.delete.title', { name: entry.name }));
+  // The listing kept for the next visit drops the entry too.
+  const gone = (restored) => {
+    mcpCache.clear();
+    if (mcpShown?.removed) mcpShown.removed = mcpShown.removed.filter((each) => each !== entry);
+    if (mcpShown && !restored) mcpRemember(mcpScope, mcpShown);
+    row.remove();
+    countMcp();
+  };
+  restore.onclick = async () => {
+    restore.disabled = forget.disabled = true;
     const result = await deck.mcpRestore(entry.owner, entry.place, entry.name).catch((error) => ({ error: String(error) }));
-    const message = $('mcp-error');
-    message.hidden = false;
     if (result?.error) {
-      message.textContent = result.error;
-      button.disabled = false;
+      message(result.error, true);
+      restore.disabled = forget.disabled = false;
       return;
     }
-    message.textContent = t('mcp.removed.restored', { name: entry.name, where });
-    mcpCache.clear();
-    row.remove();
+    message(t('mcp.removed.restored', { name: entry.name, where }));
+    gone(true);
+    refreshMcp();
   };
-  main.append(node('span', 'row__name', entry.name));
-  controls.append(status, button);
-  row.append(main, controls);
+  forget.onclick = async () => {
+    if (!await askConfirm(t('mcp.delete.title', { name: entry.name }), t('mcp.delete.text'), t('mcp.delete.action'), true)) return;
+    restore.disabled = forget.disabled = true;
+    const result = await deck.mcpDelete(entry.owner, entry.place, entry.name).catch((error) => ({ error: String(error) }));
+    if (result?.error) {
+      message(result.error, true);
+      restore.disabled = forget.disabled = false;
+      return;
+    }
+    message(t('mcp.delete.done', { name: entry.name }));
+    gone();
+  };
+  controls.append(restore, forget);
   return row;
 }
 
-function mcpSection(title, rows, empty) {
-  const section = node('section', 'mcp__section');
-  section.append(node('h4', 'dialog__section', title));
-  if (rows.length) section.append(...rows.map(mcpRow));
-  else section.append(node('p', 'mcp__empty', empty));
-  return section;
+function mcpGroup(title, rows, empty = '') {
+  const group = node('div', 'group');
+  const list = node('div', 'group__rows');
+  list.append(...(rows.length ? rows.map(mcpRow) : [node('p', 'mcp__empty', empty)]));
+  group.append(node('h3', 'group__title', title), list);
+  return group;
 }
 
 // `claude mcp list` never sees Deck servers: they reach chats through --mcp-config, so only /mcp checks or signs them in.
 // Signed in: an account holds a live token for it, and every account shares it. Needs sign-in: a chat was asked to sign in and no token came since.
 function deckRow(name, config, checked, signedIn, needsAuth) {
   const remote = config.type !== 'stdio';
-  return { name, deck: true, checked, status: remote ? (needsAuth ? t('mcp.status.needs-sign-in') : signedIn ? t('mcp.status.signed-in') : t('mcp.status.checked')) : t('mcp.status.local'), title: remote ? config.url : undefined,
-    signIn: remote && !signedIn ? t('account.steps.sign-in') : null, signInOn: [], removable: true, access: !name.startsWith('plugin:frugal:'), delegable: true };
+  const badge = { stdio: 'stdio', sse: 'SSE' }[config.type] ?? 'HTTP';
+  const path = config.url ?? [config.command, ...(config.args ?? [])].filter(Boolean).join(' ');
+  const tone = remote && needsAuth ? 'warn' : remote && signedIn ? 'ok' : null;
+  return { name, deck: true, checked, badge, path, tone, status: remote ? (needsAuth ? t('mcp.status.needs-sign-in') : signedIn ? t('mcp.status.signed-in') : t('mcp.status.checked')) : t('mcp.status.local'), title: remote ? config.url : undefined,
+    signIn: remote && !signedIn ? t('account.steps.sign-in') : null, signInAccent: true, signInOn: [], removable: true, access: !name.startsWith('plugin:frugal:'), delegable: true };
 }
 
 function drawMcp(result) {
@@ -5715,40 +6711,54 @@ function drawMcp(result) {
     const everywhere = /^claude\.ai /.test(name) && /^https?:\/\/\S+$/.test(target) && copy && !result.deck?.[copy] && accounts.length < result.accounts
       ? { name: copy, transport, target } : null;
     const connected = /^connected$/i.test(short);
-    return { name, accounts, status: withAccounts(short), title: t('mcp.status.details', { status: withAccounts(full), target, accounts: accounts.join(', ') }), checked: checked(name),
-      connected, removable: own, access: !name.startsWith('plugin:frugal:'), delegable: own, accountIds, everywhere, import: portable ? { name, transport, target } : null, signIn: connected ? null : /auth/i.test(full) ? t('account.steps.sign-in') : t('mcp.reconnect'),
+    const auth = !connected && /auth/i.test(full);
+    const tone = connected ? 'ok' : auth ? 'warn' : 'bad';
+    return { name, accounts, tone, status: withAccounts(short), title: t('mcp.status.details', { status: withAccounts(full), target, accounts: accounts.join(', ') }), checked: checked(name),
+      connected, auth, source: mcpSource(name), removable: own, access: !name.startsWith('plugin:frugal:'), delegable: own, accountIds, everywhere, import: portable ? { name, transport, target } : null, signIn: connected ? null : /auth/i.test(full) ? t('account.steps.sign-in') : t('mcp.reconnect'), signInAccent: /auth/i.test(full),
       signInOn: failingAccounts.length ? failingAccounts : accounts };
   });
   const listed = new Set([...rows.map((row) => row.name), ...deckServers.map(([name]) => name), ...moved]);
   const gone = new Set((result.removed ?? []).map((entry) => entry.name));
   for (const name of new Set([...global, ...on, ...off])) if (!listed.has(name) && !gone.has(name)) rows.push({ name, status: t('mcp.status.not-listed'), checked: checked(name), connected: true, access: !name.startsWith('plugin:frugal:') });
   const frugal = (row) => row.name.startsWith('plugin:frugal:');
-  const sections = [
-    ...(rows.some(frugal) ? [mcpSection(t('mcp.frugal.title'), rows.filter(frugal), '')] : []),
-    mcpSection(t('mcp.account-servers.title'), rows.filter((row) => row.connected && !frugal(row)), t('mcp.account-servers.empty')),
-    Object.assign(mcpSection(t('mcp.deck-servers.title'), deckServers.map(([name, config]) => deckRow(name, config, checked(name), (result.signedIn ?? []).includes(name), (result.needsAuth ?? []).includes(name))), t('mcp.deck-servers.empty')), { id: 'mcp-deck' }),
-  ];
-  list.replaceChildren(...sections);
-  // Not connected and Removed get their own sections, shown in the nav only when they hold something.
-  const failing = rows.filter((row) => !row.connected && !frugal(row));
+  // Grouped as the preview does: Frugal's own, each account's, then the Deck's, which reach every account.
+  // One waiting for a sign-in stays in its account's group with its Sign in button; only failures go to Not connected.
+  const owners = new Map();
+  for (const row of rows.filter((each) => (each.connected || each.auth) && !frugal(each))) {
+    const owner = row.accounts?.[0] ?? '';
+    row.note = [row.source, row.accounts?.length > 1 ? t('mcp.also-in', { accounts: row.accounts.slice(1).join(', ') }) : ''].filter(Boolean).join(' · ');
+    owners.set(owner, [...(owners.get(owner) ?? []), row]);
+  }
+  const deckGroup = mcpGroup(t('mcp.group.deck'), deckServers.map(([name, config]) => deckRow(name, config, checked(name), (result.signedIn ?? []).includes(name), (result.needsAuth ?? []).includes(name))), t('mcp.deck-servers.none'));
+  deckGroup.id = 'mcp-deck';
+  list.replaceChildren(
+    ...(rows.some(frugal) ? [mcpGroup(t('mcp.frugal.title'), rows.filter(frugal))] : []),
+    ...[...owners].map(([owner, group]) => mcpGroup(owner ? t('mcp.group.account', { name: owner }) : t('mcp.account-servers.title'), group)),
+    deckGroup,
+  );
+  // Not connected and Removed are their own tabs; the folder dialog shows its tab only when it holds something.
+  const failing = rows.filter((row) => !row.connected && !row.auth && !frugal(row));
   const removed = result.removed ?? [];
-  $('mcp-failing').replaceChildren(...failing.map(mcpRow));
-  $('mcp-removed').replaceChildren(...removed.map(removedRow));
+  const fill = (id, entries, empty) => $(id).replaceChildren(...(entries.length ? entries : [node('p', 'mcp__empty', empty)]));
+  fill('mcp-failing', failing.map(mcpRow), t('mcp.failing.empty'));
+  fill('mcp-removed', removed.map(removedRow), t('mcp.removed.empty'));
+  mcpEmpty.failing = !failing.length;
+  mcpEmpty.removed = !removed.length;
   for (const [tab, count] of [['mcp-tab-failing', failing.length], ['mcp-tab-removed', removed.length]]) {
     $(tab).hidden = !count;
     $(tab).querySelector('.settings__count').textContent = count;
   }
-  if (mcpScope?.global || $('mcp-dialog').querySelector('.settings__tab[aria-current][hidden]')) showMcpSection('servers');
+  countMcp();
+  $('mcp-new-add').disabled = false;
+  showMcpSection(mcpPanel);
   const names = [...rows.map((row) => row.name), ...deckServers.map(([name]) => name)].map((name) => name.toLowerCase());
   drawMcpSuggestions(MCP_RECOMMENDED.filter((server) => !names.some((name) => name.includes(server.name))));
 }
 
 function drawMcpSuggestions(servers) {
   const chip = (label, onclick) => {
-    const button = node('button', 'btn btn--bar');
+    const button = node('button', '', label);
     button.type = 'button';
-    button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>';
-    button.append(label);
     button.onclick = onclick;
     return button;
   };
@@ -5757,17 +6767,36 @@ function drawMcpSuggestions(servers) {
     button.dataset.tip = server.target;
     button.dataset.name = server.name;
     return button;
-  }), chip(t('mcp.add.custom'), () => showMcpForm({ name: '', transport: 'http', target: '' })));
-  $('mcp-add-section').hidden = false;
+  }));
+  $('mcp-add-section').hidden = !servers.length;
 }
 
-// Global servers show stacked in Settings > MCP servers; a folder, group or workspace borrows the same body in its own dialog.
-const mcpBody = $('mcp-dialog').querySelector('.settings__body');
+// Global servers show in Settings > MCP servers, one panel per segmented tab; a folder, group or workspace borrows the same panels in its own dialog.
+const mcpBody = $('mcp-body');
 const mcpFooter = $('mcp-dialog').querySelector('.settings__footer');
 const mcpOpen = () => (mcpScope?.global ? settingsDialog : $('mcp-dialog')).open;
+// In Settings the segmented tabs pick the panel; a search shows them all, so it can match any.
+let mcpPanel = 'servers';
+const mcpEmpty = { failing: true, removed: true };
+const mcpViews = [...$('mcp-seg').querySelectorAll('input')];
 function showMcpSection(name) {
-  if (!mcpScope?.global) return showSection($('mcp-dialog'), name);
-  for (const section of mcpBody.children) section.hidden = Boolean($(`mcp-tab-${section.dataset.section}`)?.hidden);
+  const global = Boolean(mcpScope?.global);
+  mcpPanel = !global && mcpEmpty[name] ? 'servers' : name;
+  const searching = global && Boolean(settingsSearch.value.trim());
+  for (const panel of mcpBody.children) panel.hidden = searching ? Boolean(mcpEmpty[panel.dataset.panel]) : panel.dataset.panel !== mcpPanel;
+  for (const radio of mcpViews) radio.checked = radio.value === mcpPanel;
+  for (const tab of $('mcp-dialog').querySelectorAll('.settings__tab')) {
+    if (tab.dataset.section === mcpPanel) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  $('mcp-seg').hidden = searching;
+}
+$('mcp-seg').onchange = ({ target }) => showMcpSection(target.value);
+function countMcp() {
+  for (const radio of mcpViews.slice(0, 3)) {
+    const entries = $(radio.value === 'servers' ? 'mcp-list' : `mcp-${radio.value}`).querySelectorAll('.ent');
+    radio.parentElement.querySelector('.n').textContent = mcpShown ? entries.length : '';
+  }
 }
 
 async function openMcpDialog(scope) {
@@ -5778,8 +6807,6 @@ async function openMcpDialog(scope) {
   $('mcp-folder').textContent = $('mcp-folder').title = scope.global ? t('mcp.scope.all') : scope.workspace ?? groupLabel(scope.group) ?? scope.folder;
   (scope.global ? $('settings-mcp') : $('mcp-dialog').querySelector('.settings__pane')).append(mcpBody, mcpFooter);
   mcpAccess.clear();
-  for (const id of ['mcp-failing', 'mcp-removed']) $(id).replaceChildren();
-  $('mcp-tab-failing').hidden = $('mcp-tab-removed').hidden = true;
   showMcpSection('servers');
   const signIn = t('mcp.scope.sign-in');
   $('mcp-note').textContent = scope.global
@@ -5787,37 +6814,45 @@ async function openMcpDialog(scope) {
     : scope.workspace ? t('mcp.scope.workspace-note', { signIn })
     : scope.group ? t('mcp.scope.group-note', { signIn })
     : t('mcp.scope.folder-note', { signIn });
+  $('mcp-note').hidden = Boolean(scope.global);
   $('mcp-add-section').hidden = true;
-  $('mcp-new').hidden = true;
+  $('mcp-new-add').disabled = true;
+  showMcpForm({ name: '', transport: 'http', target: '' }, false);
   $('mcp-task').value = '';
   $('mcp-ask').value = '';
   syncMcpAsk();
-  $('mcp-list').replaceChildren(emptyState(t('common.loading')));
   $('mcp-error').hidden = true;
+  // The last listing shows at once and a fresh one replaces it when it arrives; only a first visit shows the loading state.
+  const cached = mcpKnown(scope);
+  if (cached) drawMcp(cached);
+  else {
+    for (const id of ['mcp-failing', 'mcp-removed']) $(id).replaceChildren();
+    $('mcp-tab-failing').hidden = $('mcp-tab-removed').hidden = true;
+    mcpEmpty.failing = mcpEmpty.removed = true;
+    $('mcp-list').replaceChildren(emptyState(t('common.loading')));
+    countMcp();
+  }
   if (!scope.global) $('mcp-dialog').showModal();
   const saving = mcpSaving;
-  const known = mcpCache.get(mcpKey(scope));
-  const fresh = fetchMcp(scope, 30_000);
-  if (known && known.pending !== fresh) {
-    const cached = await known.pending;
-    if (mcpScope === scope && mcpSaving === saving && !cached?.error) drawMcp(cached);
-  }
-  const result = await fresh;
-  if (mcpScope === scope && mcpSaving === saving) drawMcp(result);
+  const result = await fetchMcp(scope, 30_000);
+  if (mcpScope !== scope || mcpSaving !== saving) return;
+  if (!cached || !result?.error) {
+    if (!cached || JSON.stringify(result) !== JSON.stringify(cached)) drawMcp(result);
+  } else showStatus('mcp-error', result.error, true);
 }
 
 function syncMcpTarget() {
   const stdio = $('mcp-new-transport').value === 'stdio';
-  $('mcp-new-target-label').textContent = stdio ? t('task.command') : t('mcp.add.url');
+  $('mcp-new-target').setAttribute('aria-label', stdio ? t('task.command') : t('mcp.add.url'));
   $('mcp-new-target').placeholder = stdio ? t('mcp.add.command-placeholder') : t('mcp.add.url-placeholder');
 }
 
-function showMcpForm(server) {
+function showMcpForm(server, open = true) {
   $('mcp-new-name').value = server.name;
   $('mcp-new-transport').value = server.transport;
   $('mcp-new-target').value = server.target;
   syncMcpTarget();
-  $('mcp-new').hidden = false;
+  if (!open) return;
   showMcpSection('add');
   (server.name ? $('mcp-new-add') : $('mcp-new-name')).focus();
 }
@@ -5825,7 +6860,11 @@ function showMcpForm(server) {
 mcpBody.onchange = ({ target }) => {
   if (!target.matches('input[data-name]')) return;
   const checked = target.checked;
-  saveMcp('mcp-error', () => { if (target.checked === checked) target.checked = !checked; });
+  saveMcp('mcp-error', () => {
+    if (target.checked !== checked) return;
+    target.checked = !checked;
+    target.dispatchEvent(new Event('input'));
+  });
 };
 // One Haiku request at low effort, as mcp_from_prompt in organizer.rs sends it: ~1,400 tokens of overhead, ~110 of instructions, ~80 out, plus the description.
 const mcpAskTokens = (text) => 1590 + Math.ceil(text.length / 4);
@@ -5859,7 +6898,6 @@ $('mcp-ask-run').onclick = async () => {
   $('mcp-ask-cost').textContent = server.note || t('mcp.add.check-target');
 };
 $('mcp-new-transport').onchange = syncMcpTarget;
-$('mcp-new-cancel').onclick = () => { $('mcp-new').hidden = true; };
 $('mcp-new-add').onclick = async () => {
   const scope = mcpScope;
   if (!scope) return;
@@ -5870,16 +6908,21 @@ $('mcp-new-add').onclick = async () => {
   message.hidden = false;
   if (result?.error) { message.textContent = result.error; return; }
   mcpCache.clear();
-  $('mcp-new').hidden = true;
-  const section = $('mcp-deck');
+  showMcpForm({ name: '', transport: 'http', target: '' }, false);
+  const section = $('mcp-deck')?.querySelector('.group__rows');
   section?.querySelector('.mcp__empty')?.remove();
-  for (const input of mcpBody.querySelectorAll(`input[data-name="${CSS.escape(server.name)}"]`)) input.closest('.row').remove();
-  const row = mcpRow(deckRow(server.name, server.transport === 'stdio' ? { type: 'stdio' } : { url: server.target }, true));
+  for (const input of mcpBody.querySelectorAll(`input[data-name="${CSS.escape(server.name)}"]`)) input.closest('.ent').remove();
+  const row = mcpRow(deckRow(server.name, server.transport === 'stdio' ? { type: 'stdio', command: server.target } : { type: server.transport, url: server.target }, true));
   section?.append(row);
+  countMcp();
   showMcpSection('servers');
   $('mcp-suggest').querySelector(`[data-name="${CSS.escape(server.name)}"]`)?.remove();
   // On here at once; a failed save leaves it in the Deck, unchecked.
-  saveMcp('mcp-error', () => { row.querySelector('input').checked = false; }, t('mcp.add.added', { name: server.name }));
+  saveMcp('mcp-error', () => {
+    const input = row.querySelector('input');
+    input.checked = false;
+    input.dispatchEvent(new Event('input'));
+  }, t('mcp.add.added', { name: server.name }));
 };
 function saveMcp(status, revert, text = t('common.saved')) {
   mcpSaving = mcpSaving.then(() => writeMcp().catch(String)).then((error) => {
@@ -5891,7 +6934,7 @@ function saveMcp(status, revert, text = t('common.saved')) {
 async function writeMcp() {
   if (!mcpScope || !mcpShown) return null;
   // Only the difference from the global list is kept, and names this list did not show stay as they were.
-  const inputs = [...mcpBody.querySelectorAll('.row input[data-name]')];
+  const inputs = [...mcpBody.querySelectorAll('.ent input[data-name]')];
   const shown = new Set(inputs.map((input) => input.dataset.name));
   const kept = (names) => new Set((names ?? []).filter((name) => !shown.has(name)));
   const global = new Set(mcpShown.global ?? []);
@@ -5915,6 +6958,22 @@ async function writeMcp() {
   }
   const applied = Object.keys(access).length ? await deck.mcpAccessSet(access).catch((error) => ({ error: String(error) })) : null;
   if (applied?.error) return applied.error;
+  // What the next visit shows first: the saved lists and each access choice.
+  if (mcpShown) {
+    if (mcpScope.global) mcpShown.global = [...on];
+    else Object.assign(mcpShown, { on: [...on], off: [...off] });
+    for (const [name, change] of Object.entries(access)) {
+      const listed = (field, yes) => { mcpShown[field] = [...(mcpShown[field] ?? []).filter((each) => each !== name), ...(yes ? [name] : [])]; };
+      mcpShown.accountsOff = { ...mcpShown.accountsOff, [name]: change.accountsOff };
+      listed('delegateOnly', change.delegateOnly);
+      listed('auto', change.auto);
+      if (change.kinds) {
+        mcpShown.kinds = { ...mcpShown.kinds, [name]: change.kinds };
+        listed('noDelegate', !change.kinds.length);
+      }
+    }
+    mcpRemember(mcpScope, mcpShown);
+  }
   mcpCache.clear();
   return null;
 }
@@ -5924,37 +6983,50 @@ let pluginsVisit = 0;
 
 function drawPlugins(result, states = result.states) {
   pluginsShown = result;
-  $('plugins-list').replaceChildren(...result.plugins.map((plugin, index) => {
-    const row = node('div', 'row');
-    row.dataset.plugin = plugin.id;
-    const info = node('div', 'row__main');
-    const controls = node('div', 'row__controls');
-    info.append(node('span', 'row__name', plugin.id));
-    if (plugin.description) {
-      const description = node('span', 'row__meta', plugin.description);
-      description.title = plugin.description;
-      info.append(description);
+  // Frugal comes first and cannot be turned off; the rest take Active, Auto or Off.
+  const shown = [...(result.frugal ? [{ ...result.frugal, locked: true }] : []), ...result.plugins];
+  $('plugins-list').replaceChildren(...shown.map((plugin, index) => {
+    const row = node('div', 'ent ent--plain');
+    const info = node('div', 'ent__text');
+    const controls = node('div', 'ent__ctl');
+    const name = node('span', 'ent__name');
+    const label = node('span', '', plugin.id.split('@')[0]);
+    label.dataset.tip = plugin.id;
+    name.append(label);
+    if (plugin.version) name.append(node('span', 'badge badge--muted', plugin.version));
+    info.append(name);
+    const description = node('span', 'ent__sub', plugin.description);
+    description.dataset.tip = plugin.description;
+    info.append(description);
+    row.append(info, controls);
+    if (plugin.locked) {
+      const locked = node('span', 'status lockd');
+      locked.innerHTML = '<svg class="icon icon--sm" aria-hidden="true"><use href="#i-lock"/></svg>';
+      locked.append(t('mcp.frugal.always'));
+      controls.append(locked);
+      return row;
     }
-    const group = node('div', 'segmented');
+    row.dataset.plugin = plugin.id;
+    const group = node('div', 'seg seg--on');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', plugin.id);
     const state = states?.[plugin.id] ?? 'on';
     for (const [value, text] of [['on', t('plugins.state.on')], ['auto', t('mcp.access.auto.label')], ['off', t('settings.voice.input.off')]]) {
-      const label = node('label');
+      const choice = node('label');
+      choice.dataset.s = value;
       const input = document.createElement('input');
       input.type = 'radio';
       input.name = `plugin-${index}`;
       input.value = value;
       input.checked = value === state;
-      label.append(input, text);
-      group.append(label);
+      choice.append(input, text);
+      group.append(choice);
     }
     row.dataset.state = state;
     controls.append(group);
-    row.append(info, controls);
     return row;
   }));
-  if (!result.plugins.length) $('plugins-list').append(emptyState(t('plugins.installed.empty')));
+  if (!shown.length) $('plugins-list').append(emptyState(t('plugins.installed.empty')));
 }
 
 // The row's radio and data-state hold the state the latest change asked for.
@@ -6213,13 +7285,13 @@ for (const prefix of ['mcp', 'plugins']) {
       // Applied and saved at once; a failed save puts back each choice nobody changed since.
       const undo = [];
       if (prefix === 'mcp') {
-        for (const input of mcpBody.querySelectorAll('.row input[data-name]')) {
+        for (const input of mcpBody.querySelectorAll('.ent input[data-name]')) {
           const suggestion = reply.mcp[input.dataset.name];
           if (!suggestion || input.disabled) continue;
           const checked = input.checked;
           input.checked = suggestion.state !== 'off';
           undo.push(() => { if (input.checked !== checked) input.checked = checked; });
-          input.closest('.row').dataset.tip = suggestion.why;
+          input.closest('.ent').dataset.tip = suggestion.why;
           const state = mcpAccess.get(input.dataset.name);
           if (!state) continue;
           const mode = state.mode;
@@ -6313,7 +7385,11 @@ $('settings-voice-model').onchange = (event) => {
   localStorage.setItem('voiceModel', event.target.value);
   checkVoice();
 };
-$('settings-volume').oninput = (event) => ($('settings-volume-value').value = t('common.percent', { percent: event.target.value }));
+function drawSettingsVolume(input) {
+  input.style.setProperty('--val', `${input.value}%`);
+  $('settings-volume-value').value = t('common.percent', { percent: input.value });
+}
+$('settings-volume').oninput = (event) => drawSettingsVolume(event.target);
 $('settings-volume').onchange = (event) => {
   localStorage.setItem('notifyVolume', event.target.value);
   chime(Number(event.target.value));
@@ -6334,9 +7410,18 @@ $('settings-import-external').onclick = async () => {
 };
 $('settings-ai-excerpts').onchange = (event) => localStorage.setItem('aiSearchExcerpts', event.target.checked);
 $('settings-reopen').onchange = (event) => localStorage.setItem('reopenChats', event.target.checked);
-$('settings-language').append(new Option(t('settings.general.language.auto'), ''), ...languages.map((tag) => {
+const localeName = (tag) => {
   const name = new Intl.DisplayNames([tag], { type: 'language' }).of(tag);
-  return new Option(name[0].toLocaleUpperCase(tag) + name.slice(1), tag);
+  return name[0].toLocaleUpperCase(tag) + name.slice(1);
+};
+const systemLanguage = new Option('', '');
+const systemLabel = node('span', 'opt', t('settings.general.language.auto'));
+systemLabel.append(node('small', '', t('settings.general.language.current', { language: localeName(pickLanguage(null)) })));
+systemLanguage.append(systemLabel);
+$('settings-language').append(systemLanguage, node('hr'), ...languages.map((tag) => {
+  const option = new Option(localeName(tag), tag);
+  option.append(node('span', 'opt__meta', tag));
+  return option;
 }));
 $('settings-language').value = languages.includes(localStorage.getItem('language')) ? localStorage.getItem('language') : '';
 $('settings-language').onchange = (event) => {
@@ -6344,7 +7429,10 @@ $('settings-language').onchange = (event) => {
   else localStorage.removeItem('language');
   location.reload();
 };
-$('settings-tooltips').onchange = (event) => localStorage.setItem('tooltipPlacement', event.target.value);
+$('settings-tooltips').onchange = (event) => {
+  localStorage.setItem('tooltipPlacement', event.target.value);
+  aimTooltip(null);
+};
 $('settings-always-trust').onchange = (event) => {
   if (!event.target.checked) {
     localStorage.setItem('alwaysTrust', false);
@@ -6359,7 +7447,25 @@ $('trust-dialog').onclose = () => {
   localStorage.setItem('alwaysTrust', true);
   $('settings-always-trust').checked = true;
 };
-$('search').onclick = togglePalette;
+const searchField = $('search');
+async function openSearch(text = '') {
+  searchField.value = '';
+  const opening = togglePalette();
+  paletteQuery.value = text;
+  await opening;
+  if (text && palette.open) searchMessages();
+}
+searchField.onclick = () => openSearch();
+searchField.oninput = () => openSearch(searchField.value);
+searchField.onkeydown = (event) => {
+  if (event.key !== 'Enter' && event.key !== 'ArrowDown') return;
+  event.preventDefault();
+  openSearch();
+};
+$('path').onclick = () => {
+  const chat = chats.get(activeId);
+  if (chat) deck.openLink(chat.cwd);
+};
 function showChatHistory() {
   const session = currentIndex?.sessions?.find((s) => s.id === activeId);
   if (!session) return;
@@ -6427,6 +7533,8 @@ const recordDialog = $('record-dialog');
 const areaDialog = $('area-dialog');
 const recordingsDialog = $('recordings-dialog');
 const settle = (call) => call.catch((error) => ({ error: String(error) }));
+// Set while a recording is being prepared for a chat: shows the transcription progress.
+let onTranscribe = null;
 const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 let recorder = { recording: false, started: null };
 let recorderTimer = null;
@@ -6448,6 +7556,7 @@ function drawRecorder() {
   button.setAttribute('aria-label', t(on ? 'recorder.stop.label' : 'recorder.button.label'));
   button.dataset.tip = t(on ? 'recorder.stop.tip' : 'recorder.button.tip');
   $('settings-recordings').disabled = !recorderOn();
+  $('settings-recorder-keys').disabled = !recorderOn();
   // A recording can outlive every chat, so its stop button keeps the readout open.
   $('readout').hidden = !chats.get(activeId) && !on;
   clearInterval(recorderTimer);
@@ -6463,6 +7572,7 @@ settle(deck.recorderState()).then((state) => {
   if (!state.error) recorder = state;
   drawRecorder();
 });
+deck.onRecorderTranscribe((done, total) => onTranscribe?.(done, total));
 deck.onRecorderState((state) => {
   recorder = state;
   drawRecorder();
@@ -6773,7 +7883,10 @@ $('record-start').onclick = async () => {
   start.setAttribute('aria-busy', 'true');
   start.textContent = t('recorder.starting');
   $('record-error').hidden = true;
-  const result = await settle(deck.recorderStart(options));
+  // With a downloaded local model the audio is transcribed while it records, so sending waits only for the end.
+  const voice = voiceMode() === 'local' ? await settle(deck.voiceStatus(voiceModel())) : null;
+  const live = voice && !voice.error && voice.needs === 0 ? { model: voiceModel(), language: 'auto' } : {};
+  const result = await settle(deck.recorderStart({ ...options, ...live }));
   start.removeAttribute('aria-busy');
   start.textContent = t('recorder.start');
   drawRecordForm();
@@ -6885,7 +7998,10 @@ function recordingRow(item) {
   error.dataset.failed = 'true';
   error.setAttribute('role', 'alert');
   error.hidden = true;
-  main.append(node('span', 'row__name', t('recordings.meta', { date, duration: clock(item.duration), size: sizeText(item.size) })), error);
+  const progress = node('p', 'sort__status');
+  progress.setAttribute('role', 'status');
+  progress.hidden = true;
+  main.append(node('span', 'row__name', t('recordings.meta', { date, duration: clock(item.duration), size: sizeText(item.size) })), error, progress);
   const controls = node('div', 'row__controls');
   const action = (text, className = 'btn') => Object.assign(node('button', className, text), { type: 'button' });
   const fail = (text) => {
@@ -6908,7 +8024,13 @@ function recordingRow(item) {
     await voiceSaving;
     const status = voiceMode() !== 'off' ? await settle(deck.voiceStatus(voiceModel())) : null;
     const local = Boolean(status && !status.error && status.needs === 0);
-    const result = await settle(deck.recorderForChat(item.id, local ? voiceModel() : null, local ? voiceLanguage() : null));
+    onTranscribe = (done, total) => {
+      progress.textContent = t('recordings.transcribing', { done: clock(Math.min(done, total)), total: clock(total) });
+      progress.hidden = false;
+    };
+    const result = await settle(deck.recorderForChat(item.id, local ? voiceModel() : null, local ? 'auto' : null));
+    onTranscribe = null;
+    progress.hidden = true;
     send.removeAttribute('aria-busy');
     send.textContent = t(label);
     send.disabled = false;
@@ -7070,9 +8192,9 @@ async function openTasks() {
   }
   const rows = delegated.map((task) => taskRow(task));
   if (local.length) {
-    const fold = node('details', 'info-panel__local');
+    const fold = node('details', 'sec tasks__local');
     const summary = document.createElement('summary');
-    summary.append(tp('tasks.local-heading', local.length), ' ', node('span', 'info-panel__muted', String(local.length)), disclosure());
+    summary.append(tp('tasks.local-heading', local.length), ' ', node('span', 'sec__sum', String(local.length)), disclosure());
     fold.append(summary, ...local.map((task) => taskRow(task)));
     rows.push(fold);
   }
@@ -7131,7 +8253,7 @@ function updateRow(text, action, tip, run, detail, primary = false) {
   row.append(label);
   if (run) {
     const controls = node('div', 'row__controls');
-    const button = node('button', primary ? 'btn btn--primary' : 'btn', action);
+    const button = node('button', primary ? 'btn btn--accent' : 'btn', action);
     button.type = 'button';
     button.disabled = updatesBusy;
     button.dataset.tip = tip;
@@ -7179,15 +8301,43 @@ async function loadUpdates() {
   }
   const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest } = found;
   const install = t('update.install-tip');
-  const versionHint = (version) => node('p', 'settings__hint', t('update.version', { version }));
-  const rows = [versionHint(version)];
+  const versionRow = (label, number, hint) => {
+    const row = node('div', 'row');
+    const text = node('div', 'row__text');
+    const title = node('span', 'row__label', label);
+    if (number) title.append(' ', node('span', 'ver', number));
+    text.append(title);
+    if (hint) text.append(node('p', 'row__hint', hint));
+    const controls = node('div', 'row__ctl');
+    row.append(text, controls);
+    return { row, controls };
+  };
   const fromBuilds = Boolean(buildFolder) && localStorage.getItem('deckUpdateSource') !== 'github';
   // The Deck gets the primary action when both have an update to install.
   const deckNewer = fromBuilds ? Boolean(local) : Boolean(remote?.url);
-  if (fromBuilds) rows.push(local ? updateRow(t('update.local.build', { date: new Date(local.built).toLocaleString() }), t('common.install'), install, (button) => installUpdate(local.path, button), undefined, true) : updateRow(t('update.local.no-build')));
-  else if (remote?.url) rows.push(updateRow(t('update.available', { version: remote.version }), t('common.install'), install, (button) => installUpdate(remote.url, button), undefined, true));
-  else if (remote) rows.push(updateRow(t('update.github.no-installer', { version: remote.version }), t('common.open'), t('update.github.open-tip'), () => deck.openLink(remote.page)));
-  else rows.push(error != null ? updateRetry(t('update.github.check-error'), error) : updateRow(t('update.current')));
+  const available = fromBuilds ? local : remote;
+  const deckHint = fromBuilds
+    ? local ? t('update.local.build', { date: new Date(local.built).toLocaleString() }) : t('update.local.no-build')
+    : remote
+      ? t(remote.url ? 'update.available' : 'update.github.no-installer', { version: remote.version })
+      : error == null ? t('update.current') : '';
+  const deckVersion = versionRow(t('update.deck.label'), version, deckHint);
+  const notes = node('button', 'btn btn--ghost', t('update.release-notes'));
+  notes.type = 'button';
+  notes.disabled = updatesBusy;
+  notes.onclick = () => deck.openLink(remote?.page ?? 'https://github.com/frugal-hq/deck/releases');
+  deckVersion.controls.append(notes);
+  const sourceToInstall = fromBuilds ? available?.path : available?.url;
+  if (sourceToInstall) {
+    const restart = node('button', 'btn btn--accent', t('update.restart-and-update'));
+    restart.type = 'button';
+    restart.disabled = updatesBusy;
+    restart.dataset.tip = install;
+    restart.onclick = () => installUpdate(sourceToInstall, restart);
+    deckVersion.controls.append(restart);
+  }
+  const rows = [deckVersion.row];
+  if (!fromBuilds && error != null && !remote) rows.push(updateRetry(t('update.github.check-error'), error));
   if (buildFolder) {
     const use = (source) => () => {
       localStorage.setItem('deckUpdateSource', source);
@@ -7200,16 +8350,22 @@ async function loadUpdates() {
   rows.push(updateRow('', t('update.file.label'), t('update.file.tip'), (button) => installUpdate(null, button)));
   deckList.replaceChildren(...rows);
 
-  const pluginRows = [];
-  if (frugal) {
-    pluginRows.push(versionHint(frugal));
-    const { version: latest, newer, dirty } = frugalLatest ?? {};
-    if (dirty) pluginRows.push(updateRow(t('update.plugin.dirty'), undefined, undefined, undefined, t('update.plugin.dirty-tip')));
-    else if (newer) pluginRows.push(updateRow(t('update.available', { version: latest }), t('update.plugin.update'), t('update.plugin.update-tip'), updateFrugal, undefined, !deckNewer));
-    else pluginRows.push(latest ? updateRow(t('update.current')) : updateRetry(t('update.plugin.unknown-version')));
-  } else {
-    pluginRows.push(updateRow(t('update.plugin.not-installed'), t('common.install'), t('update.plugin.install-tip'), (button) => setFrugalSource(true, button)));
-  }
+  const { version: latest, newer, dirty } = frugalLatest ?? {};
+  const pluginHint = !frugal ? t('update.plugin.not-installed')
+    : dirty ? t('update.plugin.dirty')
+      : newer ? t('update.available', { version: latest })
+        : latest ? t('update.current') : '';
+  const pluginVersion = versionRow(t('update.plugin.label'), frugal, pluginHint);
+  const check = node('button', 'btn', t('update.check-now'));
+  check.type = 'button';
+  check.disabled = updatesBusy;
+  check.onclick = loadUpdates;
+  pluginVersion.controls.append(check);
+  const pluginRows = [pluginVersion.row];
+  if (!frugal) pluginRows.push(updateRow('', t('common.install'), t('update.plugin.install-tip'), (button) => setFrugalSource(true, button)));
+  else if (dirty) pluginRows.push(updateRow('', undefined, undefined, undefined, t('update.plugin.dirty-tip')));
+  else if (newer) pluginRows.push(updateRow('', t('update.plugin.update'), t('update.plugin.update-tip'), updateFrugal, undefined, !deckNewer));
+  else if (!latest) pluginRows.push(updateRetry(t('update.plugin.unknown-version')));
   const fromFolder = frugalSource?.source === 'directory';
   const source = fromFolder ? frugalSource.path : frugalSource?.repo ?? frugalSource?.url;
   const kind = fromFolder ? t('update.source.folder') : frugalSource?.repo ? 'GitHub' : source ? t('update.source.other-kind') : t('update.source.unknown');
@@ -7345,6 +8501,9 @@ function openTooltip() {
   if (rich) tooltip.replaceChildren(richTip(rich));
   else if (tooltipTarget.tipContent) tooltip.replaceChildren(tooltipTarget.tipContent);
   else tooltip.textContent = tooltipTarget.dataset.tip;
+  // A shortcut ends the tip as a key; an action name follows the combo set in Settings.
+  const kbd = rich ? null : tooltipTarget.dataset.kbd;
+  if (kbd) tooltip.append(node('kbd', null, Object.hasOwn(SHORTCUTS, kbd) ? shortcutOf(kbd) : kbd));
   tooltipTarget.setAttribute('aria-describedby', 'tooltip');
   tooltip.showPopover();
   const anchor = tooltipTarget.getBoundingClientRect();
@@ -7378,7 +8537,7 @@ function aimTooltip(target) {
   if (target === tooltipTarget) return;
   tooltipTarget?.removeAttribute('aria-describedby');
   closeTooltip();
-  tooltipTarget = target?.dataset.tip ? target : null;
+  tooltipTarget = target?.dataset.tip && tooltipPlacement() !== 'never' ? target : null;
   if (tooltipTarget) tooltipTimer = setTimeout(openTooltip, TOOLTIP_DELAY);
 }
 

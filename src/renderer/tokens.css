@@ -5,6 +5,7 @@
   --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-tick: 1s; --ease-linear: linear;
+  --dur-pulse: 900ms; --dur-loop: 1400ms; --dur-sway: 3200ms; --dur-once: 420ms; --dur-sweep: 700ms;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
   --color-paper: oklch(17% 0.008 250); --color-paper-2: oklch(21% 0.009 250); --color-paper-3: oklch(13.5% 0.007 250);
   --color-ink: oklch(95% 0.005 250); --color-ink-2: oklch(83% 0.008 250); --color-muted: oklch(71% 0.01 250);
@@ -14,12 +15,26 @@
   --color-ok: oklch(76% 0.15 150); --color-warn: oklch(80% 0.14 80); --color-bad: oklch(70% 0.17 25); --color-bad-soft: oklch(24.5% 0.035 25);
   --font-display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
-  --size-control-xs: 24px; --size-control-sm: 28px; --size-row: 32px; --size-control: 36px; --size-control-lg: 40px; --size-chrome: 46px;
+  --size-control-xs: 24px; --size-control-sm: 28px; --size-row: 32px; --size-control: 36px; --size-control-lg: 40px; --size-chrome: 46px; --size-chip: 18px;
   --icon-sm: 12px; --icon: 16px; --icon-lg: 20px; --radius-sm: 6px;
   --size-meter: 48px; --size-bar: 6px; --size-bar-sm: 4px; --size-thumb: 72px; --popover-width: 23rem; --tab-width: 15rem;
   --dialog-sm: 28rem; --dialog-md: 40rem; --dialog-lg: 56rem; --dialog-xl: 72rem;
   --radius-card: 16px; --radius-pill: 10px; --rule-hair: 1px;
   --color-control: oklch(28% 0.01 250); --color-control-2: oklch(24.5% 0.009 250); --color-highlight: oklch(100% 0 0 / 0.07); --color-scrim: oklch(0% 0 0 / 0.5);
   --shadow-card: 0 12px 32px oklch(0% 0 0 / 0.45); --shadow-float: 0 3px 10px oklch(0% 0 0 / 0.4);
+  --shadow-inset: inset 0 1px 2px oklch(0% 0 0 / 0.35); --shadow-ring: var(--shadow-inset), 0 0 0 3px var(--color-accent-soft);
+  --color-claude: oklch(70% 0.14 40); --color-codex: oklch(82% 0.02 250); --color-opencode: oklch(80% 0.02 250); --color-api: oklch(74% 0.1 170); --size-account: 8.3125rem;
+  --shadow-seg: 0 1px 2px oklch(0% 0 0 / 0.3);
+  --color-shade: oklch(0% 0 0 / 0.12);
   --tracking-display: -0.03em; --display-weight: 500;
+  --mask-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --mask-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8.5 3.5 3.5L13 4.5'/%3E%3C/svg%3E");
+  --radius-track: 2px;
+  --radius-xs: 4px;
+  --side-w: 17.5rem;
+  --info-w: 17.5rem;
+  --dur-trace: 1800ms;
+  --color-chip-ps: oklch(75% 0.12 240);
+  --color-chip-mcp: oklch(76% 0.12 190);
+  --mask-x: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m4.5 4.5 7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
 }
