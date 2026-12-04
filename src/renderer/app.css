@@ -221,7 +221,8 @@ body:has(.info-panel:not([hidden])) { grid-template-columns: var(--sidebar-width
 .info-panel__task > .row__name { flex: 1 1 0; }
 .info-panel__task > .row__meta--path { flex: 0 1 auto; max-width: 40%; }
 .info-panel__task.is-local { color: var(--color-ink-2); }
-:is(#info-tasks-more, #info-commands-more) { min-height: var(--size-row); }
+.info-panel__task:has(> .row__main) > .info-panel__status { align-self: flex-start; margin-block-start: var(--space-3xs); }
+:is(#info-tasks-more, #info-monitors-more, #info-commands-more) { min-height: var(--size-row); }
 summary:has(> .disclosure) { display: flex; align-items: center; gap: var(--space-xs); list-style: none; }
 summary:has(> .disclosure)::-webkit-details-marker { display: none; }
 .disclosure { flex: none; width: var(--icon-sm); height: var(--icon-sm); color: var(--color-muted); transition: transform var(--dur-micro) var(--ease-out); }
@@ -490,6 +491,14 @@ details[open] > summary > .disclosure { transform: rotate(90deg); }
 .tag { padding-inline: var(--space-xs); border-radius: var(--radius-pill); font-size: var(--text-xs); white-space: nowrap; }
 .tag--primary { background: var(--color-accent-soft); color: var(--color-accent); }
 .tag--cause { background: var(--color-control); color: var(--color-ink-2); }
+.info-panel__task .row__meta .tag { padding-inline: var(--space-2xs); background: color-mix(in oklab, var(--tag-color) 30%, var(--color-paper-2)); color: var(--color-ink); }
+.tag--subagent { --tag-color: var(--color-muted); }
+.tag--delegate { --tag-color: var(--color-warn); }
+.tag--bash { --tag-color: var(--color-ok); }
+.tag--powershell { --tag-color: var(--color-cool); }
+.tag--mcp { --tag-color: color-mix(in oklab, var(--color-ok), var(--color-cool)); }
+.tag--run { --tag-color: color-mix(in oklab, var(--color-warn), var(--color-bad)); }
+.tag--agent { --tag-color: color-mix(in oklab, var(--color-cool), var(--color-bad)); }
 .tag--warn { background: var(--color-control); color: var(--color-bad); }
 .account .is-warn, .limit__pct.is-warn, .account-row .is-warn { color: var(--color-bad); }
 .account-kinds { display: grid; gap: var(--space-sm); }

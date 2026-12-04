@@ -1570,7 +1570,20 @@ function whyFailed(task) {
   return details;
 }
 
-function taskRow(task) {
+function infoTime(at) {
+  return Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+function activityLines(title, detail, type) {
+  const main = node('span', 'row__main');
+  const meta = node('span', 'row__name row__meta');
+  if (type) meta.append(node('span', `tag tag--${type}`, t(`info.task.type.${type}`)), detail ? ' ' : '');
+  meta.append(detail);
+  main.append(node('span', 'row__name', title), meta);
+  return main;
+}
+
+function taskRow(task, twoLine = false) {
   // A button only so the details tooltip is reachable by keyboard; it has no click action.
   const local = isLocal(task);
   const row = node('button', `row row--interactive info-panel__task${local ? ' is-local' : ''}`);
@@ -1578,12 +1591,19 @@ function taskRow(task) {
   const state = taskState(task);
   row.append(statusMark(state, stateLabel(state, task)));
   const account = taskAccount(task);
-  if (local) row.append(node('span', 'tag tag--cause', t('info.local.label')));
-  else if (account) row.append(node('span', 'row__meta row__meta--path', account));
   const title = task.check ? commandTitle(task.check) : task.description || task.name;
-  const seconds = task.running ? Math.round((Date.now() - task.updatedAt) / 1000) : task.seconds;
-  row.append(node('span', 'row__name', title), node('span', 'row__meta', taskSpan(seconds)));
+  const seconds = task.running && task.updatedAt ? Math.round((Date.now() - task.updatedAt) / 1000) : task.seconds;
   const cost = task.cost != null && t('common.cost-usd', { amount: task.cost.toFixed(2) });
+  if (twoLine) {
+    // A run job is a command frugal ran on this computer, with no model or account: its own badge, not Delegate plus Local.
+    const type = /:agent-[^:]+\.jsonl$/.test(task.key) ? 'subagent' : task.kind === 'run' ? 'run' : 'delegate';
+    const time = taskSpan(seconds) || infoTime(task.updatedAt);
+    row.append(activityLines(title, [type !== 'run' && account, cost, time].filter(Boolean).join(' · '), type));
+  } else {
+    if (local) row.append(node('span', 'tag tag--cause', t('info.local.label')));
+    else if (account) row.append(node('span', 'row__meta row__meta--path', account));
+    row.append(node('span', 'row__name', title), node('span', 'row__meta', taskSpan(seconds)));
+  }
   const tokens = task.tokens && tp('task.tokens', task.tokens, { count: compact.format(task.tokens) });
   const chat = task.chat && currentIndex?.sessions?.find((s) => s.id === task.chat)?.title;
   const label = (name, value) => (value ? t('common.label-value', { label: name, value }) : '');
@@ -1611,51 +1631,62 @@ function taskRow(task) {
   return row;
 }
 
-// Delegate jobs and subagents of the active chat: running ones, then the last 20 that ended, failed before done and cancelled, newest first.
-// Delegated rows first, then the chat's own (local) ones, LOCAL_SHOWN of them until expanded.
 const LOCAL_SHOWN = 5;
+const COMMANDS_SHOWN = 5;
 let infoTasks = [];
+let infoCommands = [];
 let infoLocalExpanded = false;
-function drawSubagents(tasks) {
+let infoCommandsExpanded = false;
+let infoMonitorsExpanded = false;
+const isRunningCommand = (command) => command.status === 'running' || command.status === 'background';
+const BACKGROUND_SHELLS = ['Bash', 'PowerShell', 'Agent', 'MCP'];
+// An agent or MCP task may already have a subagent transcript or a delegate job.
+const inTasks = (command) => command.taskId && (command.shell === 'Agent' || command.shell === 'MCP')
+  && infoTasks.some((task) => task.key.endsWith(`:agent-${command.taskId}.jsonl`) || task.key.endsWith(`:${command.taskId}`));
+
+function activityMore(id, remaining, expanded, label = 'sidebar.show-more') {
+  const more = $(`${id}-more`);
+  more.hidden = remaining <= 0;
+  if (!more.hidden) more.textContent = expanded ? t('sidebar.show-less') : tp(label, remaining);
+  more.setAttribute('aria-expanded', String(expanded));
+}
+
+// Keep running work and the latest 20 ended tasks, with five local rows until expanded.
+function drawSubagents(tasks, commands) {
   infoTasks = tasks;
-  tasks.sort((a, b) => b.updatedAt - a.updatedAt);
-  const shown = [...tasks.filter((task) => task.running), ...tasks.filter((task) => !task.running).slice(0, 20)]
-    .sort((a, b) => TASK_RANK[taskState(a)] - TASK_RANK[taskState(b)]);
-  const local = shown.filter(isLocal);
+  const items = tasks.map((task) => ({
+    task, local: isLocal(task), running: TASK_RANK[taskState(task)] === 0, at: task.updatedAt ?? 0,
+  }));
+  for (const command of commands) {
+    if (command.background !== true || !BACKGROUND_SHELLS.includes(command.shell) || inTasks(command)) continue;
+    items.push({ command, local: true, running: isRunningCommand(command), at: Date.parse(command.at) || 0 });
+  }
+  items.sort((a, b) => b.at - a.at);
+  const shown = [...items.filter((item) => item.running), ...items.filter((item) => !item.running).slice(0, 20)];
+  let localCount = 0;
+  const visible = shown.filter((item) => !item.local || ++localCount <= LOCAL_SHOWN || infoLocalExpanded);
   $('info-subagents').hidden = !shown.length;
-  $('info-tasks-list').replaceChildren(...shown.filter((task) => !isLocal(task)).map(taskRow), ...local.slice(0, infoLocalExpanded ? local.length : LOCAL_SHOWN).map(taskRow));
-  const more = $('info-tasks-more');
-  const hidden = local.length <= LOCAL_SHOWN;
-  more.hidden = hidden;
-  if (!hidden) more.textContent = infoLocalExpanded ? t('sidebar.show-less') : tp('info.tasks.more', local.length - LOCAL_SHOWN);
-  more.setAttribute('aria-expanded', String(infoLocalExpanded));
+  $('info-tasks-list').replaceChildren(...visible.map(({ task, command }) => task ? taskRow(task, true) : commandRow(command)));
+  activityMore('info-tasks', localCount - LOCAL_SHOWN, infoLocalExpanded);
 }
 $('info-tasks-more').onclick = () => {
   infoLocalExpanded = !infoLocalExpanded;
-  drawSubagents(infoTasks);
+  drawSubagents(infoTasks, infoCommands);
 };
 
-// Bash, PowerShell and Monitor calls of the chat itself and the work it moved to the background, running ones first,
-// then newest first; a subagent's commands stay in its task.
-const COMMANDS_SHOWN = 5;
-let infoCommands = [];
-let infoCommandsExpanded = false;
-const isRunningCommand = (command) => command.status === 'running' || command.status === 'background';
-// An agent or MCP task the Tasks section lists, as a subagent transcript or a delegate job, is not repeated here.
-const inTasks = (command) => (command.shell === 'Agent' || command.shell === 'MCP')
-  && infoTasks.some((task) => task.key.endsWith(`:agent-${command.taskId}.jsonl`) || task.key.endsWith(`:${command.taskId}`));
 function commandRow(command) {
   // A button so the details tooltip is reachable by keyboard; a click opens the output file of a background task, if it has one.
   const row = node('button', 'row row--interactive info-panel__task');
   row.type = 'button';
   const state = ['running', 'failed', 'timeout', 'interrupted', 'background', 'stopped', 'killed'].includes(command.status) ? command.status : 'done';
   const status = state === 'failed' && command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS[state];
-  const mark = statusMark(state, status);
   const at = Date.parse(command.at);
-  const time = Number.isNaN(at) ? '' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  row.append(mark);
-  if (['Monitor', 'Agent', 'MCP'].includes(command.shell)) row.append(node('span', 'tag tag--cause', command.shell));
-  row.append(node('span', 'row__name', command.description || commandTitle(command.command)), node('span', 'row__meta', time));
+  const time = infoTime(at);
+  const title = command.description || commandTitle(command.command);
+  row.append(statusMark(state, status));
+  if (command.shell === 'Monitor') row.append(activityLines(title, command.event || time));
+  else if (command.background === true) row.append(activityLines(title, time, command.shell.toLowerCase()));
+  else row.append(node('span', 'row__name', title), node('span', 'row__meta', time));
   if (command.output) row.onclick = () => deck.openLink(command.output);
   const label = (name, value) => (value ? t('common.label-value', { label: name, value }) : '');
   row.dataset.tip = [
@@ -1670,24 +1701,33 @@ function commandRow(command) {
   ].filter(Boolean).join('\n');
   return row;
 }
+function drawCommandSection(id, commands, expanded, label) {
+  $(id).hidden = !commands.length;
+  $(`${id}-list`).replaceChildren(...commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map(commandRow));
+  activityMore(id, commands.length - COMMANDS_SHOWN, expanded, label);
+}
+
 function drawCommands(commands) {
   infoCommands = commands;
-  const shown = commands.filter((command) => !inTasks(command)).reverse()
+  const newestFirst = [...commands].reverse();
+  const monitors = newestFirst.filter((command) => command.shell === 'Monitor')
+    .sort((a, b) => isRunningCommand(b) - isRunningCommand(a) || (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  const history = newestFirst.filter((command) => command.background !== true && command.shell !== 'Monitor')
     .sort((a, b) => isRunningCommand(b) - isRunningCommand(a));
-  $('info-commands').hidden = !shown.length;
-  $('info-commands-list').replaceChildren(...shown.slice(0, infoCommandsExpanded ? shown.length : COMMANDS_SHOWN).map(commandRow));
-  const more = $('info-commands-more');
-  more.hidden = shown.length <= COMMANDS_SHOWN;
-  if (!more.hidden) more.textContent = infoCommandsExpanded ? t('sidebar.show-less') : tp('info.commands.more', shown.length - COMMANDS_SHOWN);
-  more.setAttribute('aria-expanded', String(infoCommandsExpanded));
+  drawCommandSection('info-monitors', monitors, infoMonitorsExpanded);
+  drawCommandSection('info-commands', history, infoCommandsExpanded, 'info.commands.more');
 }
+$('info-monitors-more').onclick = () => {
+  infoMonitorsExpanded = !infoMonitorsExpanded;
+  drawCommands(infoCommands);
+};
 $('info-commands-more').onclick = () => {
   infoCommandsExpanded = !infoCommandsExpanded;
   drawCommands(infoCommands);
 };
 
 function procRow(chat, proc) {
-  // One line like a task row; the command, PID and GPU go in the tooltip.
+  // The command, PID and GPU go in the tooltip.
   const row = node('div', 'row info-panel__task');
   row.dataset.process = `${proc.pid}:${proc.started_ms}`;
   const usage = [t('info.procs.cpu', { percent: Math.round(proc.cpu_pct) }), sizeText(proc.ram_bytes, 1024)];
@@ -1791,7 +1831,7 @@ $('info-procs').ontoggle = () => {
   if (chat) refreshProcs(chat, infoGeneration);
 };
 // The details sections the user left open or closed, kept across restarts.
-const INFO_SECTIONS = ['info-chat', 'info-subagents', 'info-commands', 'info-procs'];
+const INFO_SECTIONS = ['info-chat', 'info-subagents', 'info-monitors', 'info-commands', 'info-procs'];
 try {
   const saved = JSON.parse(localStorage.getItem('infoSections')) ?? {};
   for (const id of INFO_SECTIONS) if (typeof saved[id] === 'boolean') $(id).open = saved[id];
@@ -1822,7 +1862,8 @@ function syncInfoPanel() {
   clearInterval(infoAgentsClock);
   infoLocalExpanded = false;
   infoCommandsExpanded = false;
-  drawSubagents([]);
+  infoMonitorsExpanded = false;
+  drawSubagents([], []);
   drawCommands([]);
   procsFailed = false;
   $('info-procs-end').disabled = true;
@@ -1842,12 +1883,12 @@ function syncInfoPanel() {
     try {
       const [agents, commands] = await Promise.all([deck.subagents(chat.id, chat.cwd), deck.commands(chat.id, chat.cwd)]);
       if (generation === infoGeneration) {
-        drawSubagents(agents);
+        drawSubagents(agents, commands);
         drawCommands(commands);
       }
     } catch {
       if (generation === infoGeneration) {
-        drawSubagents([]);
+        drawSubagents([], []);
         drawCommands([]);
       }
     } finally {
@@ -7009,12 +7050,12 @@ async function openTasks() {
   } else {
     summary.textContent = t('tasks.empty');
   }
-  const rows = delegated.map(taskRow);
+  const rows = delegated.map((task) => taskRow(task));
   if (local.length) {
     const fold = node('details', 'info-panel__local');
     const summary = document.createElement('summary');
     summary.append(tp('tasks.local-heading', local.length), ' ', node('span', 'info-panel__muted', String(local.length)), disclosure());
-    fold.append(summary, ...local.map(taskRow));
+    fold.append(summary, ...local.map((task) => taskRow(task)));
     rows.push(fold);
   }
   $('tasks-list').replaceChildren(...rows);
