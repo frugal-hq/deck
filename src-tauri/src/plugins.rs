@@ -108,14 +108,18 @@ fn list(accounts: &Accounts) -> Value {
     let dir = accounts.store_dir();
     let installed = read_json(&dir.join("plugins/installed_plugins.json"), json!({}));
     let settings = read_json(&dir.join("settings.json"), json!({}));
-    let plugins: Vec<_> = installed["plugins"].as_object().into_iter().flatten().filter(|(id, _)| id.as_str() != FRUGAL).map(|(id, entries)| {
+    let describe = |id: &str, entries: &Value| {
         let description = array(entries).iter().find_map(|entry| {
             let path = entry["installPath"].as_str()?;
             read_json(&Path::new(path).join(".claude-plugin/plugin.json"), json!({}))["description"].as_str().map(str::to_owned)
         }).unwrap_or_default();
-        json!({ "id": id, "description": description, "enabled": settings["enabledPlugins"][id] == true })
-    }).collect();
-    json!({ "plugins": plugins, "states": filter_states(&accounts.load()["pluginStates"]) })
+        let version = array(entries).iter().find_map(|entry| entry["version"].as_str()).unwrap_or_default();
+        json!({ "id": id, "description": description, "version": version, "enabled": settings["enabledPlugins"][id] == true })
+    };
+    let plugins: Vec<_> = installed["plugins"].as_object().into_iter().flatten().filter(|(id, _)| id.as_str() != FRUGAL).map(|(id, entries)| describe(id, entries)).collect();
+    // Frugal is listed apart: it is always on and has no state to set.
+    let frugal = installed["plugins"].get(FRUGAL).map(|entries| describe(FRUGAL, entries));
+    json!({ "plugins": plugins, "frugal": frugal, "states": filter_states(&accounts.load()["pluginStates"]) })
 }
 
 #[tauri::command]
