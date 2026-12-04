@@ -319,7 +319,7 @@ fn read_notifications(cache: &mut Commands, text: &str) {
                 item["event"] = json!(utf16_prefix(&crate::transcript::unescape(line), 200));
             }
         }
-        if let Some(status) = field("status").filter(|status| matches!(*status, "completed" | "failed" | "killed" | "stopped")) {
+        if let Some(status) = field("status").filter(|status| matches!(*status, "completed" | "failed" | "killed" | "stopped" | "interrupted")) {
             item["status"] = json!(status);
             if let Some(summary) = field("summary").filter(|_| status != "completed") {
                 item["detail"] = json!(utf16_prefix(&crate::transcript::unescape(summary), 200));
@@ -678,6 +678,26 @@ ok"}), 0.0);
         assert_eq!((&items[1]["shell"], &items[1]["event"]), (&json!("Monitor"), &json!("two & three")));
         assert_eq!((&items[2]["background"], &items[2]["detail"]), (&json!(true), &json!("exit code 1")));
         assert_eq!((&items[3]["shell"], &items[3]["taskId"], &items[4]["shell"], &items[4]["taskId"]), (&json!("Agent"), &json!("ag1"), &json!("MCP"), &json!("kkk")));
+        let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn follows_a_command_the_harness_moved_to_the_background() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let file = std::env::temp_dir().join(format!("deck-moved-{}-{stamp}.jsonl", std::process::id()));
+        fs::write(&file, [
+            r#"{"type":"assistant","timestamp":"2026-12-02T15:23:00Z","message":{"content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"survey","description":"Survey"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u1","content":"Command did not complete within its 120s timeout and was moved to the background (ID: blck2j5xv). Output is being written to: C:\\t\\tasks\\blck2j5xv.output. You will be notified."}]},"toolUseResult":{"backgroundTaskId":"blck2j5xv","timedOutAfterMs":120000}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-02T15:24:00Z","message":{"content":[{"type":"tool_use","id":"u2","name":"Monitor","input":{"command":"tail -f log"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u2","content":"Monitor started (task mon1, persistent)."}]},"toolUseResult":{"taskId":"mon1"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>mon1</task-id>\n<status>interrupted</status>\n</task-notification>","commandMode":"task-notification","origin":{"kind":"task-notification"}}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>blck2j5xv</task-id>\n<tool-use-id>u1</tool-use-id>\n<status>completed</status>\n</task-notification>","commandMode":"task-notification","origin":{"kind":"task-notification"}}}"#,
+            "",
+        ].join("\n")).unwrap();
+        let items = read_commands(&mut Commands::default(), &file);
+        let seen: Vec<_> = items.iter().map(|c| (c["id"].as_str().unwrap(), c["status"].as_str().unwrap())).collect();
+        assert_eq!(seen, [("u1", "completed"), ("u2", "interrupted")]);
+        assert_eq!(items[0]["output"], "C:\\t\\tasks\\blck2j5xv.output");
         let _ = fs::remove_file(file);
     }
 }
