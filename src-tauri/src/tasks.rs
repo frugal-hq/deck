@@ -60,7 +60,7 @@ pub async fn chat_subagents(app: AppHandle, id: String, cwd: String) -> Vec<Valu
         if !crate::chat::is_uuid(&id) || !Path::new(&cwd).has_root() {
             return Vec::new();
         }
-        let session = app.state::<crate::index::Index>().session(&id).filter(|session| session["cwd"] == cwd.as_str());
+        let session = app.state::<crate::index::Index>().session(&id);
         let (home, accounts) = {
             let accounts = app.state::<Mutex<crate::accounts::Accounts>>();
             let a = accounts.lock().unwrap();
@@ -96,7 +96,8 @@ pub async fn chat_commands(app: AppHandle, id: String, cwd: String) -> Vec<Value
         if !crate::chat::is_uuid(&id) || !Path::new(&cwd).has_root() {
             return Vec::new();
         }
-        let session = app.state::<crate::index::Index>().session(&id).filter(|s| s["cwd"] == cwd.as_str());
+        // The id alone names the transcript: the indexed cwd may differ in case or separators from the chat's (c:\ against C:\), which hid every command.
+        let session = app.state::<crate::index::Index>().session(&id);
         let Some(file) = session.as_ref().and_then(|s| s["file"].as_str()) else {
             return Vec::new();
         };
