@@ -4442,6 +4442,19 @@ function showUndo(text, undo = null, status = false) {
   $('undo-text').textContent = text;
   $('undo-run').hidden = status;
   $('undo-bar').hidden = false;
+  hideUndoLater();
+}
+
+// The bar goes away on its own: longer text and an Undo stay longer, and never while the pointer or focus is on it.
+let undoTimer = 0;
+function hideUndoLater() {
+  clearTimeout(undoTimer);
+  const bar = $('undo-bar');
+  const ms = Math.max(5000, $('undo-text').textContent.length * 60) + ($('undo-run').hidden ? 0 : 5000);
+  undoTimer = setTimeout(() => {
+    if (bar.matches(':hover, :focus-within')) hideUndoLater();
+    else bar.hidden = true;
+  }, ms);
 }
 
 const organize = $('organize');
