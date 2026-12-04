@@ -195,23 +195,8 @@ function render() {
   $('notice').hidden = !chat?.error;
   $('notice').textContent = chat?.error ?? '';
   drawHandoff();
-  const activeSession = currentIndex?.sessions?.find((s) => s.id === activeId);
-  $('link-chat').hidden = !activeSession;
   $('attach').hidden = chat?.state !== 'running';
   $('mcp-servers').disabled = !chat;
-  const activeChat = activeSession && chatsById.get(activeSession.chatId);
-  const chatCount = activeChat ? activeChat.earlier.length + 1 : 0;
-  const historyButton = $('chat-history');
-  historyButton.hidden = chatCount < 2;
-  const historyLabel = historyButton.querySelector('span');
-  if (historyLabel) historyLabel.textContent = chatCount;
-  historyButton.dataset.tip = tp('chat.history.tip', chatCount);
-  historyButton.setAttribute('aria-label', tp('chat.history.label', chatCount));
-  const linked = Boolean(activeSession?.parentId);
-  const linkButton = $('link-chat');
-  linkButton.classList.toggle('is-linked', linked);
-  linkButton.querySelector('span').textContent = linked ? t('chat.link.linked') : t('chat.link.label');
-  linkButton.dataset.tip = linked ? t('chat.link.linked-tip') : t('chat.link.tip');
   if (!chat) return;
   $('path').textContent = chat.cwd;
   drawMeters();
@@ -1479,7 +1464,18 @@ function drawInfo(chat) {
     ['hash', t('info.tokens'), tokens],
     ['coin', t('info.cost'), chat.cost > 0 ? t('common.cost-usd', { amount: chat.cost.toFixed(2) }) : ''],  // Claude Code may report 0 for a chat it did not price
   ];
-  $('info-details').replaceChildren(...rows.filter(([, , value]) => value != null && value !== '').map((row) => infoRow(...row)));
+  const session = currentIndex?.sessions?.find((s) => s.id === chat.id);
+  const parent = session?.parentId && currentIndex.sessions.find((s) => s.id === session.parentId);
+  const earlier = session && chatsById.get(session.chatId);
+  const sessionCount = earlier ? earlier.earlier.length + 1 : 0;
+  const links = [
+    session && infoLink('link', t('chat.link.linked'), parent ? (chatsById.get(parent.chatId) ?? parent).title : t('info.link.none'), parent ? `${(chatsById.get(parent.chatId) ?? parent).title}
+${t('chat.link.linked-tip')}` : t('chat.link.tip'), linkChat),
+    sessionCount >= 2 && infoLink('topic', t('info.sessions'), String(sessionCount), t('info.sessions.tip'), showChatHistory),
+  ].filter(Boolean);
+  $('info-details').replaceChildren(...rows.filter(([, , value]) => value != null && value !== '').map((row) => infoRow(...row)), ...links);
+  const sessionId = $('info-session');
+  if (sessionId) sessionId.dataset.tip = chat.id;
 }
 // A key-value row of the details panel: icon and label at the start, value at the end.
 function infoRow(name, label, value, id, actions = []) {
@@ -1490,6 +1486,17 @@ function infoRow(name, label, value, id, actions = []) {
   if (id) detail.id = id;
   detail.append(...actions);
   row.append(term, detail);
+  return row;
+}
+// A details row that is itself the control: its value is a button whose hit area covers the whole row.
+function infoLink(name, label, value, tip, run) {
+  const row = infoRow(name, label, '');
+  row.classList.add('info-panel__row--link');
+  const button = node('button', 'info-panel__link', value);
+  button.type = 'button';
+  button.dataset.tip = tip;
+  button.onclick = () => run(button);
+  row.querySelector('dd').append(button);
   return row;
 }
 // A small icon action at the end of a details row.
@@ -6299,12 +6306,12 @@ $('trust-dialog').onclose = () => {
   $('settings-always-trust').checked = true;
 };
 $('search').onclick = togglePalette;
-$('chat-history').onclick = () => {
+function showChatHistory() {
   const session = currentIndex?.sessions?.find((s) => s.id === activeId);
   if (!session) return;
   showPalette(async () => currentIndex.sessions.filter((s) => s.chatId === session.chatId), resumeSession, t('palette.history-prompt'));
-};
-$('link-chat').onclick = () => {
+}
+function linkChat(anchor) {
   const activeSession = currentIndex?.sessions?.find((s) => s.id === activeId);
   if (!activeSession) return;
   const otherChats = async () => groupChats(await deck.getAllSessions()).filter((c) => c.chatId !== activeSession.chatId);
@@ -6312,7 +6319,7 @@ $('link-chat').onclick = () => {
     showPalette(otherChats, linkTo, t('palette.link-prompt'));
     return;
   }
-  const { left, bottom } = $('link-chat').getBoundingClientRect();
+  const { left, bottom } = anchor.getBoundingClientRect();
   openMenu(left, bottom + 4, [
     { label: t('organize.move-chat'), run: () => showPalette(otherChats, (target) => {
       deck.link(activeSession.id, target.id);
@@ -6323,7 +6330,7 @@ $('link-chat').onclick = () => {
       showUndo(t('organize.unlinked'));
     } },
   ]);
-};
+}
 async function linkTo(target) {
   const activeSession = currentIndex?.sessions?.find((s) => s.id === activeId);
   deck.link(activeSession.chatId, target.id);

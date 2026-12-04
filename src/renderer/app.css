@@ -201,6 +201,9 @@ body:has(.info-panel:not([hidden])) { grid-template-columns: var(--sidebar-width
 .info-panel dl { margin: 0; }
 .info-panel__row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-xs); padding: var(--space-2xs) var(--space-xs); font-size: var(--text-xs); }
 .info-panel .info-panel__task { font-size: var(--text-xs); }
+.info-panel__row--link { position: relative; }
+.info-panel__link { display: block; max-width: 100%; margin-inline-start: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.info-panel__link::after { content: ""; position: absolute; inset: 0; }
 .info-panel dt, .info-panel__muted { color: var(--color-muted); }
 .info-panel dt { display: flex; align-items: center; gap: var(--space-2xs); }
 .info-panel dt .icon { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
