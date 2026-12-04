@@ -18,7 +18,7 @@
     }
   };
   const quietCalls = new Set(['chat:input', 'chat:resize', 'perf:suggest', 'ui:save', 'files:thumbnail', 'window:attention', 'debug:set', 'debug:lines', 'debug:clear', 'debug:reveal', 'recorder:state']);
-  const quietEvents = new Set(['chat:meters', 'debug:line', 'voice:progress', 'topics:progress']);
+  const quietEvents = new Set(['chat:meters', 'debug:line', 'voice:progress', 'topics:progress', 'recorder:transcribe']);
   // frugal: a call logs when it settles, so one that never returns leaves no line; log the start too if hangs need finding.
   const invoke = (channel, args) => {
     const call = window.__TAURI__.core.invoke(command(channel), args);
@@ -173,6 +173,7 @@
     recorderStop: () => invoke('recorder:stop'),
     recorderState: () => invoke('recorder:state'),
     onRecorderState: (callback) => on('recorder:state', callback),
+    onRecorderTranscribe: (callback) => on('recorder:transcribe', callback),
     recorderList: () => invoke('recorder:list'),
     recorderDelete: (id) => invoke('recorder:delete', { id }),
     recorderReveal: (id) => send('recorder:reveal', { id }),

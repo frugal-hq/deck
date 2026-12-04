@@ -3,7 +3,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -37,6 +37,14 @@ const RATE: u64 = 48000;
 const MAX_KEY_FRAMES: usize = 120;
 const MAX_CHAT_FRAMES: usize = 20;
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+// Live transcribers still running after their recording stopped, by recording folder.
+static LIVE: Mutex<Vec<(PathBuf, JoinHandle<()>)>> = Mutex::new(Vec::new());
+type Segment = (u64, u64, String);
+// The WAVs are 16 kHz mono 16-bit: 16 samples per millisecond.
+const SAMPLES_PER_MS: usize = 16;
+const LIVE_SPAN_MS: usize = 30_000;
+const LIVE_LOOKBACK_MS: usize = 5_000;
+const LIVE_WINDOW_MS: usize = 100;
 
 fn t(key: &str) -> String { crate::i18n::t(key, &[]) }
 fn text(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -67,6 +75,8 @@ struct Shared {
     video_start: OnceLock<Instant>,
     stop: AtomicBool,
     ended: AtomicBool,
+    // The mix thread finished the WAV files.
+    audio_done: AtomicBool,
     // Milliseconds since origin of the last mouse press, plus one; 0 for none.
     click: AtomicU64,
     encoder: Mutex<Option<VideoEncoder>>,
@@ -786,6 +796,125 @@ fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Opti
         sent += n as u64;
     }
     mic_wav.into_iter().chain(system_wav).for_each(Wav::finish);
+    shared.audio_done.store(true, Ordering::Relaxed);
+}
+
+// Where to cut a span: the middle of the quietest 100 ms window in its last 5 s, as a sample index.
+fn quiet_cut(samples: &[i16]) -> usize {
+    let window = LIVE_WINDOW_MS * SAMPLES_PER_MS;
+    if samples.len() < window { return samples.len(); }
+    let from = samples.len().saturating_sub(LIVE_LOOKBACK_MS * SAMPLES_PER_MS);
+    (from..=samples.len() - window).step_by(window / 2)
+        .min_by_key(|&at| samples[at..at + window].iter().map(|&s| i64::from(s).pow(2)).sum::<i64>())
+        .map_or(samples.len(), |at| at + window / 2)
+}
+
+// How many of the untranscribed samples (at most their first 35 s) to transcribe now; None to wait for more.
+// A span is about 30 s and ends in a pause; with `last` the tail goes whole.
+fn next_span(samples: &[i16], last: bool) -> Option<usize> {
+    let span = LIVE_SPAN_MS * SAMPLES_PER_MS;
+    if samples.len() < span { return (last && samples.len() >= 500 * SAMPLES_PER_MS).then_some(samples.len()); }
+    if last && samples.len() <= span + LIVE_LOOKBACK_MS * SAMPLES_PER_MS { return Some(samples.len()); }
+    Some(quiet_cut(&samples[..span]))
+}
+
+// A tail transcribed from `from` ms of the audio on, added to the segments before it: offset, ordered, without repeats.
+fn join_live(live: &[Segment], tail: Vec<Segment>, from: u64) -> Vec<Segment> {
+    let mut all = live.to_vec();
+    for (start, end, said) in tail {
+        let segment = (start + from, end + from, said);
+        if !all.contains(&segment) { all.push(segment); }
+    }
+    all.sort_by_key(|s| s.0);
+    all
+}
+
+// What a track's live transcription has so far, in video time: live-mic.json and live-system.json.
+#[derive(Default)]
+struct Live {
+    upto_ms: u64,
+    segments: Vec<Segment>,
+}
+
+fn live_file(track: &str) -> String { format!("live-{}.json", track.trim_end_matches(".wav")) }
+
+fn read_live(folder: &Path, track: &str) -> Live {
+    let Some(saved) = fs::read(folder.join(live_file(track))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return Live::default() };
+    let segments = saved["segments"].as_array().map(|list| list.iter().filter_map(|s| Some((s[0].as_u64()?, s[1].as_u64()?, s[2].as_str()?.to_owned()))).collect());
+    Live { upto_ms: saved["upto_ms"].as_u64().unwrap_or(0), segments: segments.unwrap_or_default() }
+}
+
+fn save_live(folder: &Path, track: &str, live: &Live) -> Result<()> {
+    let file = folder.join(live_file(track));
+    let part = file.with_extension("json.part");
+    fs::write(&part, json!({"upto_ms": live.upto_ms, "segments": live.segments}).to_string()).map_err(text)?;
+    fs::rename(&part, &file).map_err(text)
+}
+
+// Up to `max` samples of a track's PCM from sample `from` on, as far as it has been written.
+fn read_pcm(wav: &Path, from: u64, max: usize) -> Result<Vec<i16>> {
+    let mut file = File::open(wav).map_err(text)?;
+    let written = file.metadata().map_err(text)?.len().saturating_sub(44) / 2;
+    let mut bytes = vec![0u8; written.saturating_sub(from).min(max as u64) as usize * 2];
+    file.seek(SeekFrom::Start(44 + from * 2)).and_then(|_| file.read_exact(&mut bytes)).map_err(text)?;
+    Ok(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+}
+
+fn track_ms(wav: &Path) -> u64 { fs::metadata(wav).map_or(0, |m| m.len().saturating_sub(44) / 32) }
+
+// Transcribes a track from where `live` stopped, a span at a time, saving after each. Progress is the audio time done.
+// Without `last` it waits for 30 s of new audio; with it the tail goes too. True when it transcribed anything.
+fn catch_up(app: &AppHandle, folder: &Path, track: &str, model: &str, language: &str, live: &mut Live, last: bool, background: bool, progress: &mut dyn FnMut(u64)) -> Result<bool> {
+    let mut worked = false;
+    loop {
+        let samples = read_pcm(&folder.join(track), live.upto_ms * SAMPLES_PER_MS as u64, (LIVE_SPAN_MS + LIVE_LOOKBACK_MS) * SAMPLES_PER_MS)?;
+        let Some(n) = next_span(&samples, last) else { return Ok(worked) };
+        let chunk = folder.join(format!("chunk-{track}"));
+        let bytes: Vec<u8> = samples[..n].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let found = fs::write(&chunk, [wav_header(bytes.len() as u32), bytes].concat()).map_err(text)
+            .and_then(|_| crate::voice::transcribe_segments_with(app, &chunk, model, language, background));
+        let _ = fs::remove_file(&chunk);
+        live.segments = join_live(&live.segments, found?, live.upto_ms);
+        live.upto_ms += (n / SAMPLES_PER_MS) as u64;
+        save_live(folder, track, live)?;
+        progress(live.upto_ms);
+        worked = true;
+    }
+}
+
+// Transcribes the tracks while recording, and the tails once it stops. Any error only ends it: for_chat picks up from the saved progress.
+fn live_transcribe(shared: &Shared, model: &str, language: &str, tracks: &[&str]) {
+    let result = (|| -> Result<()> {
+        let mut states: Vec<Live> = tracks.iter().map(|_| Live::default()).collect();
+        loop {
+            let last = shared.stop.load(Ordering::Relaxed);
+            if last {
+                let waited = Instant::now();
+                while !shared.audio_done.load(Ordering::Relaxed) && waited.elapsed() < Duration::from_secs(30) { thread::sleep(Duration::from_millis(50)); }
+            }
+            let mut worked = false;
+            for (track, live) in tracks.iter().zip(&mut states) {
+                worked |= catch_up(&shared.app, &shared.folder, track, model, language, live, last, true, &mut |_| {})?;
+            }
+            if last { return Ok(()); }
+            if !worked { thread::sleep(Duration::from_millis(500)); }
+        }
+    })();
+    if let Err(error) = result { crate::debug_log!("recorder", "Live transcription stopped: {error}"); }
+}
+
+// Waits for the recording's live transcriber, if one is still working on its tails.
+fn wait_for_live(folder: &Path, mut progress: impl FnMut()) {
+    let handle = {
+        let mut live = LIVE.lock().unwrap();
+        live.iter().position(|(f, _)| f == folder).map(|i| live.remove(i).1)
+    };
+    let Some(handle) = handle else { return };
+    while !handle.is_finished() {
+        progress();
+        thread::sleep(Duration::from_millis(300));
+    }
+    let _ = handle.join();
 }
 
 fn write_frames(jobs: mpsc::Receiver<Job>, thumb: PathBuf) {
@@ -811,7 +940,7 @@ fn window_size(hwnd: isize) -> Result<(u32, u32)> {
     Ok((size.Width.max(0) as u32, size.Height.max(0) as u32))
 }
 
-fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path, size: (u32, u32), crop: (u32, u32)) -> Result<(Arc<Shared>, Parts)> {
+fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path, size: (u32, u32), crop: (u32, u32), live: Option<(String, String)>) -> Result<(Arc<Shared>, Parts)> {
     let (levels, tw, th) = target_size(size.0, size.1, options.height);
     fs::create_dir(folder.join("frames")).map_err(text)?;
     let encoder = VideoEncoder::new(VideoSettingsBuilder::new(tw, th).sub_type(VideoSettingsSubType::H264).frame_rate(options.fps)
@@ -828,7 +957,7 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
         Source::Monitor(index) | Source::Region(index, _) => { let (x, y) = monitor_origin(&monitors[index]); (None, (x + crop.0 as i32, y + crop.1 as i32)) }
     };
     let shared = Arc::new(Shared {
-        app, folder: folder.to_path_buf(), origin: Instant::now(), video_start: OnceLock::new(), stop: AtomicBool::new(false), ended: AtomicBool::new(false),
+        app, folder: folder.to_path_buf(), origin: Instant::now(), video_start: OnceLock::new(), stop: AtomicBool::new(false), ended: AtomicBool::new(false), audio_done: AtomicBool::new(false),
         click: AtomicU64::new(0), encoder: Mutex::new(Some(encoder)), frames: Mutex::new(Vec::new()), writer: Mutex::new(Some(send)),
         pointer: Mutex::new(Pointer { origin, ..Pointer::default() }), levels, game: options.game,
     });
@@ -854,7 +983,17 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
         Source::Monitor(index) | Source::Region(index, _) => capture(monitors[index], options.fps, recorder),
     };
     match control {
-        Ok(control) => Ok((shared, Parts { control, threads, writer })),
+        Ok(control) => {
+            let tracks: Vec<&'static str> = [(options.mic, "mic.wav"), (options.system, "system.wav")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+            if let Some((model, language)) = live.filter(|_| !tracks.is_empty()) {
+                let transcriber = shared.clone();
+                let handle = thread::spawn(move || live_transcribe(&transcriber, &model, &language, &tracks));
+                let mut running = LIVE.lock().unwrap();
+                running.retain(|(_, h)| !h.is_finished());
+                running.push((folder.to_path_buf(), handle));
+            }
+            Ok((shared, Parts { control, threads, writer }))
+        }
         Err(error) => {
             shared.stop.store(true, Ordering::Relaxed);
             threads.into_iter().for_each(|t| { let _ = t.join(); });
@@ -870,6 +1009,8 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
     let _ = wasapi::initialize_mta();
     let mut session = SESSION.lock().unwrap();
     if session.is_some() { return Err(t("error.recorder-busy")); }
+    // Present when the renderer wants the audio transcribed while it records.
+    let live = options["model"].as_str().zip(options["language"].as_str()).map(|(m, l)| (m.to_owned(), l.to_owned()));
     let monitors = Monitor::enumerate().map_err(text)?;
     let sizes = monitors.iter().map(|m| Ok((m.width().map_err(text)?, m.height().map_err(text)?))).collect::<Result<Vec<_>>>()?;
     let options = parse_options(options, &sizes, |hwnd| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as _))).as_bool() })?;
@@ -892,7 +1033,7 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
         result => result.map_err(text)?,
     }
     let started = now_ms();
-    let (shared, parts) = launch(app.clone(), &options, &monitors, &folder, size, crop).inspect_err(|_| { let _ = fs::remove_dir_all(&folder); })?;
+    let (shared, parts) = launch(app.clone(), &options, &monitors, &folder, size, crop, live).inspect_err(|_| { let _ = fs::remove_dir_all(&folder); })?;
     *session = Some(Session { id, started, kind, mic: options.mic, system: options.system, shared, parts: Some(parts) });
     let _ = app.emit("recorder:state", [json!({"recording": true, "started": started})]);
     Ok(json!({"ok": true}))
@@ -946,16 +1087,36 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     let meta: Value = fs::read(folder.join("meta.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| t("error.recorder-not-found"))?;
     let frames: Vec<KeyFrame> = serde_json::from_slice(&fs::read(folder.join("frames.json")).map_err(|_| t("error.recorder-not-found"))?).map_err(text)?;
     let chosen: Vec<&KeyFrame> = select_frames(&frames).into_iter().map(|i| &frames[i]).collect();
-    let whisper = |name: &str| -> Result<Option<Vec<(u64, u64, String)>>> {
-        let wav = folder.join(name);
-        match (&model, &language) {
-            (Some(model), Some(language)) if wav.exists() => crate::voice::transcribe_segments(app, &wav, model, language).map(Some),
-            _ => Ok(None),
-        }
-    };
-    let speech = match fs::read(folder.join("voice.json")) {
+    let voice = match fs::read(folder.join("voice.json")) {
         Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(text)?),
-        Err(_) => whisper("mic.wav")?,
+        Err(_) => None,
+    };
+    // Tracks to transcribe locally; a live transcriber may have most of it done already.
+    let tracks: Vec<&str> = if model.is_some() && language.is_some() {
+        ["mic.wav", "system.wav"].into_iter().filter(|n| folder.join(n).exists() && !(*n == "mic.wav" && voice.is_some())).collect()
+    } else { Vec::new() };
+    let total = tracks.iter().map(|n| track_ms(&folder.join(n))).sum::<u64>() / tracks.len().max(1) as u64;
+    let upto = std::cell::RefCell::new(tracks.iter().map(|n| (*n, 0u64)).collect::<Vec<_>>());
+    let report = |track: &str, ms: u64| {
+        let mut upto = upto.borrow_mut();
+        if let Some(entry) = upto.iter_mut().find(|(n, _)| *n == track) { entry.1 = ms; }
+        let _ = app.emit("recorder:transcribe", [upto.iter().map(|(_, ms)| ms).sum::<u64>() / upto.len().max(1) as u64, total]);
+    };
+    if !tracks.is_empty() {
+        report(tracks[0], 0);
+        wait_for_live(&folder, || tracks.iter().for_each(|n| report(n, read_live(&folder, n).upto_ms)));
+    }
+    let whisper = |name: &str| -> Result<Option<Vec<Segment>>> {
+        let (Some(model), Some(language)) = (&model, &language) else { return Ok(None) };
+        if !tracks.contains(&name) { return Ok(None); }
+        let mut live = read_live(&folder, name);
+        report(name, live.upto_ms);
+        catch_up(app, &folder, name, model, language, &mut live, true, false, &mut |ms| report(name, ms))?;
+        Ok(Some(live.segments))
+    };
+    let speech = match voice {
+        Some(speech) => Some(speech),
+        None => whisper("mic.wav")?,
     };
     let audio = whisper("system.wav")?;
     let transcribed = speech.is_some() || audio.is_some();
@@ -1086,6 +1247,45 @@ mod tests {
     use super::*;
 
     fn frame(ms: u64, reason: &str) -> KeyFrame { KeyFrame { ms, reason: reason.into(), file: format!("frames/{ms:08}.png") } }
+
+    #[test]
+    fn quiet_cut_picks_the_quietest_window_of_the_last_five_seconds() {
+        let mut samples = vec![1000i16; 30 * 16000];
+        // Silence at 10 s is out of reach; the quiet 100 ms starting at 460000 is the one.
+        samples[10 * 16000..10 * 16000 + 1600].fill(0);
+        samples[460_000..461_600].fill(10);
+        assert_eq!(quiet_cut(&samples), 460_800);
+        // Ties go to the earliest window.
+        assert_eq!(quiet_cut(&vec![5i16; 30 * 16000]), 25 * 16000 + 800);
+        assert_eq!(quiet_cut(&[1, 2, 3]), 3);
+    }
+
+    #[test]
+    fn spans_wait_for_thirty_seconds() {
+        let samples = vec![100i16; 40 * 16000];
+        assert_eq!(next_span(&samples[..29 * 16000], false), None);
+        assert_eq!(next_span(&samples[..29 * 16000], true), Some(29 * 16000));
+        assert_eq!(next_span(&samples[..4000], true), None);
+        // 35 s or less goes whole at the end; otherwise a 30 s span cut in its last 5 s.
+        assert_eq!(next_span(&samples[..35 * 16000], true), Some(35 * 16000));
+        let cut = next_span(&samples, true).unwrap();
+        assert!((25 * 16000..=30 * 16000).contains(&cut));
+        assert_eq!(next_span(&samples[..31 * 16000], false), Some(cut));
+    }
+
+    #[test]
+    fn live_and_tail_segments_join_in_order_without_repeats() {
+        let live = vec![(0, 4000, "one".to_owned()), (5000, 9000, "two".to_owned()), (31000, 33000, "three".to_owned())];
+        // The tail was transcribed from 30 s: its times count from there, and its first line was already live.
+        let tail = vec![(1000, 3000, "three".to_owned()), (4000, 6000, "four".to_owned()), (0, 500, "early".to_owned())];
+        let joined = join_live(&live, tail, 30_000);
+        let said: Vec<&str> = joined.iter().map(|s| s.2.as_str()).collect();
+        assert_eq!(said, ["one", "two", "early", "three", "four"]);
+        assert_eq!(joined[2], (30_000, 30_500, "early".to_owned()));
+        assert_eq!(joined[4], (34_000, 36_000, "four".to_owned()));
+        assert!(joined.windows(2).all(|w| w[0].0 <= w[1].0));
+        assert_eq!(join_live(&joined, vec![], 40_000), joined);
+    }
 
     #[test]
     fn target_sizes_pick_the_mip_level() {

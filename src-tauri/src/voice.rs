@@ -54,6 +54,14 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+// Greedy decoding and fewer threads than cores: the same transcript in about a third of whisper-cli's default time (beam search of 5, all cores).
+fn whisper_threads(logical: usize) -> usize { (logical / 2).saturating_sub(2).clamp(2, 8) }
+
+fn speed_args() -> [String; 6] {
+    let threads = whisper_threads(thread::available_parallelism().map_or(4, |n| n.get()));
+    ["-bs", "1", "-bo", "1", "-t", &threads.to_string()].map(String::from)
+}
+
 // Drain both pipes while enforcing execFile's per-stream maxBuffer and timeout.
 fn run(command: &mut Command, timeout: Option<Duration>, mut progress: impl FnMut(&[u8])) -> Result<Vec<u8>> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
@@ -197,9 +205,8 @@ fn transcribe(dir: &Path, options: &Value) -> Result<String> {
     let result: Result<String> = (|| {
         out.write_all(&wav).map_err(|e| e.to_string())?;
         drop(out);
-        let threads = thread::available_parallelism().map_err(|e| e.to_string())?.get().min(12).to_string();
         let stdout = run(command(cli(dir)).arg("-m").arg(model_file(dir, model)).arg("-f").arg(&file)
-            .args(["-l", language, "-t", &threads, "-nt", "-np"]), Some(Duration::from_secs(600)), |_| {})?;
+            .args(["-l", language, "-nt", "-np"]).args(speed_args()), Some(Duration::from_secs(600)), |_| {})?;
         Ok(normalize(&String::from_utf8_lossy(&stdout)))
     })();
     let removed = fs::remove_file(&file).map_err(|e| e.to_string());
@@ -226,13 +233,19 @@ fn segments(output: &str) -> Vec<(u64, u64, String)> {
     }).collect()
 }
 
-pub fn transcribe_segments(app: &AppHandle, wav: &Path, model: &str, language: &str) -> Result<Vec<(u64, u64, String)>> {
+// `background` runs whisper below normal priority, for transcribing while something else records.
+pub fn transcribe_segments_with(app: &AppHandle, wav: &Path, model: &str, language: &str, background: bool) -> Result<Vec<(u64, u64, String)>> {
     let dir = directory(app)?;
     if model_info(model).is_err() || !matches!(language, "es" | "en" | "auto") { return Err(crate::i18n::t("error.unknown-voice-model-or-language", &[])); }
     if !cli(&dir).exists() || !model_file(&dir, model).exists() { return Err(crate::i18n::t("error.voice-model-not-downloaded", &[])); }
-    let threads = thread::available_parallelism().map_err(|e| e.to_string())?.get().min(12).to_string();
-    let stdout = run(command(cli(&dir)).arg("-m").arg(model_file(&dir, model)).arg("-f").arg(wav)
-        .args(["-l", language, "-t", &threads, "-np"]), Some(Duration::from_secs(1800)), |_| {})?;
+    let mut whisper = command(cli(&dir));
+    #[cfg(windows)]
+    if background {
+        use std::os::windows::process::CommandExt;
+        whisper.creation_flags(0x08000000 | 0x00004000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+    }
+    let stdout = run(whisper.arg("-m").arg(model_file(&dir, model)).arg("-f").arg(wav)
+        .args(["-l", language, "-np"]).args(speed_args()), Some(Duration::from_secs(1800)), |_| {})?;
     Ok(segments(&String::from_utf8_lossy(&stdout)))
 }
 
@@ -287,6 +300,11 @@ pub async fn voice_transcribe(app: AppHandle, options: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_threads_are_half_the_cores_less_two() {
+        assert_eq!([1, 4, 8, 16, 24, 64].map(whisper_threads), [2, 2, 2, 6, 8, 8]);
+    }
 
     #[test]
     fn paths_models_and_status() {
