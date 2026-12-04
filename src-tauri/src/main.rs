@@ -321,6 +321,7 @@ fn main() {
             mcp::mcp_add,
             mcp::mcp_restore,
             mcp::mcp_remove,
+            mcp::mcp_delete,
             mcp::mcp_access_set,
             plugins::plugins_list,
             plugins::plugins_set,

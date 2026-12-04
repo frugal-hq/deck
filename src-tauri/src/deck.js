@@ -204,6 +204,7 @@
     mcpFromPrompt: (prompt) => invoke('mcp:from-prompt', { prompt }),
     mcpRestore: (owner, place, name) => invoke('mcp:restore', { owner, place, name }),
     mcpRemove: (name, deck, scope) => invoke('mcp:remove', { name, deck, scope }),
+    mcpDelete: (owner, place, name) => invoke('mcp:delete', { owner, place, name }),
     mcpAccessSet: (changes) => invoke('mcp:access-set', { changes }),
     mcpLogin: (options) => invoke('mcp:login', { options, output: output(options.id) }),
     getRoles: () => invoke('settings:roles'),

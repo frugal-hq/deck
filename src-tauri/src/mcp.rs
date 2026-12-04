@@ -152,6 +152,27 @@ fn restore(accounts: &Mutex<Accounts>, owner: &str, place: &str, name: &str) -> 
     run(&mut command, Duration::from_secs(60)).map(drop).map_err(|e| e.to_string().trim().to_owned())
 }
 
+// Drops one server's saved config from the backup, and the place and owner it leaves empty; false when it was not there.
+fn forget(backup: &mut Value, owner: &str, place: &str, name: &str) -> bool {
+    let Some(servers) = backup.get_mut(owner).and_then(|owner| owner.get_mut(place)).and_then(Value::as_object_mut) else { return false };
+    let found = servers.remove(name).is_some();
+    if servers.is_empty() { object(&mut backup[owner]).remove(place); }
+    if backup[owner].as_object().is_some_and(|places| places.is_empty()) { object(backup).remove(owner); }
+    found
+}
+
+// Deletes a removed server for good: its saved config leaves the backup, so it no longer shows under Removed and cannot be restored.
+#[tauri::command]
+pub fn mcp_delete(accounts: State<'_, Mutex<Accounts>>, owner: String, place: String, name: String) -> Value {
+    let file = backup_file(&accounts.lock().unwrap().home);
+    let mut saved = match read_strict(&file, json!({})) { Ok(saved) => saved, Err(error) => return json!({ "error": error.to_string() }) };
+    if !forget(&mut saved, &owner, &place, &name) { return json!({ "error": crate::i18n::t("error.no-longer-in-backup", &[]) }); }
+    match write_json(&file, &saved) {
+        Ok(()) => json!({ "ok": true }),
+        Err(error) => json!({ "error": error.to_string() }),
+    }
+}
+
 // Takes a server off where chats here get it: the Deck's list, or each account's user servers and this folder's local ones.
 // It is backed up first, so it shows under Removed and can be restored. claude.ai connectors and plugin servers are removed where they were added.
 #[tauri::command]
@@ -401,6 +422,19 @@ mod tests {
         assert!(merge(&mut broken, "main", &places).is_empty());
         assert!(same_folder("C:/Users/Me/deck", "c:\\users\\me\\Deck\\"));
         assert!(!same_folder("C:/Users/Me/deck", "C:\\Users\\Me\\deck2"));
+    }
+
+    #[test]
+    fn forget_drops_a_saved_server_and_what_it_leaves_empty() {
+        let mut saved = json!({ "main": { "user": { "pylon": { "url": "https://p" }, "drift": { "command": "npx" } } }, ":deck": { ":deck": { "air": { "command": "npx" } } } });
+        assert!(forget(&mut saved, "main", "user", "pylon"));
+        assert!(!forget(&mut saved, "main", "user", "pylon"));
+        assert_eq!(saved["main"]["user"], json!({ "drift": { "command": "npx" } }));
+        assert!(forget(&mut saved, ":deck", ":deck", "air"));
+        assert!(saved.get(":deck").is_none());
+        assert!(forget(&mut saved, "main", "user", "drift"));
+        assert_eq!(saved, json!({}));
+        assert!(!forget(&mut json!({ "main": [1] }), "main", "user", "x"));
     }
 
     #[test]
