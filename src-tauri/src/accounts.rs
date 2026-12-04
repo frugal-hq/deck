@@ -386,6 +386,7 @@ impl Accounts {
             a["name"] = coalesce(&s["labels"][&id], a["name"].clone());
             a["signedIn"] = json!(signed_in);
             a["email"] = if signed_in { self.signed_in_email(a) } else { Value::Null };
+            a["plan"] = claude_plan(Path::new(string(&a["configDir"])));
             a["limits"] = s["readings"][&id].clone();
             a["caps"] = account_caps(&id, &s);
             a["capsApply"] = json!(self.caps_apply(&id));
@@ -408,6 +409,7 @@ impl Accounts {
                 "benchReason": e["bench_reason"].clone(),
                 "usedToday": if e["day"] == local_day(at) && e["used"].is_number() { e["used"].clone() } else { json!(0) },
                 "limits": if e["kind"] == "codex" { codex_limits(&self.codex_home) } else { Value::Null },
+                "plan": if e["kind"] == "codex" { codex_plan(&self.codex_home) } else { Value::Null },
                 "caps": account_caps(id, &s), "capsApply": self.caps_apply(id)})
         }).collect();
         json!({"primary": self.primary()["id"], "accounts": list, "others": others})
@@ -637,6 +639,28 @@ pub fn frugal_dir(config_dir: &Path) -> Option<PathBuf> {
 // Logging out leaves .credentials.json with an empty accessToken.
 pub(crate) fn has_claude_token(dir: &Path) -> bool { read_json(&dir.join(".credentials.json"), json!({}))["claudeAiOauth"]["accessToken"].as_str().is_some_and(|token| !token.is_empty()) }
 fn is_signed_in(a: &Value) -> bool { has_claude_token(Path::new(string(&a["configDir"]))) }
+
+// A plan as its provider names it: "pro" is Pro, and a Max tier keeps its size, as in Max 5x or Max 20x.
+fn plan_name(kind: &str, tier: &str) -> Value {
+    let mut chars = kind.chars();
+    let Some(first) = chars.next() else { return Value::Null };
+    let size = ["20x", "5x"].into_iter().find(|size| tier.ends_with(&format!("_{size}")));
+    json!([first.to_uppercase().collect::<String>() + chars.as_str(), size.unwrap_or_default().to_owned()].join(" ").trim_end())
+}
+// The Claude plan of the last sign-in in a config directory, kept after a sign-out; null when unknown.
+fn claude_plan(dir: &Path) -> Value {
+    let oauth = &read_json(&dir.join(".credentials.json"), json!({}))["claudeAiOauth"];
+    plan_name(oauth["subscriptionType"].as_str().unwrap_or_default(), oauth["rateLimitTier"].as_str().unwrap_or_default())
+}
+// The ChatGPT plan in Codex's sign-in token (auth.json); null for an API key or no sign-in.
+fn codex_plan(home: &Path) -> Value {
+    use base64::Engine;
+    let token = read_json(&home.join("auth.json"), json!({}))["tokens"]["id_token"].clone();
+    let claims = token.as_str().and_then(|token| token.split('.').nth(1))
+        .and_then(|payload| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+    plan_name(claims["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str().unwrap_or_default(), "")
+}
 
 pub fn ensure_onboarded(dir: &Path) -> Result<()> {
     let file = dir.join(".claude.json");
@@ -2023,5 +2047,25 @@ openrouter/meta/llama:free
         assert_eq!(account_models(&json!({"models": ["a/b", 3, "c/d"], "model": "a/b"})), [json!("a/b"), json!("c/d")]);
         assert_eq!(account_models(&json!({"model": "a/b"})), [json!("a/b")], "an account from before the list keeps its one model");
         assert!(account_models(&json!({"kind": "opencode"})).is_empty());
+    }
+
+    #[test]
+    fn plans_read_from_the_sign_in() {
+        assert_eq!(plan_name("max", "default_claude_max_20x"), json!("Max 20x"));
+        assert_eq!(plan_name("max", "default_claude_max_5x"), json!("Max 5x"));
+        assert_eq!(plan_name("pro", "default_claude_ai"), json!("Pro"));
+        assert_eq!(plan_name("", "default_claude_max_5x"), Value::Null);
+        let dir = std::env::temp_dir().join(format!("deck-plan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!((claude_plan(&dir), codex_plan(&dir)), (Value::Null, Value::Null));
+        fs::write(dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"","subscriptionType":"team","rateLimitTier":"default_raven"}}"#).unwrap();
+        assert_eq!(claude_plan(&dir), json!("Team"));
+        use base64::Engine;
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}"#);
+        fs::write(dir.join("auth.json"), format!(r#"{{"tokens":{{"id_token":"e30.{claims}.sig"}}}}"#)).unwrap();
+        assert_eq!(codex_plan(&dir), json!("Plus"));
+        fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY":"k","tokens":null}"#).unwrap();
+        assert_eq!(codex_plan(&dir), Value::Null);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
