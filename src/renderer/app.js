@@ -1955,8 +1955,12 @@ $('to-terminal').onclick = () => {
 function followTerminal(chat) {
   const { el, shell, term, earlier } = chat;
   earlier.atEnd = true;
+  // Only scrolling up leaves the end: a terminal or panel that grows in the same frame as a scroll moves the end, not the reader.
+  let lastTop = shell.scrollTop;
   shell.addEventListener('scroll', () => {
-    earlier.atEnd = fromEnd(shell) < 1;
+    if (fromEnd(shell) < 1) earlier.atEnd = true;
+    else if (shell.scrollTop < lastTop) earlier.atEnd = false;
+    lastTop = shell.scrollTop;
     syncTerminalButton();
   });
   // A resize or reflow keeps a shell that was at the end there.
@@ -1967,6 +1971,7 @@ function followTerminal(chat) {
   });
   earlier.resize.observe(el);
   earlier.resize.observe(earlier.panel);
+  earlier.resize.observe(shell);
   // The alternate screen and mouse tracking leave the scrolling to Claude Code: the wheel goes to it until a wheel-up no longer changes the screen.
   const ownScroll = () => term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none';
   // The last rows hold the prompt and spinner, which change without any scrolling.
