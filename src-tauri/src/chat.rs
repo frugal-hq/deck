@@ -791,7 +791,9 @@ pub fn mcp_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex<Acco
     }
     drop(a);
     command.arg("/mcp");
-    spawn(&app, &o.id, command, (o.cols, o.rows), None, output, false, |_, _| {}).map_or_else(|error| error, |()| json!({ "ok": true }))
+    // Whichever account signed in, its new token goes to every Claude account at once, not on the next listing or chat start.
+    spawn(&app, &o.id, command, (o.cols, o.rows), None, output, false, |app, _| { crate::mcp::share_tokens(&app.state::<Mutex<Accounts>>().lock().unwrap()); })
+        .map_or_else(|error| error, |()| json!({ "ok": true }))
 }
 
 #[tauri::command]
