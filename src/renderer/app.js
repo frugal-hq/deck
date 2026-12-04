@@ -1974,11 +1974,11 @@ function followTerminal(chat) {
   earlier.resize.observe(shell);
   // The alternate screen and mouse tracking leave the scrolling to Claude Code: the wheel goes to it until a wheel-up no longer changes the screen.
   const ownScroll = () => term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none';
-  // The last rows hold the prompt and spinner, which change without any scrolling.
+  // Only the top third: a wheel-up that scrolls moves every row, while the spinner, tool timers and prompt below change without scrolling.
   const screenOf = () => {
     const buf = term.buffer.active;
     const rows = [];
-    for (let y = 0; y < term.rows - 4; y++) rows.push(buf.getLine(buf.viewportY + y)?.translateToString(true) ?? '');
+    for (let y = 0; y < Math.max(1, Math.floor(term.rows / 3)); y++) rows.push(buf.getLine(buf.viewportY + y)?.translateToString(true) ?? '');
     return rows.join('\n');
   };
   const probeTop = () => {
