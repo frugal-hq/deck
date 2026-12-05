@@ -1136,18 +1136,15 @@ fn live_transcribe(shared: &Shared, model: &str, language: &str, tracks: &[&str]
     if let Err(error) = result { crate::debug_log!("recorder", "Live transcription stopped: {error}"); }
 }
 
+// Whether the recording's live transcriber is still working on it.
+fn live_running(folder: &Path) -> bool { LIVE.lock().unwrap().iter().any(|(f, h)| f == folder && !h.is_finished()) }
+
 // Waits for the recording's live transcriber, if one is still working on its tails.
 fn wait_for_live(folder: &Path, mut progress: impl FnMut()) {
-    let handle = {
-        let mut live = LIVE.lock().unwrap();
-        live.iter().position(|(f, _)| f == folder).map(|i| live.remove(i).1)
-    };
-    let Some(handle) = handle else { return };
-    while !handle.is_finished() {
+    while live_running(folder) {
         progress();
         thread::sleep(Duration::from_millis(300));
     }
-    let _ = handle.join();
 }
 
 fn write_frames(jobs: mpsc::Receiver<Job>, thumb: PathBuf) {
@@ -1328,7 +1325,7 @@ fn item(folder: &Path) -> Option<Value> {
     let id = folder.file_name()?.to_str()?;
     Some(json!({"id": id, "name": id, "title": recorded_of(id), "kind": meta["kind"], "video": video, "folder": folder, "started": meta["started"], "created": meta["started"],
         "duration": meta["duration"], "size": size, "thumbnail": thumbnail, "frames": frames, "notes": read_notes(folder).len(),
-        "hasMic": meta["hasMic"].as_bool().unwrap_or(false), "hasSystem": meta["hasSystem"].as_bool().unwrap_or(false)}))
+        "hasMic": meta["hasMic"].as_bool().unwrap_or(false), "hasSystem": meta["hasSystem"].as_bool().unwrap_or(false), "transcribing": live_running(folder)}))
 }
 
 // The id is the local start time, "YYYY-MM-DD HH-MM-SS".
@@ -1445,11 +1442,21 @@ async fn blocking(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Valu
 }
 
 #[tauri::command]
-pub async fn recorder_sources() -> Value {
-    blocking(|| {
+pub async fn recorder_sources(app: AppHandle) -> Value {
+    blocking(move || {
         let _ = wasapi::initialize_mta();
+        // Windows' scale factor and work area come from Tauri, matched to the captured monitor by its origin.
+        let screens = app.available_monitors().map_err(text)?;
         let monitors: Vec<Value> = Monitor::enumerate().map_err(text)?.iter().enumerate()
-            .map(|(index, m)| json!({"index": index, "name": m.name().unwrap_or_default(), "width": m.width().unwrap_or(0), "height": m.height().unwrap_or(0)})).collect();
+            .map(|(index, m)| {
+                let ((x, y), width, height) = (monitor_origin(m), m.width().unwrap_or(0), m.height().unwrap_or(0));
+                let screen = screens.iter().find(|s| (s.position().x, s.position().y) == (x, y));
+                let work = screen.map_or_else(|| json!({"x": x, "y": y, "w": width, "h": height}), |s| {
+                    let area = s.work_area();
+                    json!({"x": area.position.x, "y": area.position.y, "w": area.size.width, "h": area.size.height})
+                });
+                json!({"index": index, "name": m.name().unwrap_or_default(), "x": x, "y": y, "width": width, "height": height, "sf": screen.map_or(1.0, |s| s.scale_factor()), "work": work})
+            }).collect();
         let own = std::process::id();
         let windows: Vec<Value> = Window::enumerate().map_err(text)?.into_iter().filter_map(|w| {
             let title = w.title().ok().filter(|t| !t.trim().is_empty())?;
@@ -1613,6 +1620,26 @@ pub async fn recorder_delete(id: String) -> Value {
 pub async fn recorder_reveal(app: AppHandle, id: String) -> Value {
     blocking(move || {
         app.opener().reveal_item_in_dir(folder_of(&root()?, &id)?.join("recording.mp4")).map_err(text)?;
+        Ok(json!({"ok": true}))
+    }).await
+}
+
+#[tauri::command]
+pub async fn recorder_play(app: AppHandle, id: String) -> Value {
+    blocking(move || {
+        let video = folder_of(&root()?, &id)?.join("recording.mp4");
+        app.opener().open_path(video.to_string_lossy(), None::<&str>).map_err(text)?;
+        Ok(json!({"ok": true}))
+    }).await
+}
+
+#[tauri::command]
+pub async fn recorder_open_folder(app: AppHandle) -> Value {
+    blocking(move || {
+        let folder = root()?;
+        // Nothing recorded yet: there is no folder to open.
+        fs::create_dir_all(&folder).map_err(text)?;
+        app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(text)?;
         Ok(json!({"ok": true}))
     }).await
 }

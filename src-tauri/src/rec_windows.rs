@@ -15,8 +15,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_M, VK_N, VK_P, VK_R,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowDisplayAffinity, MSG, PM_NOREMOVE,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_HOTKEY, WM_QUIT,
+    GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowDisplayAffinity, SetWindowPos,
+    HWND_TOPMOST, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WM_HOTKEY, WM_QUIT,
 };
 
 const HOTKEYS: [(VIRTUAL_KEY, &str); 5] = [
@@ -189,6 +190,21 @@ pub async fn rec_window(
         if show {
             window.set_always_on_top(true)?;
             window.show()?;
+        }
+        Ok(json!({ "ok": true }))
+    })())
+}
+
+// Puts the camera and then the bar back over the ink, without taking the focus from it.
+// set_always_on_top does nothing on a window that is already on top.
+#[tauri::command]
+pub async fn rec_raise(app: AppHandle) -> Value {
+    response((|| {
+        for label in ["rec-cam", "rec-bar"] {
+            if let Some(window) = app.get_webview_window(label) {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                unsafe { SetWindowPos(window.hwnd()?, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)? };
+            }
         }
         Ok(json!({ "ok": true }))
     })())
