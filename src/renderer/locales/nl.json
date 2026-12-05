@@ -16,6 +16,7 @@
   "account.error.update": "Werk frugal bij om dit soort account toe te voegen.",
   "account.agy-hint": "Google kan trainen op verkeer van de gratis versie van Antigravity; frugal gebruikt een gratis Antigravity-account alleen als je training toestaat.",
   "account.key.label": "API-sleutel",
+  "account.key.where": "Haal je sleutel op:",
   "account.kind.label": "Soort account",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API-sleutel",

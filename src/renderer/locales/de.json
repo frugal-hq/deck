@@ -16,6 +16,7 @@
   "account.error.update": "Aktualisiere frugal, um diese Art von Konto hinzuzufügen.",
   "account.agy-hint": "Google kann mit Daten aus dem kostenlosen Antigravity-Tarif trainieren; frugal nutzt ein kostenloses Antigravity-Konto nur, wenn du das Training erlaubst.",
   "account.key.label": "API-Schlüssel",
+  "account.key.where": "Schlüssel hier holen:",
   "account.kind.label": "Kontoart",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API-Schlüssel",

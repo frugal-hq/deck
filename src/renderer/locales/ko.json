@@ -15,6 +15,7 @@
   "account.error.update": "이 종류의 계정을 추가하려면 frugal을 업데이트하십시오.",
   "account.agy-hint": "Google은 Antigravity 무료 요금제 트래픽을 학습에 사용할 수 있습니다. frugal은 학습을 허용한 경우에만 무료 요금제 Antigravity 계정을 사용합니다.",
   "account.key.label": "API 키",
+  "account.key.where": "키 발급:",
   "account.kind.label": "계정 종류",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API 키",

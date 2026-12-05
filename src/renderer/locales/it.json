@@ -16,6 +16,7 @@
   "account.error.update": "Aggiorna Frugal per aggiungere questo tipo di account.",
   "account.agy-hint": "Google può usare il traffico del piano gratuito di Antigravity per addestrare i suoi modelli. Frugal usa un account Antigravity gratuito solo se consenti l’addestramento.",
   "account.key.label": "Chiave API",
+  "account.key.where": "Ottieni la tua chiave:",
   "account.kind.label": "Tipo di account",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "Chiave API",

@@ -16,6 +16,7 @@
   "account.error.update": "Bu tür hesap eklemek için frugal'ı güncelleyin.",
   "account.agy-hint": "Google, Antigravity ücretsiz planındaki trafiği eğitimde kullanabilir; frugal ücretsiz bir Antigravity hesabını yalnızca eğitime izin verirseniz kullanır.",
   "account.key.label": "API anahtarı",
+  "account.key.where": "Anahtarınızı alın:",
   "account.kind.label": "Hesap türü",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API anahtarı",

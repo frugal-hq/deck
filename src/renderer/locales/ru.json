@@ -18,6 +18,7 @@
   "account.error.update": "Обновите frugal, чтобы добавить аккаунт этого типа.",
   "account.agy-hint": "Google может обучать модели на трафике бесплатного тарифа Antigravity; frugal использует бесплатный аккаунт Antigravity, только если вы разрешите обучение.",
   "account.key.label": "Ключ API",
+  "account.key.where": "Получить ключ:",
   "account.kind.label": "Тип аккаунта",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API-ключ",

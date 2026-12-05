@@ -15,6 +15,7 @@
   "account.error.update": "この種類のアカウントを追加するには frugal を更新してください。",
   "account.agy-hint": "Google は Antigravity の無料プランのトラフィックで学習する場合があります。frugal は学習を許可した場合にのみ無料プランの Antigravity アカウントを使用します。",
   "account.key.label": "API キー",
+  "account.key.where": "キーの取得先:",
   "account.kind.label": "アカウントの種類",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API キー",

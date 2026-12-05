@@ -15,6 +15,7 @@
   "account.error.update": "更新 frugal 以添加此类账户。",
   "account.agy-hint": "Google 可能会对 Antigravity 免费套餐流量进行训练；frugal 仅在你允许训练时使用免费套餐 Antigravity 账号。",
   "account.key.label": "API 密钥",
+  "account.key.where": "获取密钥：",
   "account.kind.label": "账户类型",
   "account.kind.opencode": "OpenCode",
   "account.kind.api": "API 密钥",

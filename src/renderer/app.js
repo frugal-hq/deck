@@ -1040,13 +1040,15 @@ function accountRow(account, claude) {
   const primary = account.id === accountState.primary;
   const kind = claude ? 'claude' : account.kind;
   const supported = claude || ACCOUNT_KINDS.has(account.kind);
+  // An API key of a provider with its own kind shows that kind's mark and name.
+  const shown = account.kind === 'api' && Object.hasOwn(KEY_PAGES, account.provider) ? account.provider : kind;
   const defaultGone = account.kind === 'opencode' && unavailableModels((account.models ?? []).slice(0, 1), opencodeListed).length > 0;
   card.classList.toggle('is-main', primary);
   card.classList.toggle('is-out', !account.signedIn);
   const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
   const tile = node('span', `ent__tile k-${kind}`);
-  tile.setAttribute('aria-label', kindName(kind));
-  tile.append(kindIcon(kind));
+  tile.setAttribute('aria-label', kindName(shown));
+  tile.append(kindIcon(shown));
   const title = node('span', '', account.name);
   const tip = [account.email, claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age].filter(Boolean).join('\n');
   if (tip) title.dataset.tip = tip;
@@ -1055,7 +1057,7 @@ function accountRow(account, claude) {
   if (primary) name.append(node('span', 'badge', t('account.primary')));
   const sub = account.sameLogin?.length
     ? node('span', 'ent__sub is-warn', t('account.same-sign-in', { names: account.sameLogin.join(', ') }))
-    : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(kind), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
+    : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(shown), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
   if (account.plan && account.planSource === 'google-429') sub.dataset.tip = t('account.plan.google-429');
   const text = node('div', 'ent__text');
   text.append(name, sub);
@@ -1099,7 +1101,9 @@ function accountRow(account, claude) {
 }
 
 // Settings lists accounts by kind in this order; the keys match the kind options in the Add account dialog.
-const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity'], ['opencode', t('account.kind.opencode')], ['api', t('account.kind.api')]]);
+const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity'], ['opencode', t('account.kind.opencode')], ['openrouter', 'OpenRouter'], ['deepseek', 'DeepSeek'], ['api', t('account.kind.api')]]);
+// Kinds the Add account dialog offers that are API keys with the provider fixed, and where each one's key comes from.
+const KEY_PAGES = { openrouter: 'https://openrouter.ai/settings/keys', deepseek: 'https://platform.deepseek.com/api_keys' };
 const kindName = (kind) => ACCOUNT_KINDS.get(kind) ?? kind;
 const kindIcon = (kind) => icon(ACCOUNT_KINDS.has(kind) ? `kind-${kind}` : 'puzzle');
 
@@ -3237,7 +3241,9 @@ function accountStep(index, state) {
 }
 
 function accountFields() {
-  const kind = $('account-kind').value;
+  const choice = $('account-kind').value;
+  const fixed = Object.hasOwn(KEY_PAGES, choice);
+  const kind = fixed ? 'api' : choice;
   const locked = Boolean(accountAdd?.busy || accountAdd?.registered);
   const api = kind === 'api';
   for (const input of accountForm.querySelectorAll('input, select')) input.disabled = locked;
@@ -3249,16 +3255,39 @@ function accountFields() {
   $('account-agy-hint').hidden = kind !== 'antigravity';
   $('account-paid').disabled = locked || kind !== 'antigravity';
   apiPaidField();
-  for (const id of ['account-key-field', 'account-provider-field', 'account-api-model-field', 'account-spend-field']) $(id).hidden = !api;
-  for (const id of ['account-key', 'account-provider', 'account-api-model', 'account-spend', 'account-period']) $(id).disabled = locked || !api;
-  for (const id of ['account-provider', 'account-api-model']) $(id).required = api;
+  $('account-key-field').hidden = !api;
+  // A fixed provider asks only for the key (and model, when selectable or entered): its name, provider and no spend limit are filled in.
+  for (const id of ['account-provider-field', 'account-spend-field']) $(id).hidden = !api || fixed;
+  $('account-name').closest('label').hidden = fixed;
+  $('account-name').required = !fixed;
+  $('account-key-where').hidden = !fixed;
+  if (fixed) {
+    const link = $('account-key-where').querySelector('a');
+    link.href = link.textContent = KEY_PAGES[choice];
+  }
+  for (const id of ['account-key', 'account-provider', 'account-spend', 'account-period']) $(id).disabled = locked || !api;
+  $('account-provider').required = api && !fixed;
   $('account-key').required = api && !accountAdd?.registered;
   if (!api) {
     $('account-key').value = '';
     $('account-providers-state').hidden = true;
   } else if (accountProviders) providersStatus();
   else loadProviders();
-  $('account-submit').disabled = Boolean(accountAdd?.busy);
+  if (fixed) {
+    $('account-provider').value = choice;
+    fillModels();
+  }
+  const hasModels = $('account-api-model').options.length > 0;
+  const providersReady = Boolean(accountProviders?.list || accountProviders?.error);
+  const showModelSelect = api && hasModels;
+  const showModelText = api && !hasModels && providersReady;
+  $('account-api-model-field').hidden = !showModelSelect;
+  $('account-api-model').disabled = locked || !showModelSelect;
+  $('account-api-model').required = showModelSelect;
+  $('account-api-model-text-field').hidden = !showModelText;
+  $('account-api-model-text').disabled = locked || !showModelText;
+  $('account-api-model-text').required = showModelText;
+  $('account-submit').disabled = Boolean(accountAdd?.busy) || (api && !accountAdd?.registered && !showModelSelect && !showModelText);
 }
 
 // API providers load once per dialog open and stay in memory until it closes.
@@ -3266,7 +3295,9 @@ let accountProviders = null;
 
 function providersStatus() {
   const { list, error } = accountProviders;
-  drawState($('account-providers-state'), error || (!list ? t('common.loading') : list.length ? '' : t('account.providers.empty')), Boolean(error));
+  const choice = $('account-kind').value;
+  const found = Object.hasOwn(KEY_PAGES, choice) ? list?.some((provider) => provider.id === choice) : list?.length;
+  drawState($('account-providers-state'), error || (!list ? t('common.loading') : found ? '' : t('account.providers.empty')), Boolean(error));
 }
 
 async function loadProviders() {
@@ -3293,10 +3324,12 @@ const KEY_PREFIXES = [['sk-ant-', 'anthropic'], ['sk-or-', 'openrouter'], ['xai-
   ['hf_', 'huggingface'], ['csk-', 'cerebras'], ['fw_', 'fireworks-ai'], ['nvapi-', 'nvidia'], ['sk-', 'openai']];
 
 function guessProvider() {
+  if (Object.hasOwn(KEY_PAGES, $('account-kind').value)) return;
   const key = $('account-key').value.trim();
   const id = KEY_PREFIXES.find(([prefix]) => key.startsWith(prefix))?.[1];
   const select = $('account-provider');
-  if (!id || id === select.value || ![...select.options].some((option) => option.value === id)) return;
+  // DeepSeek keys also start with sk-, so that prefix never replaces a DeepSeek pick.
+  if (!id || id === select.value || (id === 'openai' && select.value === 'deepseek') || ![...select.options].some((option) => option.value === id)) return;
   select.value = id;
   fillModels();
 }
@@ -3305,11 +3338,14 @@ const modelLabel = (model) => (model.input == null || model.output == null ? mod
   : t('account.model.price', { name: model.name, input: usd.format(model.input), output: usd.format(model.output) }));
 
 function fillModels() {
-  const provider = accountProviders?.list?.find((entry) => entry.id === $('account-provider').value);
+  const choice = $('account-kind').value;
+  const providerId = Object.hasOwn(KEY_PAGES, choice) ? choice : $('account-provider').value;
+  const provider = accountProviders?.list?.find((entry) => entry.id === providerId);
   const models = provider?.models ?? [];
   const select = $('account-api-model');
-  // The user's pick survives a redraw of the same provider; otherwise the first model (newest) is preselected.
-  const keep = select.dataset.provider === provider?.id && models.some((model) => model.id === select.value) ? select.value : models[0]?.id ?? '';
+  const fallback = (provider?.id === 'openrouter' ? models.find((model) => model.id.endsWith(':free')) : null) ?? models[0];
+  // The user's pick survives a redraw of the same provider; otherwise the first model (or first :free for OpenRouter) is preselected.
+  const keep = select.dataset.provider === provider?.id && models.some((model) => model.id === select.value) ? select.value : fallback?.id ?? '';
   select.replaceChildren(...models.map((model) => Object.assign(node('option', '', modelLabel(model)), { value: model.id })));
   select.value = keep;
   select.dataset.provider = provider?.id ?? '';
@@ -3325,7 +3361,22 @@ function apiPaidField() {
 }
 
 $('account-key').oninput = guessProvider;
-$('account-provider').addEventListener('change', fillModels);
+$('account-provider').addEventListener('change', () => {
+  $('account-api-model-text').value = '';
+  fillModels();
+});
+// A key or spend limit typed for one kind never goes to another, and the generic list starts from its own default.
+$('account-kind').addEventListener('change', () => {
+  $('account-key').value = '';
+  $('account-spend').value = '';
+  $('account-api-model-text').value = '';
+  $('account-provider').selectedIndex = 0;
+  fillModels();
+});
+$('account-key-where').querySelector('a').onclick = (event) => {
+  event.preventDefault();
+  openLink(event.currentTarget.href);
+};
 
 function addAccount(kind = 'claude') {
   $('usage').hidePopover();
@@ -3412,12 +3463,19 @@ deck.onExit((id, code) => {
 accountForm.onsubmit = async (event) => {
   event.preventDefault();
   if (accountAdd?.busy) return;
-  const name = $('account-name').value.trim();
-  const kind = $('account-kind').value;
+  const choice = $('account-kind').value;
+  const fixed = Object.hasOwn(KEY_PAGES, choice);
+  const kind = fixed ? 'api' : choice;
+  const taken = (value) => [...accountState.accounts, ...accountState.others].some((a) => a.id === value);
+  let name = $('account-name').value.trim();
+  if (fixed) {
+    name = choice;
+    for (let n = 2; taken(name); n++) name = `${choice}-${n}`;
+  }
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
   $('account-error').textContent = '';
   if (!id) { $('account-error').textContent = t('account.error.name'); return; }
-  if (!accountAdd?.registered && [...accountState.accounts, ...accountState.others].some((a) => a.id === id)) {
+  if (!accountAdd?.registered && taken(id)) {
     $('account-error').textContent = t('account.error.exists', { id });
     return;
   }
@@ -3450,9 +3508,12 @@ async function runAccountAdd(run) {
         if (kind === 'opencode') args.push(run.models[0]);
         if (kind === 'antigravity' && $('account-paid').checked) args.push('--paid');
         if (kind === 'api') {
+          const choice = $('account-kind').value;
+          const provider = Object.hasOwn(KEY_PAGES, choice) ? choice : $('account-provider').value;
+          const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
           const amount = $('account-spend').value.trim();
-          args.push($('account-provider').value, $('account-api-model').value, ...(amount ? ['--limit', amount, $('account-period').value] : []));
-          if ($('account-provider').value === 'google' && $('account-api-paid').checked) args.push('--paid');
+          args.push(provider, model, ...(amount ? ['--limit', amount, $('account-period').value] : []));
+          if (provider === 'google' && $('account-api-paid').checked) args.push('--paid');
         }
         // Clear the input immediately; the key lives only in this invocation's stdin.
         let pending;
