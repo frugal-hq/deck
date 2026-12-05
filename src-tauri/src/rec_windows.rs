@@ -11,8 +11,8 @@ use tauri::{
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VIRTUAL_KEY, VK_D,
-    VK_M, VK_N, VK_P, VK_R,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, VIRTUAL_KEY, VK_D, VK_M, VK_N, VK_P, VK_R,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowDisplayAffinity, SetWindowPos,
@@ -29,29 +29,68 @@ const HOTKEYS: [(VIRTUAL_KEY, &str); 5] = [
 ];
 
 static WINDOWS: Mutex<()> = Mutex::new(());
-static REC_TAB: Mutex<RecTab> = Mutex::new(RecTab {
+static REC_TAB: Mutex<Pending> = Mutex::new(Pending {
     loaded: false,
-    pending: None,
+    event: None,
 });
-static HOTKEY_THREAD: Mutex<Option<HotkeyThread>> = Mutex::new(None);
+static SNAP_START: Mutex<Pending> = Mutex::new(Pending {
+    loaded: false,
+    event: None,
+});
+static REC_KEYS: Hotkeys = Hotkeys {
+    name: "rec-hotkeys",
+    modifiers: HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_SHIFT.0),
+    keys: &HOTKEYS,
+    pressed: rec_pressed,
+    thread: Mutex::new(None),
+};
 
-struct RecTab {
+// An event for Deck Rec's or Deck Snap's window, kept until its page has loaded.
+struct Pending {
     loaded: bool,
-    pending: Option<String>,
+    event: Option<(&'static str, Value)>,
 }
 
-struct HotkeyThread {
+pub(crate) struct HotkeyThread {
     id: u32,
     join: JoinHandle<()>,
     failed: Vec<String>,
 }
 
+// Global hotkeys on a thread of their own while they are on; `pressed` gets each key's action.
+pub(crate) struct Hotkeys {
+    pub name: &'static str,
+    pub modifiers: HOT_KEY_MODIFIERS,
+    pub keys: &'static [(VIRTUAL_KEY, &'static str)],
+    pub pressed: fn(&AppHandle, &str),
+    pub thread: Mutex<Option<HotkeyThread>>,
+}
+
 #[derive(Deserialize)]
 pub struct Rect {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+fn pending(label: &str) -> &'static Mutex<Pending> {
+    if label == "snap" {
+        &SNAP_START
+    } else {
+        &REC_TAB
+    }
+}
+
+// Emits to a tool window now, or once its page loads: the first invocation can arrive before the renderer listens.
+pub(crate) fn deliver(window: &WebviewWindow, event: &'static str, payload: Value) -> Result<()> {
+    let mut state = pending(window.label()).lock().unwrap();
+    if state.loaded {
+        window.emit_to(window.label(), event, payload)?;
+    } else {
+        state.event = Some((event, payload));
+    }
+    Ok(())
 }
 
 fn is_overlay(label: &str) -> bool {
@@ -78,28 +117,34 @@ fn build_window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
         _ => PermissionResponse::Default,
     });
 
-    if label == "rec" {
+    if matches!(label, "rec" | "snap") {
+        // Deck Snap starts as its launcher and sizes itself to each view (snap.mjs).
+        let builder = if label == "rec" {
+            builder
+                .title("Deck Rec")
+                .inner_size(1080.0, 700.0)
+                .min_inner_size(760.0, 520.0)
+        } else {
+            builder.title("Deck Snap").inner_size(640.0, 400.0)
+        };
         let window = builder
-            .title("Deck Rec")
-            .inner_size(1080.0, 700.0)
-            .min_inner_size(760.0, 520.0)
             .center()
             .background_color(Color(0x14, 0x17, 0x1b, 0xff))
             .on_page_load(|window, page| {
-                let mut tab = REC_TAB.lock().unwrap();
-                tab.loaded = page.event() == PageLoadEvent::Finished;
-                if tab.loaded {
-                    if let Some(pending) = tab.pending.take() {
-                        let _ = window.emit_to("rec", "rec-tab", json!({ "tab": pending }));
+                let mut state = pending(window.label()).lock().unwrap();
+                state.loaded = page.event() == PageLoadEvent::Finished;
+                if state.loaded {
+                    if let Some((event, payload)) = state.event.take() {
+                        let _ = window.emit_to(window.label(), event, payload);
                     }
                 }
             })
             .build()?;
-        let rec = window.clone();
+        let tool = window.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = rec.hide();
+                let _ = tool.hide();
             }
         });
         Ok(window)
@@ -124,25 +169,27 @@ pub async fn rec_open(app: AppHandle, tab: Option<String>) -> Value {
         {
             bail!("Invalid recorder tab");
         }
-        let _windows = WINDOWS.lock().unwrap();
-        let window = match app.get_webview_window("rec") {
-            Some(window) => window,
-            None => build_window(&app, "rec")?,
-        };
-        window.show()?;
-        window.unminimize()?;
-        window.set_focus()?;
+        let window = open_tool(&app, "rec", true)?;
         if let Some(tab) = tab {
-            // The first invocation can arrive before the renderer registers its listener.
-            let mut state = REC_TAB.lock().unwrap();
-            if state.loaded {
-                window.emit_to("rec", "rec-tab", json!({ "tab": tab }))?;
-            } else {
-                state.pending = Some(tab);
-            }
+            deliver(&window, "rec-tab", json!({ "tab": tab }))?;
         }
         Ok(json!({ "ok": true }))
     })())
+}
+
+// Deck Rec's or Deck Snap's window, built hidden the first time; `show` brings it to the front.
+pub(crate) fn open_tool(app: &AppHandle, label: &str, show: bool) -> Result<WebviewWindow> {
+    let _windows = WINDOWS.lock().unwrap();
+    let window = match app.get_webview_window(label) {
+        Some(window) => window,
+        None => build_window(app, label)?,
+    };
+    if show {
+        window.show()?;
+        window.unminimize()?;
+        window.set_focus()?;
+    }
+    Ok(window)
 }
 
 #[tauri::command]
@@ -234,26 +281,41 @@ pub fn rec_hwnd(app: AppHandle, label: String) -> Value {
     })())
 }
 
-fn run_hotkeys(app: AppHandle, ready: mpsc::Sender<(u32, Vec<String>)>) {
+fn rec_pressed(app: &AppHandle, action: &str) {
+    let _ = app.emit("rec-hotkey", json!({ "action": action }));
+}
+
+// How a key that failed to register is reported: "Ctrl+Shift+R".
+fn combo(modifiers: HOT_KEY_MODIFIERS, key: VIRTUAL_KEY) -> String {
+    let names = [(MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+")];
+    let held: String = names
+        .iter()
+        .filter(|(modifier, _)| modifiers.0 & modifier.0 != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    format!("{held}{}", char::from(key.0 as u8))
+}
+
+fn run_hotkeys(app: AppHandle, set: &'static Hotkeys, ready: mpsc::Sender<(u32, Vec<String>)>) {
     let mut message = MSG::default();
     let mut registered = Vec::new();
     let mut failed = Vec::new();
-    let modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+    let modifiers = set.modifiers | MOD_NOREPEAT;
     unsafe {
-        // Create a message queue before publishing the thread ID to rec_hotkeys(false).
+        // Create a message queue before publishing the thread ID to hotkeys(false).
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-        for (index, &(key, _)) in HOTKEYS.iter().enumerate() {
+        for (index, &(key, _)) in set.keys.iter().enumerate() {
             let id = index as i32;
             match RegisterHotKey(None, id, modifiers, u32::from(key.0)) {
                 Ok(()) => registered.push(id),
-                Err(_) => failed.push(format!("Ctrl+Shift+{}", char::from(key.0 as u8))),
+                Err(_) => failed.push(combo(set.modifiers, key)),
             }
         }
         if ready.send((GetCurrentThreadId(), failed)).is_ok() {
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 if message.message == WM_HOTKEY {
-                    if let Some((_, action)) = HOTKEYS.get(message.wParam.0) {
-                        let _ = app.emit("rec-hotkey", json!({ "action": action }));
+                    if let Some((_, action)) = set.keys.get(message.wParam.0) {
+                        (set.pressed)(&app, action);
                     }
                 }
             }
@@ -264,40 +326,44 @@ fn run_hotkeys(app: AppHandle, ready: mpsc::Sender<(u32, Vec<String>)>) {
     }
 }
 
+// Turns a set of global hotkeys on or off; on answers the keys another app already holds.
+pub(crate) fn hotkeys(app: AppHandle, on: bool, set: &'static Hotkeys) -> Result<Value> {
+    let mut active = set.thread.lock().unwrap();
+    if active
+        .as_ref()
+        .is_some_and(|thread| thread.join.is_finished())
+    {
+        let _ = active.take().unwrap().join.join();
+    }
+    if on {
+        if active.is_none() {
+            let (send, ready) = mpsc::channel();
+            let join = thread::Builder::new()
+                .name(set.name.into())
+                .spawn(move || run_hotkeys(app, set, send))?;
+            let (id, failed) = ready.recv()?;
+            *active = Some(HotkeyThread { id, join, failed });
+        }
+        return Ok(json!({ "ok": true, "failed": active.as_ref().unwrap().failed }));
+    }
+    if let Some(thread) = active.as_ref() {
+        unsafe { PostThreadMessageW(thread.id, WM_QUIT, WPARAM(0), LPARAM(0))? };
+        if active.take().unwrap().join.join().is_err() {
+            bail!("Hotkey thread panicked: {}", set.name);
+        }
+    }
+    Ok(json!({ "ok": true, "failed": [] }))
+}
+
 #[tauri::command]
 pub async fn rec_hotkeys(app: AppHandle, on: bool) -> Value {
-    response((|| {
-        let mut active = HOTKEY_THREAD.lock().unwrap();
-        if active
-            .as_ref()
-            .is_some_and(|thread| thread.join.is_finished())
-        {
-            let _ = active.take().unwrap().join.join();
-        }
-        if on {
-            if active.is_none() {
-                let (send, ready) = mpsc::channel();
-                let join = thread::Builder::new()
-                    .name("rec-hotkeys".into())
-                    .spawn(move || run_hotkeys(app, send))?;
-                let (id, failed) = ready.recv()?;
-                *active = Some(HotkeyThread { id, join, failed });
-            }
-            return Ok(json!({ "ok": true, "failed": active.as_ref().unwrap().failed }));
-        }
-        if let Some(thread) = active.as_ref() {
-            unsafe { PostThreadMessageW(thread.id, WM_QUIT, WPARAM(0), LPARAM(0))? };
-            if active.take().unwrap().join.join().is_err() {
-                bail!("Recorder hotkey thread panicked");
-            }
-        }
-        Ok(json!({ "ok": true, "failed": [] }))
-    })())
+    response(hotkeys(app, on, &REC_KEYS))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_S;
 
     #[test]
     fn accepts_only_recorder_overlays() {
@@ -321,5 +387,11 @@ mod tests {
                 (u16::from(b'M'), "mic"),
             ]
         );
+    }
+
+    #[test]
+    fn names_failed_hotkeys_like_the_ui() {
+        assert_eq!(combo(MOD_CONTROL | MOD_SHIFT, VK_R), "Ctrl+Shift+R");
+        assert_eq!(combo(HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_SHIFT.0), VK_S), "Alt+Shift+S");
     }
 }

@@ -6226,6 +6226,8 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-tooltips').value = tooltipPlacement();
   $('settings-reopen').checked = reopensChats();
   $('settings-recorder').checked = recorderOn();
+  $('settings-snap').checked = snapOn();
+  showSnapFolder();
   $('settings-volume').value = notifyVolume();
   drawSettingsVolume($('settings-volume'));
   $('settings-group-limit').value = groupLimit();
@@ -7775,6 +7777,60 @@ $('settings-recorder').onchange = (event) => {
   drawRecorder();
 };
 $('settings-recordings').onclick = () => openRec('lib');
+
+// Deck Snap (Settings > Tools, off by default): the toolbar button opens its window (snap.html), and while it is on,
+// Alt+Shift+S captures from any app (snap.rs holds that global hotkey).
+function snapOn() { return localStorage.getItem('snap') === 'true'; }
+function callSnap(command, args) { return settle(window.__TAURI__.core.invoke(command, args)); }
+function snapWarning(id, text) {
+  const warning = $(id);
+  warning.hidden = !text;
+  warning.querySelector('span').textContent = text ?? '';
+}
+
+function drawSnap() {
+  const on = snapOn();
+  $('screenshot').hidden = !on;
+  $('settings-screenshots').disabled = !on;
+  callSnap('snap_hotkey', { on }).then((result) => {
+    if (result.error) return snapWarning('settings-snap-warn', t('snap.hotkey.failed', { error: result.error }));
+    snapWarning('settings-snap-warn', result.failed.length ? t('snap.hotkey.taken', { keys: result.failed.join(', ') }) : null);
+  });
+}
+
+async function showSnapFolder() {
+  const result = await callSnap('snap_folder');
+  if (!result.error) $('settings-snap-folder').textContent = result.folder.split(/[\\/]/).filter(Boolean).slice(-2).join('\\');
+}
+
+// Deck Snap's Send to chat: the saved image, or the text it read, goes into the open chat's prompt, unsent.
+function sendSnap({ path, text } = {}) {
+  const chat = chats.get(activeId);
+  if (chat?.state !== 'running') return { error: t('snap.no-chat') };
+  if (path) attach(chat, [path]);
+  else if (text) {
+    chat.term.paste(text);
+    backToTerminal(chat);
+    chat.term.focus();
+  } else return { error: t('snap.send.failed') };
+  if (settingsDialog.open) settingsDialog.close();
+  return { folder: folderName(chat.cwd) };
+}
+window.__TAURI__.event.listen('snap-send', ({ payload }) => window.__TAURI__.event.emitTo('snap', 'snap-sent', sendSnap(payload)));
+
+$('screenshot').onclick = async () => {
+  const result = await callSnap('snap_open');
+  if (result.error) showUndo(t('snap.open-failed', { error: result.error }), null, true);
+};
+$('settings-snap').onchange = (event) => {
+  localStorage.setItem('snap', event.target.checked);
+  drawSnap();
+};
+$('settings-screenshots').onclick = async () => {
+  const result = await callSnap('snap_reveal');
+  snapWarning('settings-snap-folder-warn', result.error ? t('rec.reveal.failed', { error: result.error }) : null);
+};
+drawSnap();
 
 // Anthropic voice for the recorder's mic: a hidden Claude Code holds Space while recording and its prompt is read after each phrase.
 // frugal: Claude Code records the Windows default mic, so a different recorder mic is not what it hears.

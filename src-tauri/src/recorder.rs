@@ -370,18 +370,23 @@ struct Zoom {
     copy: Vec<u8>,
 }
 
-fn monitor_origin(monitor: &Monitor) -> (i32, i32) {
+pub(crate) fn monitor_origin(monitor: &Monitor) -> (i32, i32) {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = unsafe { GetMonitorInfoW(HMONITOR(monitor.as_raw_hmonitor()), &mut info) };
     (info.rcMonitor.left, info.rcMonitor.top)
 }
 
-fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
+// The window as it shows on screen, without its invisible resize border.
+pub(crate) fn window_rect(hwnd: isize) -> Option<windows::Win32::Foundation::RECT> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     let mut rect = windows::Win32::Foundation::RECT::default();
     unsafe { DwmGetWindowAttribute(HWND(hwnd as _), DWMWA_EXTENDED_FRAME_BOUNDS, &mut rect as *mut _ as _, size_of_val(&rect) as u32) }.ok()?;
-    Some((rect.left, rect.top))
+    Some(rect)
+}
+
+pub(crate) fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
+    window_rect(hwnd).map(|rect| (rect.left, rect.top))
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -392,7 +397,7 @@ struct KeyFrame {
 }
 
 #[derive(Debug, PartialEq)]
-enum Source {
+pub(crate) enum Source {
     Monitor(usize),
     Window(isize),
     Region(usize, [u32; 4]),
@@ -475,7 +480,7 @@ fn quality(options: &Value) -> Result<(u32, u32, bool)> {
 }
 
 // The kind, monitor, hwnd and rect keys.
-fn parse_source(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Source> {
+pub(crate) fn parse_source(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Source> {
     let invalid = || t("error.invalid-request");
     let monitor = || -> Result<(usize, (u32, u32))> {
         let index = options["monitor"].as_u64().ok_or_else(invalid)? as usize;
@@ -542,16 +547,19 @@ fn free_bytes(folder: &Path) -> Result<u64> {
     Err(t("error.no-user-folder"))
 }
 
-fn config_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".frugal-deck").join("recorder.json")) }
+// A settings file of the Deck's own, in ~/.frugal-deck.
+pub(crate) fn deck_file(name: &str) -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".frugal-deck").join(name)) }
+
+fn config_file() -> Option<PathBuf> { deck_file("recorder.json") }
 
 // The folder saved in the recorder settings file, if it is absolute.
-fn saved_folder(file: &Path) -> Option<PathBuf> {
+pub(crate) fn saved_folder(file: &Path) -> Option<PathBuf> {
     let saved: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
     Some(PathBuf::from(saved["folder"].as_str()?)).filter(|p| p.is_absolute())
 }
 
 // Only an absolute path; created when missing. Saved with the file's other settings.
-fn save_folder(file: &Path, folder: &str) -> Result<PathBuf> {
+pub(crate) fn save_folder(file: &Path, folder: &str) -> Result<PathBuf> {
     let folder = PathBuf::from(folder.trim());
     if !folder.is_absolute() || folder.components().any(|c| c == Component::ParentDir) { return Err(t("error.invalid-request")); }
     fs::create_dir_all(&folder).map_err(text)?;
@@ -565,15 +573,20 @@ fn save_folder(file: &Path, folder: &str) -> Result<PathBuf> {
     Ok(folder)
 }
 
+// A Windows library folder (Videos, Pictures), created when missing.
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Result<PathBuf> {
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_CREATE};
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None).map_err(text)?;
+        let folder = path.to_string();
+        windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as _));
+        Ok(PathBuf::from(folder.map_err(text)?))
+    }
+}
+
 fn root() -> Result<PathBuf> {
     if let Some(folder) = config_file().and_then(|file| saved_folder(&file)) { return Ok(folder); }
-    use windows::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_CREATE};
-    unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE, None).map_err(text)?;
-        let videos = path.to_string();
-        windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as _));
-        Ok(PathBuf::from(videos.map_err(text)?).join("Frugal Deck"))
-    }
+    Ok(known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos)?.join("Frugal Deck"))
 }
 
 // Ids come from the renderer: only a folder directly under the root.
@@ -691,7 +704,7 @@ fn downscale(bgra: &[u8], width: usize, height: usize, max: usize) -> (u32, u32,
     (w as u32, h as u32, out)
 }
 
-fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(color);
@@ -1062,7 +1075,7 @@ struct AacEncoder {
 }
 
 // WinRT file APIs reject forward slashes and relative paths (0x800700A1).
-fn winrt_path(path: &Path) -> io::Result<windows::core::HSTRING> {
+pub(crate) fn winrt_path(path: &Path) -> io::Result<windows::core::HSTRING> {
     Ok(std::path::absolute(path)?.as_os_str().into())
 }
 
@@ -1679,7 +1692,7 @@ fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, fps: u
         .map_err(text)
 }
 
-fn window_size(hwnd: isize) -> Result<(u32, u32)> {
+pub(crate) fn window_size(hwnd: isize) -> Result<(u32, u32)> {
     let item: GraphicsCaptureItemType = Window::from_raw_hwnd(hwnd as _).try_into().map_err(|_| t("error.recorder-no-source"))?;
     let GraphicsCaptureItemType::Window((item, _)) = item else { return Err(t("error.recorder-no-source")) };
     let size = item.Size().map_err(text)?;
@@ -1811,7 +1824,7 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
     Ok(json!({"ok": true}))
 }
 
-fn window_exists(hwnd: isize) -> bool { unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as _))).as_bool() } }
+pub(crate) fn window_exists(hwnd: isize) -> bool { unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as _))).as_bool() } }
 
 // None when there is nothing to stop; `only` limits it to that session.
 fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
@@ -1985,7 +1998,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     Ok(json!({"files": files, "transcript": transcribed, "recorded": recorded, "audio": tracks, "length": clock(meta["duration"].as_u64().unwrap_or(0))}))
 }
 
-async fn blocking(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {
+pub(crate) async fn blocking(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {
     match tauri::async_runtime::spawn_blocking(work).await.map_err(text).and_then(|r| r) { Ok(value) => value, Err(error) => json!({"error": error}) }
 }
 
@@ -2020,14 +2033,21 @@ pub async fn recorder_sources(app: AppHandle) -> Value {
     }).await
 }
 
-fn snapshot<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T) -> Result<Value> {
+// One frame of a monitor or window as RGBA, without the yellow capture border; Deck Snap takes its images this way too.
+pub(crate) fn grab<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, cursor: bool) -> Result<(u32, u32, Vec<u8>)> {
     let (send, receive) = mpsc::channel();
-    let control = Snapshot::start_free_threaded(Settings::new(item, CursorCaptureSettings::WithoutCursor, DrawBorderSettings::WithoutBorder,
+    let cursor = if cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+    let control = Snapshot::start_free_threaded(Settings::new(item, cursor, DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default, MinimumUpdateIntervalSettings::Default, DirtyRegionSettings::Default, ColorFormat::Bgra8, send)).map_err(text)?;
     let frame = receive.recv_timeout(Duration::from_secs(5)).map_err(text);
     let _ = control.stop();
     let (width, height, mut pixels) = frame??;
     for p in pixels.chunks_exact_mut(4) { p.swap(0, 2); p[3] = 255; }
+    Ok((width, height, pixels))
+}
+
+fn snapshot<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T) -> Result<Value> {
+    let (width, height, pixels) = grab(item, false)?;
     let png = encode_png(width, height, png::ColorType::Rgba, &pixels)?;
     Ok(json!({"png": base64::engine::general_purpose::STANDARD.encode(png), "width": width, "height": height}))
 }
@@ -2045,7 +2065,7 @@ pub async fn recorder_snapshot(monitor: usize, hwnd: Option<isize>) -> Value {
 }
 
 // The screen rectangle (physical pixels) of a monitor, window or region.
-fn rect_of(source: &Source, monitor: impl Fn(usize) -> ((i32, i32), (u32, u32)), window: impl Fn(isize) -> Result<((i32, i32), (u32, u32))>) -> Result<Value> {
+pub(crate) fn rect_of(source: &Source, monitor: impl Fn(usize) -> ((i32, i32), (u32, u32)), window: impl Fn(isize) -> Result<((i32, i32), (u32, u32))>) -> Result<Value> {
     let ((x, y), (w, h)) = match *source {
         Source::Monitor(index) => monitor(index),
         Source::Window(hwnd) => window(hwnd)?,

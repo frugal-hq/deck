@@ -1,6 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "windows": ["main", "rec", "rec-bar", "rec-ink", "rec-frame", "rec-cam"],
+  "windows": ["main", "rec", "rec-bar", "rec-ink", "rec-frame", "rec-cam", "snap"],
   "permissions": ["core:event:default", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:window:allow-cursor-position", "core:window:allow-inner-position", "dialog:allow-open"]
 }

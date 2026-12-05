@@ -19,6 +19,7 @@ mod os;
 mod procs;
 mod rec_windows;
 mod recorder;
+mod snap;
 mod statusline;
 mod tasks;
 mod transcript;
@@ -311,6 +312,16 @@ fn main() {
             recorder::recorder_folder,
             recorder::recorder_space,
             recorder::recorder_set_folder,
+            snap::snap_open,
+            snap::snap_view,
+            snap::snap_capture,
+            snap::snap_windows,
+            snap::snap_save,
+            snap::snap_folder,
+            snap::snap_set_folder,
+            snap::snap_reveal,
+            snap::snap_ocr,
+            snap::snap_hotkey,
             window_action,
             os::files_pick,
             os::folder_pick,

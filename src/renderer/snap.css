@@ -1,0 +1,139 @@
+/* Deck Snap (snap.html): ported from the approved preview ~/.frugal-deck/previews/snap, in its order, editor layout A.
+   Loads after app.css, only in Deck Snap, so these class names stay out of the main window. Phase 1: the annotation
+   tools, the compact toolbar and the editor layouts B and C come with the editor. */
+
+/* ---------- Window chrome (Deck Rec) ---------- */
+.rec { position: relative; display: grid; grid-template-rows: var(--size-chrome) minmax(0, 1fr) auto; width: min(1080px, 100%); height: min(700px, calc(100vh - 130px)); overflow: hidden; border-radius: var(--radius-card); background: var(--color-paper); box-shadow: var(--shadow-card), 0 0 0 var(--rule-hair) var(--color-rule); }
+.rec__bar { display: flex; align-items: center; gap: var(--space-sm); padding-inline: var(--space-sm) var(--space-2xs); border-block-end: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); }
+.rec__bar .spacer, .rec__foot .spacer { flex: 1; }
+.rec__body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.rx-brand { display: flex; align-items: center; gap: var(--space-xs); font-weight: 500; font-size: var(--text-sm); white-space: nowrap; }
+.rx-brand small { padding: 0 var(--space-2xs); border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-accent); font-family: var(--font-outlier); font-size: 0.6875rem; letter-spacing: 0.08em; }
+.mark { display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--color-accent); color: var(--color-accent-ink); box-shadow: 0 0 12px var(--color-accent-soft); }
+.rec__foot { display: flex; align-items: center; gap: var(--space-sm); min-height: 65px; padding: var(--space-xs) var(--space-md); border-block-start: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); }
+.status { display: inline-flex; flex: none; align-items: center; gap: var(--space-xs); font-size: var(--text-sm); }
+.status i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-ok); }
+.status[data-s="loading"] i { background: var(--color-warn); }
+.status[data-s="empty"] i { background: var(--color-muted); }
+.status[data-s="error"] i { background: var(--color-bad); }
+.summary { min-width: 0; color: var(--color-muted); font-family: var(--font-outlier); font-size: 0.6875rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recbtn { display: inline-flex; flex: none; align-items: center; gap: var(--space-sm); height: 48px; padding: 0 var(--space-md) 0 var(--space-2xs); border: 0; border-radius: calc(var(--size-rec) / 2); background: var(--color-paper-3); color: var(--color-ink); font: inherit; font-weight: 500; cursor: pointer; box-shadow: var(--shadow-inset); transition: filter var(--dur-micro) var(--ease-out), scale var(--dur-micro) var(--ease-out); }
+.recbtn:hover:not(:disabled) { filter: brightness(1.14); } .recbtn:active:not(:disabled) { scale: 0.97; }
+.recbtn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+.recbtn:disabled { color: var(--color-muted); cursor: not-allowed; }
+.recbtn__dot { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--color-accent); color: var(--color-accent-ink); box-shadow: 0 0 0 3px var(--color-accent-soft), 0 0 18px var(--color-accent-soft); }
+.recbtn:disabled .recbtn__dot { background: var(--color-control); color: var(--color-muted); box-shadow: none; }
+
+/* stage */
+.rx-stage { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; padding: var(--space-md); }
+.monitor { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-height: 0; padding: var(--space-md) var(--space-md) 48px; border-radius: var(--radius-card); background: var(--color-paper-3); box-shadow: var(--shadow-inset); user-select: none; }
+.monitor__live { position: absolute; inset: auto auto var(--space-sm) var(--space-sm); z-index: var(--z-raised); display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); background: var(--color-control-2); box-shadow: var(--shadow-float); font-size: var(--text-xs); color: var(--color-ink-2); white-space: nowrap; }
+.monitor__live i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
+
+/* source picker */
+.source { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); min-width: 0; }
+.targets { display: flex; align-items: center; height: calc(var(--size-control-sm) + 2 * var(--space-3xs) + 2px); min-width: 0; padding-inline: var(--space-sm); border-radius: var(--radius-pill); background: var(--color-paper-2); }
+.targets > [data-for] { display: none; align-items: center; gap: var(--space-sm); white-space: nowrap; }
+.targets[data-kind="region"] [data-for="region"], .targets[data-kind="window"] [data-for="window"], .targets[data-kind="screen"] [data-for="screen"] { display: flex; }
+.targets__name { font-size: var(--text-sm); }
+.targets__meta { color: var(--color-muted); font-size: var(--text-xs); }
+.map { position: relative; width: 84px; height: 26px; flex: none; }
+.map button { position: absolute; display: grid; place-items: center; border: 0; border-radius: var(--radius-xs); background: var(--color-control); color: var(--color-muted); font-family: var(--font-outlier); font-size: 0.6875rem; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
+.map button:hover { background: var(--color-rule-2); color: var(--color-ink); }
+.map button[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); }
+
+/* side panel */
+.rx-side { display: grid; align-content: start; gap: var(--space-xs); min-height: 0; overflow-y: auto; padding: var(--space-md) var(--space-md) var(--space-md) 0; scrollbar-width: thin; scrollbar-color: var(--color-control) transparent; }
+.pane__title { margin: var(--space-xs) 0 0; padding-inline: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); font-weight: 400; letter-spacing: 0; }
+.pane__title:first-child { margin-block-start: 0; }
+.opts { display: grid; padding: var(--space-3xs) var(--space-sm); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.opt { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--size-control); font-size: var(--text-sm); }
+.opts > .opt + .opt { border-block-start: var(--rule-hair) solid var(--color-rule); }
+.opt__label { display: inline-flex; align-items: center; gap: var(--space-xs); min-width: 0; }
+.opt__label[data-tip] { text-decoration: underline dotted var(--color-rule-2); text-underline-offset: 4px; cursor: help; }
+
+/* floating mini bar */
+.mini { position: absolute; z-index: var(--z-raised); display: flex; align-items: center; gap: var(--space-3xs); padding: var(--space-2xs); border-radius: calc(var(--radius-pill) + var(--space-2xs)); background: var(--color-control-2); box-shadow: var(--shadow-card), 0 0 0 var(--rule-hair) var(--color-rule); white-space: nowrap; cursor: default; }
+.mini--top { inset: var(--space-sm) auto auto 50%; translate: -50% 0; }
+.mini--br { inset: auto var(--space-sm) var(--space-sm) auto; }
+.mini .btn { min-height: var(--size-row); }
+.mini .btn--icon { width: var(--size-row); }
+.mini__grip { width: 14px; height: var(--size-row); flex: none; padding: 0; border: 0; background: radial-gradient(circle, var(--color-rule-2) 1.2px, transparent 1.6px) 0 0 / 5px 5px; cursor: grab; }
+.mini__sep { width: 1px; height: 18px; flex: none; margin-inline: var(--space-2xs); background: var(--color-rule); }
+.mini__label { padding-inline: var(--space-xs); color: var(--color-muted); font-size: var(--text-xs); }
+
+/* ---------- 1. Launcher ---------- */
+.launch { width: min(40rem, 100%); height: auto; grid-template-rows: var(--size-chrome) auto auto; }
+.launch__body { display: grid; gap: var(--space-md); padding: var(--space-md); }
+.launch__body .opts select { max-width: 12rem; }
+
+/* ---------- 2. Region ---------- */
+.desktop { position: relative; width: min(1180px, 100%, (100vh - 140px) * 16 / 9); aspect-ratio: 16 / 9; border-radius: var(--radius-card); overflow: hidden; box-shadow: var(--shadow-card); cursor: crosshair; user-select: none; touch-action: none; }
+.desktop > img { width: 100%; height: 100%; }
+.sel { --frame-color: var(--color-accent); position: absolute; box-shadow: 0 0 0 200vmax var(--color-scrim); outline: 1px solid var(--color-accent); pointer-events: none; }
+.frame { position: absolute; inset: -6px; border-radius: 10px; --c: var(--frame-color); background:
+  linear-gradient(var(--c), var(--c)) top left / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) top left / 3px 22px no-repeat,
+  linear-gradient(var(--c), var(--c)) top right / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) top right / 3px 22px no-repeat,
+  linear-gradient(var(--c), var(--c)) bottom left / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) bottom left / 3px 22px no-repeat,
+  linear-gradient(var(--c), var(--c)) bottom right / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) bottom right / 3px 22px no-repeat; }
+.frame__tag { position: absolute; inset: -28px auto auto 0; padding: 1px var(--space-xs); border-radius: var(--radius-sm); background: var(--color-accent); color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: 0.6875rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cross { position: absolute; pointer-events: none; background: oklch(100% 0 0 / 0.55); mix-blend-mode: difference; }
+.cross--x { inset-inline: 0; height: 1px; } .cross--y { inset-block: 0; width: 1px; }
+.loupe { position: absolute; display: grid; justify-items: center; gap: var(--space-2xs); pointer-events: none; }
+.loupe canvas { width: 116px; height: 116px; border-radius: 50%; background: oklch(98% 0 0); box-shadow: 0 0 0 3px var(--color-paper-3), var(--shadow-float); }
+.loupe span { padding: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); background: var(--color-control-2); box-shadow: var(--shadow-float); font-family: var(--font-outlier); font-size: 0.6875rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ---------- 3. Editor: A floating ---------- */
+.ed:not([data-v="b"]) .rx-side { display: none; }
+.ed[data-v="a"] .monitor { padding-block: 64px 60px; }
+#acts { display: flex; align-items: center; gap: var(--space-3xs); }
+
+/* undo bar (app.css .undo-bar), placed inside a window or a list */
+.undo-bar.ed__toast { position: absolute; z-index: var(--z-toast); inset: 120px var(--space-lg) auto auto; transform: none; width: max-content; }
+.undo-bar > span { flex: 1; min-width: 0; color: var(--color-ink); font-size: var(--text-sm); }
+.undo-bar > .icon { color: var(--color-ok); }
+.undo-bar[data-bad] > .icon { color: var(--color-bad); }
+
+/* ---------- 4. Actions ---------- */
+.text-in { border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-3); box-shadow: var(--shadow-inset); color: var(--color-ink); outline: none; transition: border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out); }
+.text-in:hover { border-color: var(--color-rule-2); }
+.text-in:focus { border-color: var(--color-accent); box-shadow: var(--shadow-ring); }
+
+/* ---------- 5. Extract text ---------- */
+.ocr .rec__body { grid-template-columns: minmax(0, 1fr) var(--rec-side); }
+.ocr .rx-side { grid-template-rows: auto minmax(0, 1fr); }
+.ocr__title { display: flex; align-items: center; justify-content: space-between; }
+.ocr__title .btn { width: var(--size-control-xs); min-height: var(--size-control-xs); }
+.ocr__text { width: 100%; height: 100%; min-height: 0; resize: none; padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-card); color: var(--color-ink-2); font-family: var(--font-outlier); font-size: var(--text-xs); line-height: 1.7; }
+.ocr__state { display: grid; place-content: center; justify-items: center; gap: var(--space-sm); padding: var(--space-md); border-radius: var(--radius-card); background: var(--color-paper-2); color: var(--color-muted); font-size: var(--text-sm); text-align: center; }
+.ocr__state .icon { width: var(--icon-lg); height: var(--icon-lg); }
+.ocr__state[data-s="error"] .icon { color: var(--color-bad); }
+.spin { width: 20px; height: 20px; border: 2px solid var(--color-accent-soft); border-top-color: var(--color-accent); border-radius: 50%; animation: spin 700ms linear infinite; }
+.ocr-box { fill: oklch(80% 0.15 80 / 0.16); stroke: oklch(62% 0.15 70); stroke-width: 1.5; }
+.ocr:not([data-state="result"]) .ocr-boxes { display: none; }
+
+/* ---------- Deck Snap in the app: what the preview's demo does not draw ---------- */
+/* The window is the view: each fills it (the preview sizes and shadows them as demo cards). */
+.snap-page { overflow: hidden; background: var(--color-paper); }
+.snap-page :is(.rec, .desktop) { width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
+.snap-page .launch { grid-template-rows: var(--size-chrome) 1fr auto; }
+.snap-page .desktop { aspect-ratio: auto; }
+.desktop > img { position: absolute; inset: 0; max-width: none; }
+.desktop:not([data-mode="region"]) :is(.cross, .loupe) { display: none; }
+.desktop[data-mode="window"] { cursor: pointer; }
+/* At the top of the screen the size goes inside the selection. */
+.sel[data-inside] .frame__tag { inset: var(--space-xs) auto auto var(--space-xs); }
+/* The loupe's center row and column, as the preview draws them; snap.mjs paints the canvas with it. */
+.loupe { --loupe-cross: oklch(72% 0.17 70 / 0.65); }
+/* Deck Rec's folder button. */
+.opt .btn--ghost { max-width: 11rem; min-height: var(--size-control-xs); padding-inline: var(--space-xs); overflow: hidden; text-overflow: ellipsis; }
+
+/* The capture at its own ratio, never past 100%: snap.mjs sets --r (width / height) and --w (its width at 100%). */
+.fit { container-type: size; display: grid; place-items: center; min-width: 0; min-height: 0; }
+.shot { --r: 1.7778; --w: 100%; position: relative; width: min(100cqw, 100cqh * var(--r), var(--w)); aspect-ratio: var(--r); }
+.shot > :is(canvas, svg) { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ocr-box { vector-effect: non-scaling-stroke; }
+
+/* Extract text: the side panel and the footer's text actions only then; the image actions only outside it. */
+.ed.ocr .rx-side { display: grid; }
+.ocr #acts, .ocr #snap-new, .ed:not(.ocr) [data-ocr] { display: none; }

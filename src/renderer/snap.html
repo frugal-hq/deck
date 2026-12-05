@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+<link rel="icon" href="data:,">
+<title>Deck Snap</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./snap.css">
+</head>
+<body class="snap-page">
+<svg hidden>
+  <symbol id="s-snap" viewBox="0 0 16 16"><path d="M4 1.75V12h10.25M1.75 4H12v10.25"/></symbol>
+  <symbol id="r-area" viewBox="0 0 16 16"><path d="M2 5V3a1 1 0 0 1 1-1h2M11 2h2a1 1 0 0 1 1 1v2M14 11v2a1 1 0 0 1-1 1h-2M5 14H3a1 1 0 0 1-1-1v-2"/><rect x="5.5" y="5.5" width="5" height="5" rx="1"/></symbol>
+  <symbol id="r-window" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M1.75 5.75h12.5M4 4.25h.01M5.75 4.25h.01"/></symbol>
+  <symbol id="r-screen" viewBox="0 0 16 16"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11v2.75"/></symbol>
+  <symbol id="r-min" viewBox="0 0 16 16"><path d="M4 8h8"/></symbol>
+  <symbol id="r-x" viewBox="0 0 16 16"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></symbol>
+  <symbol id="r-folder" viewBox="0 0 16 16"><path d="M1.75 4.25c0-.7.55-1.25 1.25-1.25h3l1.5 1.75h5.5c.7 0 1.25.55 1.25 1.25v6c0 .7-.55 1.25-1.25 1.25H3c-.7 0-1.25-.55-1.25-1.25z"/></symbol>
+  <symbol id="r-send" viewBox="0 0 16 16"><path d="M2.5 8 13.5 2.5 10.5 13.5 8 8.5z"/><path d="m8 8.5 5.5-6"/></symbol>
+  <symbol id="s-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.25c0-.4-.35-.75-.75-.75h-6.5c-.4 0-.75.35-.75.75v6.5c0 .4.35.75.75.75h.25"/></symbol>
+  <symbol id="s-save" viewBox="0 0 16 16"><path d="M8 2v8M4.75 7 8 10.25 11.25 7M2.75 13.5h10.5"/></symbol>
+  <symbol id="s-scan" viewBox="0 0 16 16"><path d="M2 5V3a1 1 0 0 1 1-1h2M11 2h2a1 1 0 0 1 1 1v2M14 11v2a1 1 0 0 1-1 1h-2M5 14H3a1 1 0 0 1-1-1v-2M5 6h6M5 8.5h6M5 11h3.5"/></symbol>
+  <symbol id="s-check" viewBox="0 0 16 16"><path d="m3 8.5 3.5 3.5L13 4.5"/></symbol>
+  <symbol id="s-alert" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v4M8 11h.01"/></symbol>
+</svg>
+
+<!-- 1. Launcher -->
+<div class="rec launch" id="launch">
+  <header class="rec__bar" data-tauri-drag-region>
+    <div class="rx-brand" data-tauri-drag-region data-i18n="settings.snap.title"><span class="mark" data-tauri-drag-region><svg class="icon icon--sm" aria-hidden="true"><use href="#s-snap"/></svg></span>Deck Snap <small data-tauri-drag-region>SNAP</small></div>
+    <span class="spacer" data-tauri-drag-region></span>
+    <button class="btn btn--icon btn--ghost" type="button" data-do="minimize" aria-label="Minimize" data-tip="Minimize" data-i18n-aria-label="bar.minimize.label" data-i18n-tip="bar.minimize.label"><svg class="icon" aria-hidden="true"><use href="#r-min"/></svg></button>
+    <button class="btn btn--icon btn--ghost" type="button" data-do="close" aria-label="Close" data-tip="Close Deck Snap" data-kbd="Esc" data-i18n-aria-label="common.close" data-i18n-tip="snap.close.tip"><svg class="icon" aria-hidden="true"><use href="#r-x"/></svg></button>
+  </header>
+  <div class="launch__body">
+    <div class="source">
+      <div class="seg" role="radiogroup" aria-label="Capture mode" data-i18n-aria-label="snap.mode"><label data-tip="Drag a rectangle" data-i18n-tip="snap.mode.region.tip" data-i18n="snap.mode.region"><input type="radio" name="mode" value="region" checked><svg class="icon icon--sm" aria-hidden="true"><use href="#r-area"/></svg>Region</label><label data-tip="Click one window" data-i18n-tip="snap.mode.window.tip" data-i18n="recorder.source.window"><input type="radio" name="mode" value="window"><svg class="icon icon--sm" aria-hidden="true"><use href="#r-window"/></svg>Window</label><label data-tip="One monitor" data-i18n-tip="snap.mode.screen.tip" data-i18n="snap.mode.screen"><input type="radio" name="mode" value="screen"><svg class="icon icon--sm" aria-hidden="true"><use href="#r-screen"/></svg>Full screen</label></div>
+      <div class="targets" id="targets" data-kind="region">
+        <div data-for="region"><span class="targets__meta" data-i18n="snap.mode.region.tip">Drag a rectangle</span></div>
+        <div data-for="window"><span class="targets__meta" data-i18n="snap.mode.window.tip">Click one window</span></div>
+        <div data-for="screen"><div class="map" id="map" role="group" aria-label="Screens" data-i18n-aria-label="rec.screens"></div><span class="targets__name" id="monitor-name"></span><span class="targets__meta" id="monitor-size"></span></div>
+      </div>
+    </div>
+    <div class="opts">
+      <div class="opt"><span class="opt__label" data-tip="Time to open a menu before the capture" data-i18n-tip="snap.delay.tip" data-i18n="snap.delay">Delay</span><div class="seg" role="radiogroup" aria-label="Delay" data-i18n-aria-label="snap.delay"><label data-i18n="snap.delay.none"><input type="radio" name="delay" value="0" checked>None</label><label data-sec="3"><input type="radio" name="delay" value="3">3 s</label><label data-sec="5"><input type="radio" name="delay" value="5">5 s</label><label data-sec="10"><input type="radio" name="delay" value="10">10 s</label></div></div>
+      <div class="opt"><span class="opt__label" data-tip="Starts a capture from any app" data-i18n-tip="snap.hotkey.tip" data-i18n="snap.hotkey">Global hotkey</span><span class="kbd"><b>Alt</b><b>Shift</b><b>S</b></span></div>
+      <div class="opt"><span class="opt__label" data-tip="Draws the mouse pointer in the image" data-i18n-tip="snap.pointer.tip" data-i18n="snap.pointer">Include the pointer</span><input id="cursor" class="switch" type="checkbox" role="switch" aria-label="Include the pointer" data-i18n-aria-label="snap.pointer"></div>
+      <div class="opt"><span class="opt__label" data-tip="The editor can send, copy, save or read the text" data-i18n-tip="snap.after.tip" data-i18n="snap.after">After capture</span><select id="after" aria-label="After capture" data-i18n-aria-label="snap.after"><option value="editor" data-i18n="snap.after.editor">Open the editor</option><option value="copy" data-i18n="snap.after.copy">Copy to clipboard</option><option value="send" data-i18n="rec.send">Send to chat</option></select></div>
+      <div class="opt"><span class="opt__label" data-i18n="settings.recorder.folder">Folder</span><button id="folder" class="btn btn--ghost" type="button" data-tip="Change folder" data-i18n-tip="rec.folder.change"><svg class="icon icon--sm" aria-hidden="true"><use href="#r-folder"/></svg></button></div>
+    </div>
+  </div>
+  <footer class="rec__foot">
+    <span class="status" id="launch-status" role="status"><i></i><span id="launch-state" data-i18n="rec.ready">Ready</span></span>
+    <span class="summary" id="launch-summary"></span>
+    <span class="spacer"></span>
+    <button id="capture" class="recbtn" type="button" data-tip="Capture with the selected mode" data-kbd="Alt+Shift+S" data-i18n-tip="snap.capture.tip"><span class="recbtn__dot"><svg class="icon" aria-hidden="true"><use href="#s-snap"/></svg></span><span id="capture-label" data-i18n="snap.capture.region">Capture region</span></button>
+  </footer>
+</div>
+
+<!-- 2. Picking over the frozen screen: the window covers the screen it was taken from -->
+<div class="desktop" id="pick" data-mode="region" hidden>
+  <img id="frozen" alt="" draggable="false">
+  <i class="cross cross--x" id="cross-x" hidden></i><i class="cross cross--y" id="cross-y" hidden></i>
+  <div class="sel" id="sel" hidden><div class="frame"></div><span class="frame__tag" id="sel-size"></span></div>
+  <div class="loupe" id="loupe" hidden><canvas id="loupe-view" width="116" height="116"></canvas><span id="coords"></span></div>
+  <div class="mini mini--top" id="deskbar" role="toolbar" aria-label="Capture" data-i18n-aria-label="snap.pick">
+    <button class="mini__grip" id="grip" type="button" aria-label="Move" data-tip="Drag to move" data-i18n-aria-label="snap.move" data-i18n-tip="snap.move.tip"></button>
+    <button class="btn btn--icon btn--ghost" type="button" data-mode="region" aria-pressed="true" aria-label="Region" data-tip="Region" data-kbd="R" data-i18n-aria-label="snap.mode.region" data-i18n-tip="snap.mode.region"><svg class="icon" aria-hidden="true"><use href="#r-area"/></svg></button><button class="btn btn--icon btn--ghost" type="button" data-mode="window" aria-pressed="false" aria-label="Window" data-tip="Window" data-kbd="W" data-i18n-aria-label="recorder.source.window" data-i18n-tip="recorder.source.window"><svg class="icon" aria-hidden="true"><use href="#r-window"/></svg></button><button class="btn btn--icon btn--ghost" type="button" data-mode="screen" aria-pressed="false" aria-label="Full screen" data-tip="Full screen" data-kbd="F" data-i18n-aria-label="snap.mode.screen" data-i18n-tip="snap.mode.screen"><svg class="icon" aria-hidden="true"><use href="#r-screen"/></svg></button>
+    <span class="mini__sep"></span>
+    <span class="mini__label" id="pick-label" role="status" data-i18n="snap.pick.region">Drag to select</span>
+    <button id="pick-capture" class="btn btn--accent" type="button" data-tip="Capture the selection" data-kbd="Enter" data-i18n-tip="snap.pick.tip" data-i18n="snap.pick">Capture</button>
+    <button id="pick-cancel" class="btn btn--ghost" type="button" data-tip="Leave without capturing" data-kbd="Esc" data-i18n-tip="snap.cancel.tip" data-i18n="common.cancel">Cancel</button>
+  </div>
+</div>
+
+<!-- 3. Editor (layout A), with 5. Extract text as its side panel. Phase 2 turns #snap-canvas into the annotation editor. -->
+<div class="rec ed" id="editor" data-v="a" hidden>
+  <header class="rec__bar" data-tauri-drag-region>
+    <div class="rx-brand" data-tauri-drag-region data-i18n="settings.snap.title"><span class="mark" data-tauri-drag-region><svg class="icon icon--sm" aria-hidden="true"><use href="#s-snap"/></svg></span>Deck Snap <small data-tauri-drag-region>SNAP</small></div>
+    <span class="spacer" data-tauri-drag-region></span>
+    <button id="snap-new" class="btn btn--ghost" type="button" data-do="new" data-tip="Take another capture" data-kbd="Alt+Shift+S" data-i18n-tip="snap.new.tip" data-i18n="snap.new">New capture</button>
+    <button class="btn btn--icon btn--ghost" type="button" data-do="minimize" aria-label="Minimize" data-tip="Minimize" data-i18n-aria-label="bar.minimize.label" data-i18n-tip="bar.minimize.label"><svg class="icon" aria-hidden="true"><use href="#r-min"/></svg></button>
+    <button class="btn btn--icon btn--ghost" type="button" data-do="close" aria-label="Close" data-tip="Close Deck Snap" data-kbd="Esc" data-i18n-aria-label="common.close" data-i18n-tip="snap.close.tip"><svg class="icon" aria-hidden="true"><use href="#r-x"/></svg></button>
+  </header>
+  <div class="rec__body">
+    <div class="rx-stage">
+      <div class="monitor" id="stage">
+        <div class="fit"><div class="shot" id="shot"><canvas id="snap-canvas" role="img" aria-label="Captured image" data-i18n-aria-label="snap.image"></canvas><svg class="ocr-boxes" id="ocr-boxes" preserveAspectRatio="none" aria-hidden="true"></svg></div></div>
+        <span class="monitor__live"><i></i><span id="live"></span></span>
+        <div class="mini mini--br" id="acts" role="toolbar" aria-label="Capture actions" data-i18n-aria-label="snap.acts"><button class="btn" type="button" data-act="ocr" data-tip="Read the text in this image" data-kbd="Ctrl+E" data-i18n-tip="snap.ocr.tip" data-i18n="snap.ocr"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-scan"/></svg>Extract text</button><button class="btn" type="button" data-act="copy" data-tip="Copy to clipboard" data-kbd="Ctrl+C" data-i18n-tip="snap.after.copy" data-i18n="common.copy"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-copy"/></svg>Copy</button><button class="btn" id="save" type="button" data-act="save" data-tip="Save" data-kbd="Ctrl+S" data-i18n-tip="common.save" data-i18n="common.save"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-save"/></svg>Save</button><button class="btn btn--accent" type="button" data-act="send" data-tip="Attach to the active chat" data-kbd="Ctrl+Enter" data-i18n-tip="snap.send.tip" data-i18n="rec.send"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#r-send"/></svg></span>Send to chat</button></div>
+      </div>
+    </div>
+    <aside class="rx-side" aria-label="Extracted text" data-i18n-aria-label="snap.ocr.title">
+      <div class="ocr__title"><h3 class="pane__title" data-i18n="snap.ocr.title">Extracted text</h3><button id="ocr-close" class="btn btn--icon btn--ghost" type="button" aria-label="Close panel" data-tip="Close panel" data-i18n-aria-label="snap.ocr.close" data-i18n-tip="snap.ocr.close"><svg class="icon icon--sm" aria-hidden="true"><use href="#r-x"/></svg></button></div>
+      <textarea id="ocr-text" class="ocr__text text-in" data-s="result" aria-label="Recognized text" spellcheck="false" data-i18n-aria-label="snap.ocr.text" hidden></textarea>
+      <div class="ocr__state" data-s="loading" role="status" hidden><span class="spin"></span><span data-i18n="snap.ocr.reading">Reading text…</span></div>
+      <div class="ocr__state" data-s="empty" hidden><svg class="icon" aria-hidden="true"><use href="#s-scan"/></svg><span><span data-i18n="snap.ocr.empty">No text found.</span><br><span data-i18n="snap.ocr.empty.hint">Capture a larger or sharper area.</span></span><button class="btn" type="button" data-do="new" data-i18n="snap.new">New capture</button></div>
+      <div class="ocr__state" data-s="error" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#s-alert"/></svg><span><span data-i18n="snap.ocr.failed">Could not read the text.</span><br><span id="ocr-error"></span></span><button id="ocr-retry" class="btn" type="button" data-i18n="snap.ocr.retry">Try again</button></div>
+    </aside>
+  </div>
+  <footer class="rec__foot">
+    <span class="status" id="status"><i></i><span id="status-text" data-i18n="rec.ready">Ready</span></span>
+    <span class="summary" id="summary" role="status"></span>
+    <span class="spacer" data-ocr></span>
+    <button id="ocr-copy" class="btn" type="button" data-ocr data-tip="Copy the text" data-i18n-tip="snap.ocr.copy.tip" data-i18n="snap.ocr.copy"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-copy"/></svg>Copy text</button>
+    <button id="ocr-send" class="recbtn" type="button" data-ocr data-tip="Put the text in the active chat" data-i18n-tip="snap.ocr.send.tip" data-i18n="rec.send"><span class="recbtn__dot"><svg class="icon" aria-hidden="true"><use href="#r-send"/></svg></span>Send to chat</button>
+  </footer>
+  <div class="undo-bar ed__toast" id="toast" role="status" hidden><svg class="icon" aria-hidden="true"><use id="toast-icon" href="#s-check"/></svg><span id="toast-text"></span><button id="toast-act" class="btn" type="button" hidden></button></div>
+</div>
+
+<div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
+<script type="module" src="./snap.mjs"></script>
+</body>
+</html>
