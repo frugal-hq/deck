@@ -29,6 +29,8 @@ function fade(mark) {
   if (still.matches) return mark.remove();
   mark.toggleAttribute('data-fading', true);
   mark.addEventListener('transitionend', () => mark.remove(), { once: true });
+  // A throttled window may never end the transition.
+  setTimeout(() => mark.remove(), 1000);
 }
 function finish() {
   if (!drawing) return;
