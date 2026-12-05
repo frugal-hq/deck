@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Deck Rec bar</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./rec.css">
+<style>
+  html, body { height: auto; background: transparent; overflow: hidden; user-select: none; }
+  body { display: flex; justify-content: center; align-items: flex-start; }
+  /* The window is sized to this box: its padding is room for the shadows and, below, for the tooltips. */
+  .stack { display: flex; flex: none; flex-direction: column; align-items: center; gap: var(--space-xs); width: max-content; min-width: 18rem; padding: var(--space-md) var(--space-md) var(--space-xl); }
+  .stack[data-done] { padding-block-end: var(--space-md); }
+  /* the preview places these on its demo desktop; here the window places them */
+  .stack > :is(.mini, .rx-sub, .notepop, .notes, .done) { position: static; inset: auto; translate: none; }
+  .stack > .rx-sub { display: flex; }
+  .stack > .notepop { display: grid; }
+  .done__confirm { justify-content: end; }
+  /* the preview's .desk window, the placeholder of a recording with no thumbnail */
+  .desk__win { position: absolute; display: grid; grid-template-columns: 22% 1fr; overflow: hidden; border-radius: 6px; background: var(--color-paper); box-shadow: var(--shadow-card); }
+  .desk__side { display: grid; align-content: start; gap: 7%; padding: 8% 10%; background: var(--color-paper-2); }
+  .desk__side i, .desk__main i { display: block; height: 5px; border-radius: 3px; background: var(--color-control); }
+  .desk__main { display: grid; align-content: start; gap: 5px; padding: 5%; }
+  .desk__main i:nth-child(3n) { width: 60%; }
+  .desk__main i:nth-child(4n) { width: 82%; background: var(--color-accent-soft); }
+</style>
+</head>
+<body>
+<svg hidden>
+  <symbol id="r-mic" viewBox="0 0 16 16"><rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.25"/></symbol>
+  <symbol id="r-speaker" viewBox="0 0 16 16"><path d="M2.5 6v4h2.75L9 13V3L5.25 6zM11.5 5.75a3 3 0 0 1 0 4.5M13 4a5.5 5.5 0 0 1 0 8"/></symbol>
+  <symbol id="r-camera" viewBox="0 0 16 16"><circle cx="8" cy="7" r="4.75"/><circle cx="8" cy="7" r="1.75"/><path d="M5 14h6M8 11.75V14"/></symbol>
+  <symbol id="r-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
+  <symbol id="r-play" viewBox="0 0 16 16"><path d="M5 3.25v9.5L12.5 8z"/></symbol>
+  <symbol id="r-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="r-pen" viewBox="0 0 16 16"><path d="M10.75 2.75 13.25 5.25 5.5 13H3v-2.5zM9.25 4.25l2.5 2.5"/></symbol>
+  <symbol id="r-spot" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/></symbol>
+  <symbol id="r-note" viewBox="0 0 16 16"><path d="M3 2.75h10v7.5L9.75 13.25H3z"/><path d="M9.75 13.25v-3h3.25M5.5 6h5M5.5 8.5h2.5"/></symbol>
+  <symbol id="r-collapse" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol>
+  <symbol id="r-expand" viewBox="0 0 16 16"><path d="M3 6.5 8 2l5 4.5M3 9.5 8 14l5-4.5"/></symbol>
+  <symbol id="r-x" viewBox="0 0 16 16"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></symbol>
+  <symbol id="r-folder" viewBox="0 0 16 16"><path d="M1.75 4.25c0-.7.55-1.25 1.25-1.25h3l1.5 1.75h5.5c.7 0 1.25.55 1.25 1.25v6c0 .7-.55 1.25-1.25 1.25H3c-.7 0-1.25-.55-1.25-1.25z"/></symbol>
+  <symbol id="r-send" viewBox="0 0 16 16"><path d="M2.5 8 13.5 2.5 10.5 13.5 8 8.5z"/><path d="m8 8.5 5.5-6"/></symbol>
+  <symbol id="r-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6 4.25V2.75h4v1.5M4 4.25l.75 9h6.5l.75-9"/></symbol>
+  <symbol id="r-undo" viewBox="0 0 16 16"><path d="M4.5 6.5h5.25a3 3 0 0 1 0 6H6M4.5 6.5l2.5-2.5M4.5 6.5 7 9"/></symbol>
+  <symbol id="r-eraser" viewBox="0 0 16 16"><path d="m6 13.25 7.25-7.25-3.5-3.5-7.5 7.5 3.25 3.25zM6.75 5l4.25 4.25M6 13.25h7.5"/></symbol>
+</svg>
+
+<div class="stack" id="stack" hidden>
+  <div class="mini" id="mini" role="toolbar" aria-label="Deck Rec" hidden>
+    <button class="mini__grip" id="grip" type="button" aria-label="Move" data-i18n-aria-label="rec.bar.move" data-tip="Drag to move" data-i18n-tip="rec.bar.move.tip"></button>
+    <span class="mini__time"><i></i><b id="clock">00:00</b></span>
+    <button class="btn btn--icon btn--ghost" id="pause" type="button" aria-label="Pause" data-tip="Pause" data-kbd="Ctrl+Shift+P"><svg class="icon"><use href="#r-pause"/></svg></button>
+    <button class="btn btn--icon mini__stop" id="stop" type="button" aria-label="Stop" data-i18n-aria-label="rec.bar.stop" data-tip="Stop and save" data-i18n-tip="rec.bar.stop.tip" data-kbd="Ctrl+Shift+R" data-keep><svg class="icon"><use href="#r-stop"/></svg></button>
+    <span class="mini__sep"></span>
+    <button class="btn btn--ghost mini__aud" type="button" aria-pressed="true" data-mute="mic" aria-label="Microphone" data-i18n-aria-label="rec.bar.mic" data-tip="Mute microphone" data-i18n-tip="rec.bar.mic.tip" data-kbd="Ctrl+Shift+M"><svg class="icon"><use href="#r-mic"/></svg><span class="lvl"><i></i><i></i><i></i><i></i></span></button>
+    <button class="btn btn--ghost mini__aud" type="button" aria-pressed="true" data-mute="system" aria-label="System sound" data-i18n-aria-label="rec.bar.system" data-tip="Mute system sound" data-i18n-tip="rec.bar.system.tip"><svg class="icon"><use href="#r-speaker"/></svg><span class="lvl"><i></i><i></i><i></i><i></i></span></button>
+    <button class="btn btn--icon btn--ghost" id="camtog" type="button" aria-pressed="false" aria-label="Camera" data-i18n-aria-label="rec.bar.camera" data-tip="Hide camera" data-i18n-tip="rec.bar.camera.tip"><svg class="icon"><use href="#r-camera"/></svg></button>
+    <span class="mini__sep"></span>
+    <button class="btn btn--icon btn--ghost" id="pen" type="button" aria-pressed="false" aria-label="Pen" data-i18n-aria-label="rec.bar.pen" data-tip="Draw on the screen" data-i18n-tip="rec.bar.pen.tip" data-kbd="Ctrl+Shift+D"><svg class="icon"><use href="#r-pen"/></svg></button>
+    <button class="btn btn--icon btn--ghost" id="spot" type="button" aria-pressed="false" aria-label="Spotlight" data-i18n-aria-label="rec.bar.spot" data-tip="Dim everything but the cursor" data-i18n-tip="rec.bar.spot.tip"><svg class="icon"><use href="#r-spot"/></svg></button>
+    <button class="btn btn--icon btn--ghost" id="note" type="button" aria-pressed="false" aria-label="Note" data-i18n-aria-label="rec.note.title" data-tip="Note for Claude at this moment" data-i18n-tip="rec.bar.note.tip" data-kbd="Ctrl+Shift+N"><svg class="icon"><use href="#r-note"/></svg></button>
+    <span class="mini__sep"></span>
+    <button class="btn btn--icon btn--ghost" id="collapse" type="button" aria-label="Collapse" data-i18n-aria-label="rec.bar.collapse" data-keep><svg class="icon"><use href="#r-collapse"/></svg></button>
+  </div>
+
+  <div class="rx-sub" id="sub" role="toolbar" aria-label="Pen" data-i18n-aria-label="rec.bar.pen" hidden>
+    <div class="rx-swatches">
+      <button class="sw" type="button" style="--c: var(--color-rec)" data-color="rec" aria-label="Red" data-i18n-aria-label="rec.pen.red"></button>
+      <button class="sw" type="button" style="--c: var(--color-accent)" data-color="accent" aria-label="Yellow" data-i18n-aria-label="rec.pen.yellow"></button>
+      <button class="sw" type="button" style="--c: var(--color-ok)" data-color="ok" aria-label="Green" data-i18n-aria-label="rec.pen.green"></button>
+      <button class="sw" type="button" style="--c: var(--color-cool)" data-color="cool" aria-label="Blue" data-i18n-aria-label="rec.pen.blue"></button>
+      <button class="sw" type="button" style="--c: var(--color-ink)" data-color="ink" aria-label="White" data-i18n-aria-label="rec.pen.white"></button>
+    </div>
+    <span class="mini__sep"></span>
+    <div class="seg" role="radiogroup" aria-label="Tool" data-i18n-aria-label="rec.pen.tool">
+      <label><input type="radio" name="tool" value="stroke"><span data-i18n="rec.pen.stroke">Stroke</span></label>
+      <label><input type="radio" name="tool" value="arrow"><span data-i18n="rec.pen.arrow">Arrow</span></label>
+      <label><input type="radio" name="tool" value="box"><span data-i18n="rec.pen.box">Box</span></label>
+      <label><input type="radio" name="tool" value="marker"><span data-i18n="rec.pen.marker">Highlighter</span></label>
+    </div>
+    <span class="mini__sep"></span>
+    <label style="display:flex;gap:6px;align-items:center"><input class="switch" id="fade" type="checkbox" role="switch"><span data-i18n="rec.pen.fade">Fades in 3 s</span></label>
+    <button class="btn btn--icon btn--ghost" id="undo" type="button" aria-label="Undo" data-i18n-aria-label="common.undo" data-tip="Undo" data-i18n-tip="common.undo" data-kbd="Ctrl+Z"><svg class="icon"><use href="#r-undo"/></svg></button>
+    <button class="btn btn--icon btn--ghost" id="clear" type="button" aria-label="Clear all" data-i18n-aria-label="rec.pen.clear" data-tip="Clear all" data-i18n-tip="rec.pen.clear"><svg class="icon"><use href="#r-eraser"/></svg></button>
+  </div>
+
+  <div class="notepop" id="notepop" role="dialog" aria-label="Note" data-i18n-aria-label="rec.note.title" hidden>
+    <header><span data-i18n="rec.note.title" style="color:inherit;font:inherit">Note</span> <span id="note-at"></span></header>
+    <textarea id="note-text" maxlength="2000" aria-label="Note" data-i18n-aria-label="rec.note.title" placeholder="What happens at this moment…" data-i18n-placeholder="rec.note.placeholder"></textarea>
+    <p id="note-hint"></p>
+    <footer><button class="btn btn--ghost" id="note-cancel" type="button" data-i18n="common.cancel">Cancel</button><button class="btn btn--accent" id="note-add" type="button" data-i18n="common.add">Add</button></footer>
+  </div>
+
+  <div class="notes" id="notes" hidden></div>
+
+  <div class="done" id="done" role="dialog" aria-labelledby="done-title" hidden>
+    <div class="clip__thumb">
+      <img id="done-thumb" alt="" hidden>
+      <div class="desk" id="done-desk"><div class="desk__win"><div class="desk__side"><i></i><i></i><i></i></div><div class="desk__main"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+      <span class="clip__dur" id="done-dur"></span>
+    </div>
+    <div class="done__body">
+      <h3 id="done-title" data-i18n="rec.done.title">Recording ready</h3>
+      <span class="done__meta" id="done-meta"></span>
+      <div class="done__bar" data-transcribing><i></i></div>
+      <span class="done__meta" data-transcribing data-i18n="rec.done.transcribing">Transcribing the end…</span>
+      <div class="done__acts" id="done-acts">
+        <button class="btn btn--icon btn--ghost" id="discard" type="button" aria-label="Discard" data-i18n-aria-label="rec.done.discard" data-tip="Discard" data-i18n-tip="rec.done.discard"><svg class="icon"><use href="#r-trash"/></svg></button>
+        <button class="btn btn--icon btn--ghost" id="reveal" type="button" aria-label="Show in folder" data-i18n-aria-label="rec.done.reveal" data-tip="Show in folder" data-i18n-tip="rec.done.reveal"><svg class="icon"><use href="#r-folder"/></svg></button>
+        <button class="btn btn--icon btn--ghost" id="play" type="button" aria-label="Play" data-i18n-aria-label="rec.done.play" data-tip="Play" data-i18n-tip="rec.done.play"><svg class="icon"><use href="#r-play"/></svg></button>
+        <button class="btn btn--accent" id="send" type="button"><svg class="icon"><use href="#r-send"/></svg><span id="send-label"></span></button>
+      </div>
+      <span class="done__meta" id="discard-message" data-i18n="recordings.delete.message" hidden>The video and its frames are deleted from disk.</span>
+      <div class="done__acts done__confirm" id="discard-acts" hidden>
+        <button class="btn btn--ghost" id="discard-cancel" type="button" data-i18n="common.cancel">Cancel</button>
+        <button class="btn btn--danger" id="discard-ok" type="button" data-i18n="rec.done.discard.confirm">Discard recording</button>
+      </div>
+    </div>
+    <button class="btn btn--icon btn--ghost done__x" id="done-x" type="button" aria-label="Close" data-i18n-aria-label="common.close" data-tip="Close. The recording stays in Recordings." data-i18n-tip="rec.done.close.tip"><svg class="icon icon--sm"><use href="#r-x"/></svg></button>
+  </div>
+</div>
+<div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
+<script type="module" src="./rec-bar.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+// Deck Rec while it records: windows of its own over the screen, each transparent and always on top. rec-frame draws the
+// frame and the countdown, rec-ink the pen and the spotlight, rec-cam the camera bubble, and rec-bar the floating bar,
+// which turns into the done card when the recording stops. Deck Rec (rec.mjs) keeps the one session they draw and sends
+// all of it as 'rec-session' whenever it changes; a window asks for it with 'rec-ready' when it loads and sends its
+// buttons back as 'rec-action'. This module is what they share, and what rec.mjs uses to place them.
+import { loadLocale, applyI18n, t } from './i18n.mjs';
+import { initTooltips } from './tips.mjs';
+
+export const tauri = window.__TAURI__;
+// Commands answer {error} when they fail; a rejected call (a missing command, a refused permission) takes the same shape.
+export const invoke = (command, args) => tauri.core.invoke(command, args).catch((error) => ({ error: String(error) }));
+export const $ = (id) => document.getElementById(id);
+export const act = (action, details = {}) => tauri.event.emitTo('rec', 'rec-action', { ...details, action }).catch(() => {});
+
+const two = (n) => String(n).padStart(2, '0');
+export const clock = (ms) => `${two(Math.floor(ms / 60000))}:${two(Math.floor(ms / 1000) % 60)}`;
+// The recorded time: `ms` as of `at` (Date.now(), the same clock in every window), going on while it records.
+export const elapsed = (live) => (live?.ms ?? 0) + (live?.phase === 'recording' ? Date.now() - live.at : 0);
+const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+export const sizeText = (bytes) => (bytes >= 1e9 ? t('voice.size-gb', { size: decimal.format(bytes / 1e9) }) : t('voice.size-mb', { size: decimal.format(bytes / 1e6) }));
+
+// The mixer's scale puts -60, -40, -20, -10 and 0 dB evenly apart; the meters follow it.
+const STOPS = [[-60, 0], [-40, 0.25], [-20, 0.5], [-10, 0.75], [0, 1]];
+export function meterPosition(level) {
+  const db = 20 * Math.log10(Math.max(level, 1e-6));
+  const upper = STOPS.findIndex(([stop]) => db <= stop);
+  if (upper <= 0) return upper === 0 ? 0 : 1;
+  const [[d0, p0], [d1, p1]] = [STOPS[upper - 1], STOPS[upper]];
+  return p0 + ((p1 - p0) * (db - d0)) / (d1 - d0);
+}
+// A .lvl's four bars at a meter position from 0 to 1.
+export function paintLvl(lvl, position) {
+  lvl.querySelectorAll('i').forEach((bar, i) => {
+    bar.style.height = `${Math.max(20, position * [60, 100, 80, 50][i])}%`;
+  });
+}
+
+// The camera window's room around the bubble for its shadow, in CSS pixels: rec.css insets the bubble by --space-md.
+export const CAM_PAD = 16;
+// Window rectangles in physical pixels on a screen ({x, y, w, h, sf, work}) for content of w × h CSS pixels: the bar at
+// the top center, the preview's 4% down, and the done card at the bottom right of the work area, the preview's 3% and 4% in.
+const physical = (n, sf) => Math.max(1, Math.round(n * sf));
+export function barRect(display, w, h) {
+  const [width, height] = [physical(w, display.sf), physical(h, display.sf)];
+  return { x: Math.round(display.x + (display.w - width) / 2), y: Math.round(display.y + display.h * 0.04), w: width, h: height };
+}
+export function cardRect(display, w, h) {
+  const { work, sf } = display;
+  const [width, height] = [physical(w, sf), physical(h, sf)];
+  return { x: Math.round(work.x + work.w * 0.97 - width), y: Math.round(work.y + work.h * 0.96 - height), w: width, h: height };
+}
+
+// The frame window around the target: grown by the margins rec-frame.mjs insets its frame by, in CSS pixels.
+const FRAME_MARGINS = { none: [6, 36, 6, 6], corners: [6, 26, 6, 6], glow: [30, 30, 30, 30], image: [14, 36, 14, 14] };
+export function frameRect({ sf }, target, style) {
+  const [left, top, right, bottom] = (FRAME_MARGINS[style] ?? FRAME_MARGINS.corners).map((n) => Math.round(n * sf));
+  return { x: target.x - left, y: target.y - top, w: target.w + left + right, h: target.h + top + bottom };
+}
+// The camera window: a bubble of `size` CSS pixels in its corner of the target, the preview's 3% and 5% in.
+export function camRect({ sf }, target, pos, size) {
+  const [bubble, pad] = [physical(size, sf), Math.round(CAM_PAD * sf)];
+  const [dx, dy] = [Math.round(target.w * 0.03), Math.round(target.h * 0.05)];
+  const x = pos[1] === 'l' ? target.x + dx : target.x + target.w - dx - bubble;
+  const y = pos[0] === 't' ? target.y + dy : target.y + target.h - dy - bubble;
+  return { x: x - pad, y: y - pad, w: bubble + 2 * pad, h: bubble + 2 * pad };
+}
+
+// The image frame's PNG as a data URL, for the frame window, which cannot read files. It lives in IndexedDB because the
+// main window copies all of localStorage to ui.json.
+function frameStore(mode, work) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('deck-rec', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('files');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const request = work(open.result.transaction('files', mode).objectStore('files'));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      open.result.close();
+    };
+  });
+}
+export const saveFrameImage = (url) => frameStore('readwrite', (store) => store.put(url, 'frame'));
+export const frameImage = () => frameStore('readonly', (store) => store.get('frame'));
+
+// An overlay page: its strings and tooltips, and the language, which reloads it like Deck Rec.
+export async function startPage() {
+  await loadLocale();
+  applyI18n();
+  if ($('tooltip')) initTooltips($('tooltip'));
+  addEventListener('storage', (event) => {
+    if (event.key === 'language') location.reload();
+  });
+}
+// Draws every session Deck Rec sends, from the one it has now. Listening as this window's label gets each one once.
+export async function joinSession(draw) {
+  const { label } = tauri.window.getCurrentWindow();
+  await tauri.event.listen('rec-session', ({ payload }) => payload && draw(payload), { target: label });
+  await tauri.event.emitTo('rec', 'rec-ready', { label });
+}

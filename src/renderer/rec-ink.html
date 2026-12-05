@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Deck Rec ink</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./rec.css">
+<style>
+  html, body { background: transparent; overflow: hidden; user-select: none; }
+  /* the preview's .ink, always shown here: the window itself is the desktop */
+  .ink { display: block; pointer-events: auto; touch-action: none; fill: none; stroke-width: 3px; stroke-linecap: round; stroke-linejoin: round; }
+  body[data-pen] { cursor: crosshair; }
+  /* 18px and 0.4: the preview draws no marker */
+  .ink [data-tool="marker"] { stroke-width: 18px; opacity: 0.4; }
+  .ink [data-fading] { opacity: 0; transition: opacity var(--dur-short) var(--ease-out); }
+  /* a clear circle of 120px radius with a soft edge; its shadow dims the rest of the screen */
+  .spot { position: fixed; inset: 0 auto auto 0; z-index: var(--z-base); width: 240px; height: 240px; border-radius: 50%; pointer-events: none; background: radial-gradient(closest-side, transparent 80%, var(--color-scrim)); box-shadow: 0 0 0 200vmax var(--color-scrim); translate: -240px -240px; }
+  .spot[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="spot" id="spot" hidden></div>
+<svg class="ink" id="ink" aria-hidden="true"></svg>
+<div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
+<script type="module" src="./rec-ink.mjs"></script>
+</body>
+</html>

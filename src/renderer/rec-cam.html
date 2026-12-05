@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Deck Rec camera</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./rec.css">
+<style>
+  html, body { background: transparent; overflow: hidden; user-select: none; }
+  /* the preview's .cam without its drawn face; the window is the bubble plus --space-md (CAM_PAD) for the shadow */
+  .cam { inset: var(--space-md); width: auto; display: grid; place-items: center; background: var(--color-paper-3); color: var(--color-muted); cursor: grab; }
+  .cam video { position: absolute; inset: 0; pointer-events: none; }
+  /* a camera-only recording: the window is the video */
+  .cam[data-full] { inset: 0; aspect-ratio: auto; border-radius: 0; box-shadow: none; cursor: default; }
+</style>
+</head>
+<body>
+<div class="cam" id="cam" data-shape="circle" hidden>
+  <video id="video" autoplay muted playsinline></video>
+  <svg class="icon icon--lg" id="failed" viewBox="0 0 16 16" role="img" aria-label="Camera unavailable" data-i18n-aria-label="rec.cam.failed" hidden><circle cx="8" cy="7" r="4.75"/><circle cx="8" cy="7" r="1.75"/><path d="M5 14h6M8 11.75V14"/></svg>
+</div>
+<div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
+<script type="module" src="./rec-cam.mjs"></script>
+</body>
+</html>

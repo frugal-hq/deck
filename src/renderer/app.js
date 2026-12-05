@@ -7,6 +7,7 @@ import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage } from './i18n.mjs';
+import { initTooltips, tooltipPlacement } from './tips.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -5201,7 +5202,8 @@ window.addEventListener('keydown', (event) => {
   event.stopPropagation();
   if (event.repeat) return;
   if (palette) togglePalette();
-  else $('record').click();
+  else if (recorder.recording) stopRecorder();
+  else openRec();
 }, true);
 
 let undoAction = null;
@@ -7566,23 +7568,24 @@ $('undo-close').onclick = () => {
   $('undo-bar').hidden = true;
 };
 
-// Screen recorder (Settings > Recorder, off by default): the toolbar button records and stops, Recordings sends one to the chat.
+// Deck Rec (Settings > Tools, off by default): the toolbar button and the shortcut open its window (rec.html). While it
+// records, the button shows the time and still opens it, and the shortcut stops the recording.
 const recorderOn = () => localStorage.getItem('recorder') === 'true';
-const recordDialog = $('record-dialog');
-const areaDialog = $('area-dialog');
-const recordingsDialog = $('recordings-dialog');
 const settle = (call) => call.catch((error) => ({ error: String(error) }));
 // Set while a recording is being prepared for a chat: shows the transcription progress.
 let onTranscribe = null;
 const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
-let recorder = { recording: false, started: null };
+// The recorded time (pauses left out) as of the last 'recorder-state', and when that came.
+let recorder = { recording: false, paused: false, ms: 0, at: 0 };
 let recorderTimer = null;
-let recordSources = null;
-let recordNormalOptions = null;
-let recordArea = null;
-let areaShot = null;
-let areaDraft = null;
-for (const option of $('record-fps').options) option.textContent = t('recorder.fps.value', { fps: option.value });
+// Deck Rec's options, which rec.mjs keeps in localStorage.
+function deckRec() {
+  try {
+    return JSON.parse(localStorage.getItem('deckRec')) ?? {};
+  } catch {
+    return {};
+  }
+}
 
 function drawRecorder() {
   const button = $('record');
@@ -7592,77 +7595,67 @@ function drawRecorder() {
   button.classList.toggle('btn--icon', !on);
   if (on) button.setAttribute('aria-pressed', 'true');
   else button.removeAttribute('aria-pressed');
-  button.setAttribute('aria-label', t(on ? 'recorder.stop.label' : 'recorder.button.label'));
-  button.dataset.tip = t(on ? 'recorder.stop.tip' : 'recorder.button.tip');
+  button.setAttribute('aria-label', t(on ? 'recorder.open.label' : 'recorder.button.label'));
+  button.dataset.tip = t(on ? 'recorder.open.tip' : 'recorder.button.tip');
   $('settings-recordings').disabled = !recorderOn();
   $('settings-recorder-keys').disabled = !recorderOn();
-  // A recording can outlive every chat, so its stop button keeps the readout open.
+  // A recording can outlive every chat, so its button keeps the readout open.
   $('readout').hidden = !chats.get(activeId) && !on;
   clearInterval(recorderTimer);
   const time = $('record-time');
   time.hidden = !on;
   if (!on) return;
-  const tick = () => { time.textContent = clock(Math.max(0, Date.now() - (recorder.started ?? Date.now()))).padStart(5, '0'); };
+  const tick = () => { time.textContent = clock(recorder.ms + (recorder.paused ? 0 : Date.now() - recorder.at)).padStart(5, '0'); };
   tick();
   recorderTimer = setInterval(tick, 1000);
 }
 
+function openRec(tab) {
+  settle(window.__TAURI__.core.invoke('rec_open', tab ? { tab } : {})).then((result) => {
+    if (result?.error) showUndo(t('recorder.open-failed', { error: result.error }), null, true);
+  });
+}
+
+async function stopRecorder() {
+  const result = await settle(deck.recorderStop());
+  if (result.error) showUndo(t('recorder.stop-failed', { error: result.error }), null, true);
+}
+
 settle(deck.recorderState()).then((state) => {
-  if (!state.error) recorder = state;
+  if (!state.error) recorder = { recording: state.recording, paused: state.paused === true, ms: state.ms ?? 0, at: Date.now() };
   drawRecorder();
 });
 deck.onRecorderTranscribe((done, total) => onTranscribe?.(done, total));
-deck.onRecorderState((state) => {
-  recorder = state;
+window.__TAURI__.event.listen('recorder-state', ({ payload: { state, ms, id } }) => {
+  const started = state === 'recording' && !recorder.recording;
+  recorder = { recording: state !== 'stopped', paused: state === 'paused', ms: ms ?? 0, at: Date.now() };
   drawRecorder();
-  if (!state.closed) return;
-  stopListener(state.id ?? null);
-  showUndo(t('recorder.source-closed'), null, true);
-  openRecordings();
+  if (state === 'stopped') stopListener(id ?? null);
+  if (!started) return;
+  // Anthropic voice hears the microphone only when Deck Rec records it and transcribes.
+  // frugal: the listener starts with the recording, so Claude Code's own start-up seconds go untranscribed.
+  const options = deckRec();
+  startListener();
+  if (listener) {
+    listener.mic = options.mic === true && options.transcribe !== false;
+    listener.gain = options.micGain || 1;
+    if (!listener.mic) stopListener(null);
+  }
 });
+// The older event still says when the window being recorded closed.
+deck.onRecorderState((state) => {
+  if (!state.closed) return;
+  showUndo(t('recorder.source-closed'), null, true);
+  openRec('lib');
+});
+window.__TAURI__.event.listen('rec-send', ({ payload }) => sendRecording(payload?.id));
 
-$('record').onclick = async () => {
-  if (!recorder.recording) return openRecord();
-  const button = $('record');
-  button.disabled = true;
-  const result = await settle(deck.recorderStop());
-  button.disabled = false;
-  if (result.error) return showUndo(t('recorder.stop-failed', { error: result.error }), null, true);
-  recorder = { recording: false, started: null };
-  drawRecorder();
-  stopListener(result.id);
-  openRecordings();
-};
-
+$('record').onclick = () => openRec();
 $('settings-recorder').onchange = (event) => {
   localStorage.setItem('recorder', event.target.checked);
   drawRecorder();
 };
-$('settings-recordings').onclick = () => openRecordings();
-
-function savedRecordOptions() {
-  try {
-    return JSON.parse(localStorage.getItem('recorderOptions')) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-const recordKind = () => $('record-form').elements['record-kind'].value;
-const pickOption = (select, value) => {
-  select.value = value ?? '';
-  if (select.selectedIndex < 0) select.selectedIndex = 0;
-};
-
-function openRecord() {
-  $('record-error').hidden = true;
-  recordDialog.showModal();
-  loadSources();
-  startListener();
-}
-recordDialog.addEventListener('close', () => {
-  if (!recorder.recording) stopListener(null);
-});
+$('settings-recordings').onclick = () => openRec('lib');
 
 // Anthropic voice for the recorder's mic: a hidden Claude Code holds Space while recording and its prompt is read after each phrase.
 // frugal: Claude Code records the Windows default mic, so a different recorder mic is not what it hears.
@@ -7813,300 +7806,28 @@ function stopListener(recordingId) {
   return voiceSaving;
 }
 
-async function loadSources() {
-  recordSources = null;
-  $('record-fields').hidden = true;
-  drawRecordForm();
-  $('record-state').replaceChildren(emptyState(t('recordings.loading')));
-  const result = await settle(deck.recorderSources());
-  if (!recordDialog.open) return;
-  if (result.error) return $('record-state').replaceChildren(emptyState(t('recorder.sources-failed', { error: result.error }), loadSources, t('recordings.retry')));
-  recordSources = result;
-  $('record-state').replaceChildren();
-  const saved = savedRecordOptions();
-  $('record-monitor').replaceChildren(...result.monitors.map((monitor) => new Option(`${monitor.name} — ${monitor.width}×${monitor.height}`, monitor.index)));
-  $('record-window').replaceChildren(...result.windows.map((window) => new Option(`${window.title} — ${window.process}`, window.hwnd)));
-  $('record-mic-device').replaceChildren(new Option(t('recorder.audio.default-mic'), ''), ...result.mics.map((mic) => new Option(mic.name, mic.id)));
-  const app = $('record-app');
-  app.options.length = 1;
-  const pids = new Set();
-  for (const { pid, process, title } of result.windows) {
-    if (!Number.isInteger(pid) || pid <= 0 || pids.has(pid)) continue;
-    pids.add(pid);
-    app.append(new Option(`${process} — ${title}`, pid));
-  }
-  pickOption(app, saved.app);
-  $('record-form').elements['record-kind'].value = ['monitor', 'window', 'region'].includes(saved.kind) ? saved.kind : 'monitor';
-  pickOption($('record-monitor'), saved.monitor);
-  pickOption($('record-window'), saved.hwnd);
-  pickOption($('record-mic-device'), saved.micDevice);
-  pickOption($('record-mic-gain'), saved.micGain ?? 1);
-  pickOption($('record-system-gain'), saved.systemGain ?? 1);
-  pickOption($('record-height'), saved.height ?? 1080);
-  pickOption($('record-fps'), saved.fps ?? 30);
-  $('record-mic').checked = saved.mic === true;
-  $('record-system').checked = saved.system === true;
-  $('record-clicks').checked = saved.clicks !== false;
-  $('record-zoom').checked = saved.zoom === true;
-  $('record-game').checked = saved.game === true;
-  recordNormalOptions = null;
-  $('record-fields').hidden = false;
-  drawRecordForm();
-}
-
-function drawRecordForm() {
-  const kind = recordKind();
-  const windows = $('record-window').options.length > 0;
-  $('record-monitor').parentElement.hidden = kind === 'window';
-  $('record-window-row').hidden = kind !== 'window';
-  $('record-window').hidden = !windows;
-  $('record-window-empty').hidden = windows;
-  $('record-area-row').hidden = kind !== 'region';
-  $('record-area').disabled = !$('record-monitor').options.length;
-  $('record-area-size').textContent = recordArea ? t('recorder.area.size', { width: recordArea.width, height: recordArea.height }) : t('recorder.area.none');
-  $('record-mic-device').disabled = $('record-mic-gain').disabled = !$('record-mic').checked;
-  $('record-app').disabled = $('record-system-gain').disabled = !$('record-system').checked;
-  const game = $('record-game').checked;
-  const fps = $('record-fps');
-  const clicks = $('record-clicks');
-  const zoom = $('record-zoom');
-  fps.disabled = clicks.disabled = zoom.disabled = game;
-  if (game) {
-    recordNormalOptions ??= { fps: Number(fps.value), clicks: clicks.checked, zoom: zoom.checked };
-    fps.value = '60';
-    clicks.checked = zoom.checked = false;
-  } else if (recordNormalOptions) {
-    pickOption(fps, recordNormalOptions.fps);
-    clicks.checked = recordNormalOptions.clicks;
-    zoom.checked = recordNormalOptions.zoom;
-    recordNormalOptions = null;
-  }
-  $('record-quality-heavy').hidden = $('record-height').value !== '2160' || fps.value !== '60';
-  const start = $('record-start');
-  start.disabled = start.hasAttribute('aria-busy') || !recordSources || (kind === 'window' ? !windows : !$('record-monitor').options.length || (kind === 'region' && !recordArea));
-}
-
-$('record-form').onchange = (event) => {
-  if (event.target.id === 'record-monitor') recordArea = null;
-  drawRecordForm();
-};
-$('record-cancel').onclick = () => recordDialog.close();
-$('record-recordings').onclick = () => {
-  recordDialog.close();
-  openRecordings();
-};
-
-$('record-start').onclick = async () => {
-  const kind = recordKind();
-  const app = $('record-app').value;
-  const options = {
-    kind,
-    mic: $('record-mic').checked,
-    micDevice: $('record-mic-device').value || null,
-    micGain: Number($('record-mic-gain').value),
-    system: $('record-system').checked,
-    app: app ? Number(app) : null,
-    systemGain: Number($('record-system-gain').value),
-    fps: Number($('record-fps').value),
-    height: Number($('record-height').value),
-    clicks: $('record-clicks').checked,
-    zoom: $('record-zoom').checked,
-    game: $('record-game').checked,
-  };
-  if (kind === 'window') options.hwnd = Number($('record-window').value);
-  else options.monitor = Number($('record-monitor').value);
-  if (kind === 'region') options.rect = recordArea;
-  localStorage.setItem('recorderOptions', JSON.stringify({ ...options, ...recordNormalOptions }));
-  const start = $('record-start');
-  start.disabled = true;
-  start.setAttribute('aria-busy', 'true');
-  start.textContent = t('recorder.starting');
-  $('record-error').hidden = true;
-  // With a downloaded local model the audio is transcribed while it records, so sending waits only for the end.
-  const voice = voiceMode() === 'local' ? await settle(deck.voiceStatus(voiceModel())) : null;
-  const live = voice && !voice.error && voice.needs === 0 ? { model: voiceModel(), language: 'auto' } : {};
-  const result = await settle(deck.recorderStart({ ...options, ...live }));
-  start.removeAttribute('aria-busy');
-  start.textContent = t('recorder.start');
-  drawRecordForm();
-  if (result.error) {
-    $('record-error').textContent = t('recorder.start-failed', { error: result.error });
-    $('record-error').hidden = false;
-    return;
-  }
-  if (!recorder.recording) recorder = { recording: true, started: Date.now() };
-  if (listener) {
-    listener.mic = options.mic;
-    listener.gain = options.micGain;
-    if (!options.mic) stopListener(null);
-  }
-  drawRecorder();
-  recordDialog.close();
-};
-
-// Area: a snapshot of the monitor; the drawn rectangle is converted to monitor pixels.
-function drawAreaMark(from, to, box, done) {
-  const mark = $('area-mark');
-  const left = Math.min(from.x, to.x);
-  const top = Math.min(from.y, to.y);
-  const width = Math.abs(to.x - from.x);
-  const height = Math.abs(to.y - from.y);
-  Object.assign(mark.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-  mark.hidden = false;
-  if (!done) return;
-  const scale = $('area-image').naturalWidth / box.width;
-  const rect = { x: Math.round(left * scale), y: Math.round(top * scale), width: Math.round(width * scale), height: Math.round(height * scale) };
-  areaDraft = rect.width < 16 || rect.height < 16 ? null : rect;
-  mark.hidden = !areaDraft;
-  $('area-use').disabled = !areaDraft;
-}
-
-$('area-stage').onpointerdown = (event) => {
-  if (event.button !== 0 || !areaShot) return;
-  const stage = event.currentTarget;
-  const box = $('area-image').getBoundingClientRect();
-  const at = (pointer) => ({ x: Math.min(Math.max(pointer.clientX - box.left, 0), box.width), y: Math.min(Math.max(pointer.clientY - box.top, 0), box.height) });
-  const from = at(event);
-  event.preventDefault();
-  stage.setPointerCapture(event.pointerId);
-  stage.onpointermove = (move) => drawAreaMark(from, at(move), box, false);
-  stage.onpointerup = stage.onpointercancel = (up) => {
-    stage.onpointermove = stage.onpointerup = stage.onpointercancel = null;
-    drawAreaMark(from, at(up), box, true);
-  };
-};
-
-async function loadArea() {
-  const monitor = Number($('record-monitor').value);
-  areaShot = null;
-  areaDraft = null;
-  $('area-use').disabled = true;
-  $('area-mark').hidden = true;
-  $('area-stage').hidden = true;
-  $('area-state').replaceChildren(emptyState(t('recordings.loading')));
-  const shot = await settle(deck.recorderSnapshot(monitor));
-  if (!areaDialog.open) return;
-  // frugal: no locale key names a failed snapshot yet, so the host's message shows alone.
-  if (shot.error) return $('area-state').replaceChildren(emptyState(shot.error, loadArea, t('recordings.retry')));
-  const image = $('area-image');
-  image.src = `data:image/png;base64,${shot.png}`;
-  try {
-    await image.decode();
-  } catch (error) {
-    return $('area-state').replaceChildren(emptyState(String(error), loadArea, t('recordings.retry')));
-  }
-  areaShot = shot;
-  $('area-state').replaceChildren();
-  $('area-stage').hidden = false;
-}
-
-$('record-area').onclick = () => {
-  areaDialog.showModal();
-  loadArea();
-};
-$('area-cancel').onclick = () => areaDialog.close();
-$('area-use').onclick = () => {
-  recordArea = areaDraft;
-  areaDialog.close();
-  drawRecordForm();
-};
-
-// Recordings: newest first; Send attaches the timeline and key frames to the open chat.
-function openRecordings() {
-  if (!recordingsDialog.open) recordingsDialog.showModal();
-  loadRecordings();
-}
-
-async function loadRecordings() {
-  const list = $('recordings-list');
-  list.replaceChildren(emptyState(t('recordings.loading')));
-  const result = await settle(deck.recorderList());
-  if (!recordingsDialog.open) return;
-  if (result.error) return list.replaceChildren(emptyState(t('recordings.error', { error: result.error }), loadRecordings, t('recordings.retry')));
-  list.replaceChildren(...(result.recordings.length ? result.recordings.map(recordingRow) : [emptyState(t('recordings.empty'))]));
-}
-
-function recordingRow(item) {
-  const row = node('div', 'row');
-  const thumb = node('img', 'recording__thumb');
-  thumb.alt = '';
-  if (item.thumbnail) thumb.src = item.thumbnail;
-  const main = node('div', 'row__main');
-  const date = new Date(item.started).toLocaleString(currentLanguage(), { dateStyle: 'short', timeStyle: 'short' });
-  const error = node('p', 'sort__status');
-  error.dataset.failed = 'true';
-  error.setAttribute('role', 'alert');
-  error.hidden = true;
-  const progress = node('p', 'sort__status');
-  progress.setAttribute('role', 'status');
-  progress.hidden = true;
-  main.append(node('span', 'row__name', t('recordings.meta', { date, duration: clock(item.duration), size: sizeText(item.size) })), error, progress);
-  const controls = node('div', 'row__controls');
-  const action = (text, className = 'btn') => Object.assign(node('button', className, text), { type: 'button' });
-  const fail = (text) => {
-    error.textContent = text;
-    error.hidden = false;
-  };
+// Deck Rec's "To chat": the timeline, the audio tracks and the key frames go into the open chat's prompt, unsent.
+async function sendRecording(id) {
   const chat = chats.get(activeId);
-  const sender = (label, summary) => {
-    const send = action(t(label));
-    send.disabled = chat?.state !== 'running';
-    send.dataset.tip = t(send.disabled ? 'recordings.no-chat' : `${label}.tip`);
-    send.onclick = () => sendRecording(send, label, summary);
-    return send;
-  };
-  const sendRecording = async (send, label, summary) => {
-    error.hidden = true;
-    send.disabled = true;
-    send.setAttribute('aria-busy', 'true');
-    send.textContent = t('recordings.sending');
-    await voiceSaving;
-    const status = voiceMode() !== 'off' ? await settle(deck.voiceStatus(voiceModel())) : null;
-    const local = Boolean(status && !status.error && status.needs === 0);
-    onTranscribe = (done, total) => {
-      progress.textContent = t('recordings.transcribing', { done: clock(Math.min(done, total)), total: clock(total) });
-      progress.hidden = false;
-    };
-    const result = await settle(deck.recorderForChat(item.id, local ? voiceModel() : null, local ? 'auto' : null));
-    onTranscribe = null;
-    progress.hidden = true;
-    send.removeAttribute('aria-busy');
-    send.textContent = t(label);
-    send.disabled = false;
-    if (result.error) return fail(t('recordings.send-failed', { error: result.error }));
-    recordingsDialog.close();
-    if (settingsDialog.open) settingsDialog.close();
-    // One readable line: what it is, then the timeline and the key frames it lists.
-    const [timeline, ...frames] = result.files;
-    const said = result.transcript ? 'Timeline and what was said' : 'Timeline (no speech transcript)';
-    if (chat.state === 'running') {
-      chat.term.paste(`Screen recording from ${result.recorded} (${result.length}). ${said}: ${attachment(timeline)} ${(result.audio || []).map((file) => `Audio track (WAV): "${file}" `).join('')}Key frames, in order: ${frames.map(attachment).join(' ')} `);
-      chat.term.focus();
-    }
-    // Typed, not sent: the user can still add to it before pressing Enter.
-    if (summary) chat.term.paste('Summarize this screen recording from its timeline and key frames: what happens on screen and every point I make, in order. ');
-    if (!result.transcript) showUndo(t('recordings.no-transcript'), null, true);
-  };
-  const reveal = action(t('recordings.reveal'));
-  reveal.onclick = () => deck.recorderReveal(item.id);
-  const remove = action(t('recordings.delete'), 'btn btn--danger');
-  remove.onclick = async () => {
-    if (!await askConfirm(t('recordings.delete.title'), t('recordings.delete.message'), t('recordings.delete.confirm'), true)) return;
-    error.hidden = true;
-    remove.disabled = true;
-    remove.setAttribute('aria-busy', 'true');
-    const result = await settle(deck.recorderDelete(item.id));
-    remove.removeAttribute('aria-busy');
-    remove.disabled = false;
-    if (result.error) return fail(t('recordings.delete-failed', { error: result.error }));
-    const next = (row.nextElementSibling ?? row.previousElementSibling)?.querySelector('button:not(:disabled)');
-    row.remove();
-    if (!$('recordings-list').children.length) $('recordings-list').replaceChildren(emptyState(t('recordings.empty')));
-    (next ?? $('recordings-close')).focus();
-  };
-  controls.append(sender('recordings.send', false), sender('recordings.send-summary', true), reveal, remove);
-  row.append(thumb, main, controls);
-  return row;
+  if (!id || chat?.state !== 'running') return showUndo(t('recordings.no-chat'), null, true);
+  showUndo(t('recordings.sending'), null, true);
+  await voiceSaving;
+  const status = voiceMode() !== 'off' ? await settle(deck.voiceStatus(voiceModel())) : null;
+  const local = Boolean(status && !status.error && status.needs === 0);
+  onTranscribe = (done, total) => showUndo(t('recordings.transcribing', { done: clock(Math.min(done, total)), total: clock(total) }), null, true);
+  const result = await settle(deck.recorderForChat(id, local ? voiceModel() : null, local ? deckRec().language ?? 'auto' : null));
+  onTranscribe = null;
+  if (result.error) return showUndo(t('recordings.send-failed', { error: result.error }), null, true);
+  $('undo-bar').hidden = true;
+  if (settingsDialog.open) settingsDialog.close();
+  // One readable line: what it is, then the timeline and the key frames it lists.
+  const [timeline, ...frames] = result.files;
+  const said = result.transcript ? 'Timeline and what was said' : 'Timeline (no speech transcript)';
+  if (chat.state === 'running') {
+    chat.term.paste(`Screen recording from ${result.recorded} (${result.length}). ${said}: ${attachment(timeline)} ${(result.audio || []).map((file) => `Audio track (WAV): "${file}" `).join('')}Key frames, in order: ${frames.map(attachment).join(' ')} `);
+    chat.term.focus();
+  }
+  if (!result.transcript) showUndo(t('recordings.no-transcript'), null, true);
 }
 $('sort-restore').onclick = () => {
   deck.restoreTitles();
@@ -8518,75 +8239,5 @@ deck.onSessions((index) => {
   renderSessions(index);
 }).then(loadSidebar, loadSidebar);
 
-// One shared popover: it renders in the top layer, so the sidebar and dialogs cannot clip it.
-const tooltip = $('tooltip');
-const TOOLTIP_DELAY = 400;
-const TOOLTIP_GAP = 6;
-const TOOLTIP_EDGE = 8;
-// frugal: the default Windows arrow; a larger or custom cursor can still reach a tip placed below it.
-const TOOLTIP_CURSOR = 20;
-const tooltipPlacement = () => localStorage.getItem('tooltipPlacement') ?? 'above';
-let tooltipTarget = null;
-let tooltipPointer = null;
-let tooltipTimer;
-
-function openTooltip() {
-  if (!tooltipTarget.isConnected) return;
-  const rich = tooltipTarget.tipRich;
-  tooltip.classList.toggle('tooltip--rich', Boolean(rich));
-  if (rich) tooltip.replaceChildren(richTip(rich));
-  else if (tooltipTarget.tipContent) tooltip.replaceChildren(tooltipTarget.tipContent);
-  else tooltip.textContent = tooltipTarget.dataset.tip;
-  // A shortcut ends the tip as a key; an action name follows the combo set in Settings.
-  const kbd = rich ? null : tooltipTarget.dataset.kbd;
-  if (kbd) tooltip.append(node('kbd', null, Object.hasOwn(SHORTCUTS, kbd) ? shortcutOf(kbd) : kbd));
-  tooltipTarget.setAttribute('aria-describedby', 'tooltip');
-  tooltip.showPopover();
-  const anchor = tooltipTarget.getBoundingClientRect();
-  const { offsetWidth: width, offsetHeight: height } = tooltip;
-  // Clear of the cursor, which hangs below its hot spot: above it by default, or below with room for the arrow.
-  const pointer = tooltipPointer ?? anchor.top;
-  const above = Math.min(anchor.top, pointer) - height - TOOLTIP_GAP;
-  const below = Math.max(anchor.bottom, tooltipPointer == null ? 0 : pointer + TOOLTIP_CURSOR) + TOOLTIP_GAP;
-  const fitsAbove = above >= TOOLTIP_EDGE;
-  const fitsBelow = below + height <= innerHeight - TOOLTIP_EDGE;
-  const preferAbove = tooltipPlacement() === 'above';
-  tooltip.style.top = `${(preferAbove ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove) ? above : below}px`;
-  tooltip.style.left = `${Math.min(Math.max(TOOLTIP_EDGE, anchor.left + (anchor.width - width) / 2), innerWidth - width - TOOLTIP_EDGE)}px`;
-}
-
-// A labelled tip: the title, then each label muted beside its value.
-function richTip({ title, rows, hint }) {
-  const content = document.createDocumentFragment();
-  const list = node('dl', 'tooltip__rows');
-  for (const [label, value] of rows) list.append(node('dt', null, label), node('dd', null, value));
-  content.append(node('strong', 'tooltip__title', title), list, node('p', 'tooltip__hint', hint));
-  return content;
-}
-
-function closeTooltip() {
-  clearTimeout(tooltipTimer);
-  if (tooltip.matches(':popover-open')) tooltip.hidePopover();
-}
-
-function aimTooltip(target) {
-  if (target === tooltipTarget) return;
-  tooltipTarget?.removeAttribute('aria-describedby');
-  closeTooltip();
-  tooltipTarget = target?.dataset.tip && tooltipPlacement() !== 'never' ? target : null;
-  if (tooltipTarget) tooltipTimer = setTimeout(openTooltip, TOOLTIP_DELAY);
-}
-
-document.addEventListener('pointerover', (event) => aimTooltip(event.target.closest('[data-tip]')));
-document.addEventListener('pointermove', (event) => {
-  tooltipPointer = event.clientY;
-}, { passive: true });
-document.addEventListener('focusin', (event) => {
-  if (!event.target.matches(':focus-visible')) return;
-  tooltipPointer = null; // A keyboard tip sits by its anchor, wherever the mouse rests.
-  aimTooltip(event.target.closest('[data-tip]'));
-});
-document.addEventListener('focusout', () => aimTooltip(null));
-document.documentElement.addEventListener('pointerleave', () => aimTooltip(null));
-document.addEventListener('pointerdown', closeTooltip, true);
-document.addEventListener('keydown', closeTooltip, true);
+// One shared popover for every tip; a shortcut's action name shows the combo set in Settings.
+const aimTooltip = initTooltips($('tooltip'), (kbd) => (Object.hasOwn(SHORTCUTS, kbd) ? shortcutOf(kbd) : kbd));

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Deck Rec frame</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./rec.css">
+<style>
+  html, body { background: transparent; overflow: hidden; user-select: none; }
+  /* the recorded target: rec-frame.mjs insets it by the window's margins */
+  .area { position: fixed; }
+  .frame__tag { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* no room above the target on its screen: the tag goes inside it */
+  .frame ~ .frame__tag[data-inside] { inset: var(--space-xs) auto auto var(--space-xs); }
+  .count { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-md); }
+  .count b { display: grid; place-items: center; width: calc(2 * var(--size-tile)); aspect-ratio: 1; border-radius: 50%; background: var(--color-rec); box-shadow: 0 0 24px var(--color-rec-glow); color: var(--color-rec-ink); font-family: var(--font-outlier); font-size: var(--size-tile); font-weight: 500; line-height: 1; animation: count var(--dur-once) var(--ease-out); }
+  .count small { padding: var(--space-3xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--color-control-2); color: var(--color-ink-2); font-size: var(--text-xs); }
+  @keyframes count { from { scale: 1.3; opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .count b { animation: none; } }
+</style>
+</head>
+<body>
+<div class="area" id="area" hidden>
+  <div class="frame" id="frame" data-f="none"></div>
+  <span class="frame__tag" id="tag" hidden></span>
+  <div class="count" id="count" role="status" hidden><b id="number"></b><small data-i18n="rec.live.cancel-hint">Ctrl+Shift+R cancels</small></div>
+</div>
+<div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
+<script type="module" src="./rec-frame.mjs"></script>
+</body>
+</html>
