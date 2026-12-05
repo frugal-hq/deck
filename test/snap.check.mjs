@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const snap = read('src/renderer/snap.mjs');
 const html = read('src/renderer/snap.html');
+const editorSource = read('src/renderer/snap-editor.mjs');
 const app = read('src/renderer/app.js');
 const section = (source, start, end) => {
   const from = source.indexOf(start);
@@ -51,7 +52,7 @@ assert.deepEqual(plain(pure.beside(790, 590, 800, 600)), { left: 656, top: 430 }
 
 // The page has every element the script asks for.
 const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(([, id]) => id));
-for (const [, id] of snap.matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(ids.has(id), `#${id} in snap.html`);
+for (const [, id] of `${snap}\n${editorSource}`.matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(ids.has(id), `#${id} in snap.html`);
 assert.match(html, /<canvas id="snap-canvas"/);
 assert.match(snap, /navigator\.clipboard\.write\(\[new ClipboardItem\(\{ 'image\/png':/);
 assert.doesNotMatch(html, /\stitle="/);
@@ -97,5 +98,80 @@ assert.deepEqual(plain(sendSnap({ path: 'C:\\fake\\snap-1.png' })), { folder: 'm
 assert.deepEqual(plain(sendSnap({ text: 'two\nlines' })), { folder: 'my-project' });
 assert.deepEqual(plain(sendSnap({})), { error: 'snap.send.failed' });
 assert.deepEqual(pasted, ['C:\\fake\\snap-1.png', 'two\nlines']);
+
+// ---------- Annotation editor: shape model, history, crop ----------
+const ed = await import('../src/renderer/snap-editor.mjs');
+const style = { color: '#e5383b', size: 'm', unit: 2 };
+const measure = (text, font) => (text.length * font) / 2;
+const p = (x, y) => ({ x, y });
+const make = (type, id, from, to) => ed.drawTo(ed.createShape(type, id, from, style), from, to);
+
+const arrow = make('arrow', 1, p(0, 0), p(100, 0));
+const rect = make('rect', 2, p(80, 60), p(20, 20));
+assert.equal(arrow.width, 8);
+assert.deepEqual([rect.x, rect.y, rect.w, rect.h], [20, 20, 60, 40]);
+assert.equal(ed.isEmpty(arrow), false);
+assert.equal(ed.isEmpty(ed.createShape('pen', 3, p(1, 1), style)), true);
+assert.equal(ed.isEmpty(make('blur', 3, p(1, 1), p(2, 50))), true);
+assert.equal(ed.isEmpty(ed.createShape('text', 3, p(1, 1), style)), true);
+assert.deepEqual(ed.moveShape(arrow, 5, 6).b, p(105, 6));
+assert.deepEqual(ed.moveShape(make('marker', 4, p(0, 0), p(4, 4)), 1, 2).points, [p(1, 2), p(5, 6)]);
+assert.equal(ed.moveShape(rect, -20, 0).x, 0);
+assert.deepEqual(arrow.a, p(0, 0), 'shapes are not changed in place');
+
+const bigger = ed.restyle({ ...ed.createShape('text', 5, p(10, 50), style), text: 'abcd' }, { size: 'l' });
+assert.deepEqual([bigger.width, bigger.font], [14, 38]);
+assert.equal(ed.restyle(arrow, { color: arrow.color }), arrow);
+const pixel = make('pixel', 6, p(200, 200), p(260, 240));
+assert.equal(ed.restyle(pixel, { color: '#000000' }), pixel);
+
+// Outlines are hit on the stroke, redactions anywhere inside, the topmost first.
+const shapes = [arrow, rect, pixel];
+assert.equal(ed.hitTest(shapes, p(50, 3), 2, measure), arrow);
+assert.equal(ed.hitTest(shapes, p(20, 40), 2, measure), rect);
+assert.equal(ed.hitTest(shapes, p(50, 40), 2, measure), null);
+assert.equal(ed.hitTest(shapes, p(230, 220), 2, measure), pixel);
+assert.equal(ed.hitTest([pixel, { ...pixel, id: 7 }], p(230, 220), 2, measure).id, 7);
+assert.deepEqual(ed.boundsOf(arrow, measure), { x: -4, y: -4, w: 108, h: 8 });
+
+// Undo and redo walk the snapshots; a new change drops what was undone.
+let history = ed.createHistory();
+history = ed.commit(history, ed.addShape(history.present, arrow));
+history = ed.commit(history, ed.addShape(history.present, rect));
+assert.equal(ed.commit(history, history.present), history);
+assert.equal(ed.removeShape(history.present, 99), history.present);
+history = ed.undo(history);
+assert.deepEqual(history.present.shapes, [arrow]);
+history = ed.redo(history);
+assert.deepEqual(history.present.shapes, [arrow, rect]);
+history = ed.commit(history, ed.removeShape(history.present, 1));
+assert.deepEqual(history.present.shapes, [rect]);
+history = ed.undo(ed.undo(ed.undo(history)));
+assert.equal(history.present, ed.EMPTY);
+assert.equal(ed.undo(history), history);
+history = ed.commit(history, ed.addShape(history.present, pixel));
+assert.equal(ed.redo(history), history);
+assert.deepEqual(ed.replaceShape(history.present, { ...pixel, x: 1 }).shapes.map((s) => s.x), [1]);
+
+// Crop: whole pixels inside what shows now, and pointer positions map through it.
+const full = ed.visibleArea(ed.EMPTY, 960, 540);
+assert.deepEqual(full, { x: 0, y: 0, w: 960, h: 540 });
+const kept = ed.cropTo(p(700.5, 400.2), p(100.7, 100), full);
+assert.deepEqual(kept, { x: 100, y: 100, w: 601, h: 301 });
+assert.equal(ed.visibleArea({ shapes: [], crop: kept }, 960, 540), kept);
+assert.deepEqual(ed.cropTo(p(0, 0), p(2000, 2000), kept), kept);
+assert.equal(ed.cropTo(p(10, 10), p(14, 200), full), null);
+assert.equal(ed.cropTo(p(0, 0), p(50, 50), kept), null);
+assert.deepEqual(ed.toImage(50, 25, 100, 100, kept), p(400.5, 175.25));
+assert.deepEqual(ed.toImage(-5, 500, 100, 100, kept), p(100, 401));
+
+assert.equal(ed.layoutOf('c'), 'c');
+assert.equal(ed.layoutOf(null), 'a');
+const base = { width: 760, height: 520 };
+assert.deepEqual(ed.layoutSize(base, 'a', work), base);
+assert.equal(ed.layoutSize(base, 'b', work).width, 1112);
+assert.equal(ed.layoutSize(base, 'c', work).width, 1120);
+assert.equal(ed.layoutSize({ width: 1872, height: 992 }, 'b', work).width, 1872);
+assert.doesNotMatch(editorSource, /\.title\s*=/);
 
 console.log('snap check ok');

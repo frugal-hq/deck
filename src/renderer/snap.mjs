@@ -2,11 +2,12 @@
 // Settings, by Alt+Shift+S from any app (snap.rs). One window, three views: the launcher, the picker over a frozen
 // screen (a region, a window or the whole screen), and the editor: the image and what to do with it. The options persist
 // in localStorage 'deckSnap'.
-// Phase 2 builds the annotation editor on #snap-canvas: it holds the capture at full size and every action exports what
-// it shows. A 'snap-image' event on it brings each new capture ({image: ImageBitmap, width, height, kind}); after drawing
-// on it, a 'snap-edited' event makes the next Copy, Save, Send or Extract text read it again.
+// The annotation editor (snap-editor.mjs) draws on #snap-canvas: every action exports what it shows. A 'snap-image' event
+// on it brings each new capture ({image: ImageBitmap, width, height, kind}); after each edit, a 'snap-edited' event makes
+// the next Copy, Save, Send or Extract text read it again.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
 import { initTooltips } from './tips.mjs';
+import { initEditor, layoutSize } from './snap-editor.mjs';
 
 // Pure: no page and no Tauri from here to "Page:"; test/snap.check.mjs runs this part on its own.
 const MODES = ['region', 'window', 'screen'];
@@ -143,13 +144,14 @@ let hover = null;
 let region = null;
 let drag = null;
 let pickError = null;
-// The picture in the editor: {image, kind, at, blob, base64, encoding, saved: {path, folder}, written}.
+// The picture in the editor: {image, kind, at, rev, blob, base64, encoding, saved: {path, folder}, written}.
 let picture = null;
 // The footer's line after Copy text or Send to chat in Extract text, for a few seconds.
 let note = null;
 let noteTimer = 0;
 let lines = 0;
 let toastTimer = 0;
+let sizeTimer = 0;
 
 const windowAction = (action) => invoke('window_action', { action });
 const short = (path) => path.split(/[\\/]/).filter(Boolean).slice(-2).join('\\');
@@ -190,7 +192,7 @@ async function place(name) {
   const work = { width: screen.availWidth, height: screen.availHeight };
   const args = name === 'pick'
     ? { rect: { x: frozen.x, y: frozen.y, w: frozen.width, h: frozen.height } }
-    : { size: name === 'edit' ? editorSize(picture.image.width, picture.image.height, devicePixelRatio, work) : LAUNCHER };
+    : { size: name === 'edit' ? layoutSize(editorSize(picture.image.width, picture.image.height, devicePixelRatio, work), annotations.layout(), work) : LAUNCHER };
   const result = await invoke('snap_view', args);
   if (result?.error) report(result.error);
 }
@@ -217,6 +219,7 @@ async function close() {
   picture?.image.close();
   picture = null;
   canvas.width = canvas.height = 0;
+  annotations.reset();
   setView('launch');
   drawLaunch();
 }
@@ -551,14 +554,10 @@ function cancelPick() {
 // A new picture on the canvas; png ({blob, base64}) is its file when the capture already is one.
 function showPicture(image, kind, png) {
   if (picture?.image !== image) picture?.image.close();
-  picture = { image, kind, at: Date.now(), blob: png.blob ?? null, base64: png.base64 ?? null, encoding: null, saved: null, written: false };
+  picture = { image, kind, at: Date.now(), rev: 0, blob: png.blob ?? null, base64: png.base64 ?? null, encoding: null, saved: null, written: false };
   canvas.width = image.width;
   canvas.height = image.height;
   canvas.getContext('2d').drawImage(image, 0, 0);
-  const shot = $('shot');
-  shot.style.setProperty('--r', String(image.width / image.height));
-  shot.style.setProperty('--w', `${image.width / devicePixelRatio}px`);
-  $('ocr-boxes').setAttribute('viewBox', `0 0 ${image.width} ${image.height}`);
   closeText();
   $('toast').hidden = true;
   canvas.dispatchEvent(new CustomEvent('snap-image', { detail: { image, width: image.width, height: image.height, kind } }));
@@ -575,25 +574,34 @@ async function openEditor(image, kind, png) {
 // The picture as PNG, from what the canvas shows; encoded again only after 'snap-edited'.
 function encoded() {
   const current = picture;
-  current.encoding ??= (async () => {
-    current.blob ??= await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (!current.blob) throw new Error(t('snap.image-failed'));
-    current.base64 ??= await base64Of(current.blob);
-    return current;
+  if (current.encoding) return current.encoding;
+  const job = (async () => {
+    const blob = current.blob ?? await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error(t('snap.image-failed'));
+    return { blob, base64: current.base64 ?? await base64Of(blob) };
   })();
-  current.encoding.catch(() => {
-    current.encoding = null;
+  current.encoding = job;
+  // An edit while encoding drops this one: it must not come back as the picture.
+  job.then((png) => {
+    if (current.encoding === job) Object.assign(current, png);
+  }, () => {
+    if (current.encoding === job) current.encoding = null;
   });
-  return current.encoding;
+  return job;
 }
 canvas.addEventListener('snap-edited', () => {
-  if (picture) Object.assign(picture, { blob: null, base64: null, encoding: null, written: false });
+  if (!picture) return;
+  Object.assign(picture, { rev: picture.rev + 1, blob: null, base64: null, encoding: null, written: false });
+  drawLive();
   drawFooter();
+  // The footer's file size, once the edits pause.
+  clearTimeout(sizeTimer);
+  sizeTimer = setTimeout(() => picture && encoded().then(drawFooter, () => {}), 600);
 });
 
 function drawLive() {
   if (!picture || view !== 'edit') return;
-  const { width, height } = picture.image;
+  const { width, height } = canvas;
   const percent = Math.round(((canvas.getBoundingClientRect().width * devicePixelRatio) / width) * 100);
   $('live').textContent = [t(MODE_NAMES[picture.kind]), `${width}×${height}`, t('snap.fit', { percent })].join(' · ');
 }
@@ -607,7 +615,7 @@ function drawFooter() {
   let line = '';
   if (ocr) line = state === 'result' ? tp('snap.ocr.lines', lines) : '';
   else if (picture) {
-    const { width, height } = picture.image;
+    const { width, height } = canvas;
     const language = currentLanguage();
     line = [`${width}×${height}`, 'PNG', picture.blob && bytesText(picture.blob.size, language), ago(Date.now() - picture.at, language, t('snap.just-now'))].filter(Boolean).join(' · ');
   }
@@ -681,6 +689,7 @@ async function copyImage() {
 async function writeFile() {
   const current = picture;
   if (current.written) return current.saved;
+  const { rev } = current;
   let result;
   try {
     const { base64 } = await encoded();
@@ -689,7 +698,7 @@ async function writeFile() {
     result = { error: errorText(error) };
   }
   if (result.error) return result;
-  Object.assign(current, { saved: { path: result.path, folder: result.folder }, written: true });
+  Object.assign(current, { saved: { path: result.path, folder: result.folder }, written: current.rev === rev });
   return current.saved;
 }
 
@@ -734,6 +743,7 @@ async function sendImage() {
 async function readText() {
   const current = picture;
   editor.classList.add('ocr');
+  annotations.sync();
   textState('loading');
   let result;
   try {
@@ -769,6 +779,7 @@ function closeText() {
   editor.classList.remove('ocr');
   delete editor.dataset.state;
   $('ocr-boxes').replaceChildren();
+  annotations.sync();
   note = null;
   drawFooter();
 }
@@ -799,6 +810,7 @@ const ACTS = { ocr: readText, copy: copyImage, save: saveImage, send: sendImage 
 async function runAct(name) {
   const button = $('acts').querySelector(`[data-act="${name}"]`);
   if (!picture || !button || button.disabled) return;
+  annotations.finish();
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   try {
@@ -821,7 +833,7 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || document.querySelector('select:open')) return;
+  if (event.defaultPrevented || document.querySelector('select:open') || $('snap-settings').matches(':popover-open')) return;
   const { key } = event;
   if (view === 'pick') {
     if (key === 'Escape') cancelPick();
@@ -830,6 +842,7 @@ document.addEventListener('keydown', (event) => {
     else if (!event.ctrlKey && !event.altKey && !event.metaKey) setMode({ r: 'region', w: 'window', f: 'screen' }[key.toLowerCase()]);
     return;
   }
+  if (view === 'edit' && annotations.key(event)) return;
   if (key === 'Escape') {
     if (editor.classList.contains('ocr') && view === 'edit') closeText();
     else close();
@@ -843,6 +856,8 @@ document.addEventListener('keydown', (event) => {
   runAct(act);
 });
 
+// A new layout resizes the editor's window.
+const annotations = initEditor({ onLayout: () => view === 'edit' && place('edit') });
 shown = !startAsked && document.hasFocus();
 ready = true;
 setView('launch');

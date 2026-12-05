@@ -23,6 +23,18 @@
   <symbol id="s-scan" viewBox="0 0 16 16"><path d="M2 5V3a1 1 0 0 1 1-1h2M11 2h2a1 1 0 0 1 1 1v2M14 11v2a1 1 0 0 1-1 1h-2M5 14H3a1 1 0 0 1-1-1v-2M5 6h6M5 8.5h6M5 11h3.5"/></symbol>
   <symbol id="s-check" viewBox="0 0 16 16"><path d="m3 8.5 3.5 3.5L13 4.5"/></symbol>
   <symbol id="s-alert" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v4M8 11h.01"/></symbol>
+  <symbol id="r-undo" viewBox="0 0 16 16"><path d="M4.5 6.5h5.25a3 3 0 0 1 0 6H6M4.5 6.5l2.5-2.5M4.5 6.5 7 9"/></symbol>
+  <symbol id="r-pen" viewBox="0 0 16 16"><path d="M10.75 2.75 13.25 5.25 5.5 13H3v-2.5zM9.25 4.25l2.5 2.5"/></symbol>
+  <symbol id="s-cursor" viewBox="0 0 16 16"><path d="m3.5 2.5 10 4.25-4.25 1.5-1.5 4.25z"/></symbol>
+  <symbol id="s-arrow" viewBox="0 0 16 16"><path d="M3 13 13 3M6.5 3H13v6.5"/></symbol>
+  <symbol id="s-rect" viewBox="0 0 16 16"><rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.5"/></symbol>
+  <symbol id="s-type" viewBox="0 0 16 16"><path d="M3.5 4.5v-1.75h9V4.5M8 2.75v10.5M6 13.25h4"/></symbol>
+  <symbol id="s-marker" viewBox="0 0 16 16"><path d="m9.5 2.5 4 4-5 5h-4v-4zM2.5 14h11"/></symbol>
+  <symbol id="s-pixel" viewBox="0 0 16 16"><path d="M2.5 2.5h3.6v3.6H2.5zM9.9 2.5h3.6v3.6H9.9zM6.2 6.2h3.6v3.6H6.2zM2.5 9.9h3.6v3.6H2.5zM9.9 9.9h3.6v3.6H9.9z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="s-blur" viewBox="0 0 16 16"><path d="M8 2s4.5 4.7 4.5 7.5a4.5 4.5 0 0 1-9 0C3.500 6.7 8 2 8 2z"/></symbol>
+  <symbol id="s-crop" viewBox="0 0 16 16"><path d="M4.500 1.750V11.500H14.250M1.750 4.500H11.500V14.250"/></symbol>
+  <symbol id="s-redo" viewBox="0 0 16 16"><path d="M11.5 6.5H6.25a3 3 0 0 0 0 6H10M11.5 6.5 9 4M11.5 6.5 9 9"/></symbol>
+  <symbol id="s-settings" viewBox="0 0 16 16"><path d="M2.5 5h6m3 0h2M2.5 11h2m3 0h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/></symbol>
 </svg>
 
 <!-- 1. Launcher -->
@@ -30,6 +42,7 @@
   <header class="rec__bar" data-tauri-drag-region>
     <div class="rx-brand" data-tauri-drag-region data-i18n="settings.snap.title"><span class="mark" data-tauri-drag-region><svg class="icon icon--sm" aria-hidden="true"><use href="#s-snap"/></svg></span>Deck Snap <small data-tauri-drag-region>SNAP</small></div>
     <span class="spacer" data-tauri-drag-region></span>
+    <button class="btn btn--icon btn--ghost" type="button" popovertarget="snap-settings" aria-label="Settings" data-tip="Settings" data-i18n-aria-label="snap.editor.settings" data-i18n-tip="snap.editor.settings"><svg class="icon" aria-hidden="true"><use href="#s-settings"/></svg></button>
     <button class="btn btn--icon btn--ghost" type="button" data-do="minimize" aria-label="Minimize" data-tip="Minimize" data-i18n-aria-label="bar.minimize.label" data-i18n-tip="bar.minimize.label"><svg class="icon" aria-hidden="true"><use href="#r-min"/></svg></button>
     <button class="btn btn--icon btn--ghost" type="button" data-do="close" aria-label="Close" data-tip="Close Deck Snap" data-kbd="Esc" data-i18n-aria-label="common.close" data-i18n-tip="snap.close.tip"><svg class="icon" aria-hidden="true"><use href="#r-x"/></svg></button>
   </header>
@@ -74,24 +87,40 @@
   </div>
 </div>
 
-<!-- 3. Editor (layout A), with 5. Extract text as its side panel. Phase 2 turns #snap-canvas into the annotation editor. -->
+<!-- 3. Editor (layouts A, B and C: snap-editor.mjs moves #tools and #acts), with 5. Extract text as its side panel -->
 <div class="rec ed" id="editor" data-v="a" hidden>
   <header class="rec__bar" data-tauri-drag-region>
     <div class="rx-brand" data-tauri-drag-region data-i18n="settings.snap.title"><span class="mark" data-tauri-drag-region><svg class="icon icon--sm" aria-hidden="true"><use href="#s-snap"/></svg></span>Deck Snap <small data-tauri-drag-region>SNAP</small></div>
     <span class="spacer" data-tauri-drag-region></span>
+    <span class="history history-bar"><button class="btn btn--icon btn--ghost" type="button" data-edit="undo" aria-label="Undo" data-tip="Undo" data-kbd="Ctrl+Z" data-i18n-aria-label="snap.editor.undo" data-i18n-tip="snap.editor.undo"><svg class="icon" aria-hidden="true"><use href="#r-undo"/></svg></button><button class="btn btn--icon btn--ghost" type="button" data-edit="redo" aria-label="Redo" data-tip="Redo" data-kbd="Ctrl+Y" data-i18n-aria-label="snap.editor.redo" data-i18n-tip="snap.editor.redo"><svg class="icon" aria-hidden="true"><use href="#s-redo"/></svg></button></span>
     <button id="snap-new" class="btn btn--ghost" type="button" data-do="new" data-tip="Take another capture" data-kbd="Alt+Shift+S" data-i18n-tip="snap.new.tip" data-i18n="snap.new">New capture</button>
+    <button class="btn btn--icon btn--ghost" type="button" popovertarget="snap-settings" aria-label="Settings" data-tip="Settings" data-i18n-aria-label="snap.editor.settings" data-i18n-tip="snap.editor.settings"><svg class="icon" aria-hidden="true"><use href="#s-settings"/></svg></button>
     <button class="btn btn--icon btn--ghost" type="button" data-do="minimize" aria-label="Minimize" data-tip="Minimize" data-i18n-aria-label="bar.minimize.label" data-i18n-tip="bar.minimize.label"><svg class="icon" aria-hidden="true"><use href="#r-min"/></svg></button>
     <button class="btn btn--icon btn--ghost" type="button" data-do="close" aria-label="Close" data-tip="Close Deck Snap" data-kbd="Esc" data-i18n-aria-label="common.close" data-i18n-tip="snap.close.tip"><svg class="icon" aria-hidden="true"><use href="#r-x"/></svg></button>
   </header>
   <div class="rec__body">
     <div class="rx-stage">
       <div class="monitor" id="stage">
-        <div class="fit"><div class="shot" id="shot"><canvas id="snap-canvas" role="img" aria-label="Captured image" data-i18n-aria-label="snap.image"></canvas><svg class="ocr-boxes" id="ocr-boxes" preserveAspectRatio="none" aria-hidden="true"></svg></div></div>
+        <div class="fit"><div class="shot" id="shot"><canvas id="snap-canvas" role="img" aria-label="Captured image" data-i18n-aria-label="snap.image"></canvas><svg class="ocr-boxes" id="ocr-boxes" preserveAspectRatio="none" aria-hidden="true"></svg><svg id="marks-ui" preserveAspectRatio="none" aria-hidden="true"></svg></div></div>
         <span class="monitor__live"><i></i><span id="live"></span></span>
-        <div class="mini mini--br" id="acts" role="toolbar" aria-label="Capture actions" data-i18n-aria-label="snap.acts"><button class="btn" type="button" data-act="ocr" data-tip="Read the text in this image" data-kbd="Ctrl+E" data-i18n-tip="snap.ocr.tip" data-i18n="snap.ocr"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-scan"/></svg>Extract text</button><button class="btn" type="button" data-act="copy" data-tip="Copy to clipboard" data-kbd="Ctrl+C" data-i18n-tip="snap.after.copy" data-i18n="common.copy"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-copy"/></svg>Copy</button><button class="btn" id="save" type="button" data-act="save" data-tip="Save" data-kbd="Ctrl+S" data-i18n-tip="common.save" data-i18n="common.save"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-save"/></svg>Save</button><button class="btn btn--accent" type="button" data-act="send" data-tip="Attach to the active chat" data-kbd="Ctrl+Enter" data-i18n-tip="snap.send.tip" data-i18n="rec.send"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#r-send"/></svg></span>Send to chat</button></div>
+        <div class="mini mini--bottom" id="cropbar" hidden><span class="mini__label" id="crop-size" role="status" data-i18n="snap.editor.crop.hint">Drag to choose the area to keep</span><button class="btn btn--ghost" id="crop-cancel" type="button" data-i18n="common.cancel">Cancel</button><button class="btn btn--accent" id="crop-apply" type="button" data-i18n="snap.editor.crop.apply" disabled>Crop</button></div>
+        <div id="tools" role="toolbar" aria-label="Annotation tools" data-i18n-aria-label="snap.editor.tools">
+          <button class="mini__grip" id="tools-grip" type="button" aria-label="Move" data-tip="Drag to move" data-i18n-aria-label="snap.move" data-i18n-tip="snap.move.tip"></button>
+          <h3 class="pane__title" data-i18n="snap.editor.tools.title">Tools</h3>
+          <div class="toolset" data-b="frames" role="group" aria-label="Tool" data-i18n-aria-label="snap.editor.tool"><button class="tool btn btn--icon btn--ghost" type="button" data-tool="select" aria-pressed="false" aria-label="Select" data-tip="Select" data-kbd="V" data-i18n-aria-label="snap.editor.tool.select" data-i18n-tip="snap.editor.tool.select"><svg class="icon" aria-hidden="true"><use href="#s-cursor"/></svg><i class="tool__label" data-i18n="snap.editor.tool.select">Select</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="arrow" aria-pressed="false" aria-label="Arrow" data-tip="Arrow" data-kbd="A" data-i18n-aria-label="snap.editor.tool.arrow" data-i18n-tip="snap.editor.tool.arrow"><svg class="icon" aria-hidden="true"><use href="#s-arrow"/></svg><i class="tool__label" data-i18n="snap.editor.tool.arrow">Arrow</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="rect" aria-pressed="false" aria-label="Rectangle" data-tip="Rectangle" data-kbd="R" data-i18n-aria-label="snap.editor.tool.rect" data-i18n-tip="snap.editor.tool.rect"><svg class="icon" aria-hidden="true"><use href="#s-rect"/></svg><i class="tool__label" data-i18n="snap.editor.tool.rect">Rectangle</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="text" aria-pressed="false" aria-label="Text" data-tip="Text" data-kbd="T" data-i18n-aria-label="snap.editor.tool.text" data-i18n-tip="snap.editor.tool.text"><svg class="icon" aria-hidden="true"><use href="#s-type"/></svg><i class="tool__label" data-i18n="snap.editor.tool.text">Text</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="pen" aria-pressed="false" aria-label="Pen" data-tip="Pen" data-kbd="P" data-i18n-aria-label="snap.editor.tool.pen" data-i18n-tip="snap.editor.tool.pen"><svg class="icon" aria-hidden="true"><use href="#r-pen"/></svg><i class="tool__label" data-i18n="snap.editor.tool.pen">Pen</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="marker" aria-pressed="false" aria-label="Highlight" data-tip="Highlighter" data-kbd="H" data-i18n-aria-label="snap.editor.tool.marker" data-i18n-tip="snap.editor.tool.marker.tip"><svg class="icon" aria-hidden="true"><use href="#s-marker"/></svg><i class="tool__label" data-i18n="snap.editor.tool.marker">Highlight</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="pixel" aria-pressed="false" aria-label="Pixelate" data-tip="Pixelate an area" data-kbd="X" data-i18n-aria-label="snap.editor.tool.pixel" data-i18n-tip="snap.editor.tool.pixel.tip"><svg class="icon" aria-hidden="true"><use href="#s-pixel"/></svg><i class="tool__label" data-i18n="snap.editor.tool.pixel">Pixelate</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="blur" aria-pressed="false" aria-label="Blur" data-tip="Blur an area" data-kbd="B" data-i18n-aria-label="snap.editor.tool.blur" data-i18n-tip="snap.editor.tool.blur.tip"><svg class="icon" aria-hidden="true"><use href="#s-blur"/></svg><i class="tool__label" data-i18n="snap.editor.tool.blur">Blur</i></button><button class="tool btn btn--icon btn--ghost" type="button" data-tool="crop" aria-pressed="false" aria-label="Crop" data-tip="Crop the image" data-kbd="C" data-i18n-aria-label="snap.editor.tool.crop" data-i18n-tip="snap.editor.tool.crop.tip"><svg class="icon" aria-hidden="true"><use href="#s-crop"/></svg><i class="tool__label" data-i18n="snap.editor.tool.crop">Crop</i></button></div>
+          <span class="mini__sep"></span>
+          <h3 class="pane__title" data-i18n="snap.editor.style.title">Color and size</h3>
+          <div class="props" data-b="opts">
+            <div data-b="opt"><span class="opt__label" data-i18n="snap.editor.color">Color</span><div class="rx-swatches" role="group" aria-label="Color" data-i18n-aria-label="snap.editor.color"><button class="sw" type="button" style="--c:#e5383b" data-c="#e5383b" aria-pressed="false" aria-label="Red" data-tip="Red" data-i18n-aria-label="snap.editor.color.red" data-i18n-tip="snap.editor.color.red"></button><button class="sw" type="button" style="--c:#f2b01e" data-c="#f2b01e" aria-pressed="false" aria-label="Amber" data-tip="Amber" data-i18n-aria-label="snap.editor.color.amber" data-i18n-tip="snap.editor.color.amber"></button><button class="sw" type="button" style="--c:#2f9e58" data-c="#2f9e58" aria-pressed="false" aria-label="Green" data-tip="Green" data-i18n-aria-label="snap.editor.color.green" data-i18n-tip="snap.editor.color.green"></button><button class="sw" type="button" style="--c:#3b5bdb" data-c="#3b5bdb" aria-pressed="false" aria-label="Blue" data-tip="Blue" data-i18n-aria-label="snap.editor.color.blue" data-i18n-tip="snap.editor.color.blue"></button><button class="sw" type="button" style="--c:#14171d" data-c="#14171d" aria-pressed="false" aria-label="Black" data-tip="Black" data-i18n-aria-label="snap.editor.color.black" data-i18n-tip="snap.editor.color.black"></button><input class="sw" type="color" value="#c026d3" aria-label="Custom color" data-tip="Custom color" data-i18n-aria-label="snap.editor.color.custom" data-i18n-tip="snap.editor.color.custom"></div></div>
+            <div data-b="opt"><span class="opt__label" data-i18n="snap.editor.size">Size</span><div class="seg" role="radiogroup" aria-label="Stroke size" data-i18n-aria-label="snap.editor.size.group"><label data-tip="Thin" data-i18n-tip="snap.editor.size.s"><input type="radio" name="stroke" value="s">S</label><label data-tip="Medium" data-i18n-tip="snap.editor.size.m"><input type="radio" name="stroke" value="m">M</label><label data-tip="Thick" data-i18n-tip="snap.editor.size.l"><input type="radio" name="stroke" value="l">L</label></div></div>
+          </div>
+          <span class="mini__sep"></span>
+          <div class="history"><button class="btn btn--icon btn--ghost" type="button" data-edit="undo" aria-label="Undo" data-tip="Undo" data-kbd="Ctrl+Z" data-i18n-aria-label="snap.editor.undo" data-i18n-tip="snap.editor.undo"><svg class="icon" aria-hidden="true"><use href="#r-undo"/></svg></button><button class="btn btn--icon btn--ghost" type="button" data-edit="redo" aria-label="Redo" data-tip="Redo" data-kbd="Ctrl+Y" data-i18n-aria-label="snap.editor.redo" data-i18n-tip="snap.editor.redo"><svg class="icon" aria-hidden="true"><use href="#s-redo"/></svg></button></div>
+        </div>
+        <div class="mini mini--br" id="acts" role="toolbar" aria-label="Capture actions" data-i18n-aria-label="snap.acts"><button class="btn" type="button" data-act="ocr" data-tip="Read the text in this image" data-kbd="Ctrl+E" data-i18n-tip="snap.ocr.tip" data-i18n="snap.ocr"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-scan"/></svg>Extract text</button><button class="btn" type="button" data-act="copy" data-tip="Copy to clipboard" data-kbd="Ctrl+C" data-i18n-tip="snap.after.copy" data-i18n="common.copy"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-copy"/></svg>Copy</button><button class="btn" id="save" type="button" data-act="save" data-tip="Save" data-kbd="Ctrl+S" data-i18n-tip="common.save" data-i18n="common.save"><svg class="icon icon--sm" aria-hidden="true"><use href="#s-save"/></svg>Save</button><button class="btn btn--accent" id="send" type="button" data-act="send" data-tip="Attach to the active chat" data-kbd="Ctrl+Enter" data-i18n-tip="snap.send.tip" data-i18n="rec.send"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#r-send"/></svg></span>Send to chat</button></div>
       </div>
     </div>
-    <aside class="rx-side" aria-label="Extracted text" data-i18n-aria-label="snap.ocr.title">
+    <aside class="rx-side" id="side">
       <div class="ocr__title"><h3 class="pane__title" data-i18n="snap.ocr.title">Extracted text</h3><button id="ocr-close" class="btn btn--icon btn--ghost" type="button" aria-label="Close panel" data-tip="Close panel" data-i18n-aria-label="snap.ocr.close" data-i18n-tip="snap.ocr.close"><svg class="icon icon--sm" aria-hidden="true"><use href="#r-x"/></svg></button></div>
       <textarea id="ocr-text" class="ocr__text text-in" data-s="result" aria-label="Recognized text" spellcheck="false" data-i18n-aria-label="snap.ocr.text" hidden></textarea>
       <div class="ocr__state" data-s="loading" role="status" hidden><span class="spin"></span><span data-i18n="snap.ocr.reading">Reading text…</span></div>
@@ -99,7 +128,7 @@
       <div class="ocr__state" data-s="error" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#s-alert"/></svg><span><span data-i18n="snap.ocr.failed">Could not read the text.</span><br><span id="ocr-error"></span></span><button id="ocr-retry" class="btn" type="button" data-i18n="snap.ocr.retry">Try again</button></div>
     </aside>
   </div>
-  <footer class="rec__foot">
+  <footer class="rec__foot" id="foot">
     <span class="status" id="status"><i></i><span id="status-text" data-i18n="rec.ready">Ready</span></span>
     <span class="summary" id="summary" role="status"></span>
     <span class="spacer" data-ocr></span>
@@ -107,6 +136,13 @@
     <button id="ocr-send" class="recbtn" type="button" data-ocr data-tip="Put the text in the active chat" data-i18n-tip="snap.ocr.send.tip" data-i18n="rec.send"><span class="recbtn__dot"><svg class="icon" aria-hidden="true"><use href="#r-send"/></svg></span>Send to chat</button>
   </footer>
   <div class="undo-bar ed__toast" id="toast" role="status" hidden><svg class="icon" aria-hidden="true"><use id="toast-icon" href="#s-check"/></svg><span id="toast-text"></span><button id="toast-act" class="btn" type="button" hidden></button></div>
+</div>
+
+<div id="snap-settings" class="menu" popover role="menu" aria-label="Editor layout" data-i18n-aria-label="snap.editor.layout">
+  <span class="pane__title" data-i18n="snap.editor.layout">Editor layout</span>
+  <button class="menu__item" type="button" role="menuitemradio" aria-checked="false" data-layout="a" data-i18n="snap.editor.layout.a">A · Floating toolbar</button>
+  <button class="menu__item" type="button" role="menuitemradio" aria-checked="false" data-layout="b" data-i18n="snap.editor.layout.b">B · Side panel</button>
+  <button class="menu__item" type="button" role="menuitemradio" aria-checked="false" data-layout="c" data-i18n="snap.editor.layout.c">C · Bottom bar</button>
 </div>
 
 <div id="tooltip" class="tooltip" popover="manual" role="tooltip"></div>
