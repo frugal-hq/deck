@@ -6843,7 +6843,7 @@ async function openMcpDialog(scope) {
   mcpScope = scope;
   mcpShown = null;
 
-  $('mcp-folder').textContent = $('mcp-folder').title = scope.global ? t('mcp.scope.all') : scope.workspace ?? groupLabel(scope.group) ?? scope.folder;
+  $('mcp-folder').textContent = $('mcp-folder').dataset.tip = scope.global ? t('mcp.scope.all') : scope.workspace ?? groupLabel(scope.group) ?? scope.folder;
   (scope.global ? $('settings-mcp') : $('mcp-dialog').querySelector('.settings__pane')).append(mcpBody, mcpFooter);
   mcpAccess.clear();
   showMcpSection('servers');
