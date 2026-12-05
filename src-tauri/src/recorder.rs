@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::encoder::{AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder, VideoSettingsSubType};
 use windows_capture::frame::Frame;
@@ -121,9 +122,19 @@ fn unpause(ms: u64, spans: &[(u64, u64)]) -> u64 {
     ms - spans.iter().map(|&(a, b)| b.min(ms).saturating_sub(a)).sum::<u64>()
 }
 
+// The QPC clock uses the same 100 ns units as frame timestamps after scaling.
+fn capture_timestamp() -> Result<i64> {
+    let (mut ticks, mut frequency) = (0, 0);
+    unsafe {
+        QueryPerformanceFrequency(&mut frequency).map_err(text)?;
+        QueryPerformanceCounter(&mut ticks).map_err(text)?;
+    }
+    Ok((i128::from(ticks) * 10_000_000 / i128::from(frequency)) as i64)
+}
+
 // The encoder's frame time (100 ns) without the paused time, kept after the last frame's.
-fn video_timestamp(raw: i64, paused_ms: u64, last: Option<i64>) -> i64 {
-    let ts = raw - paused_ms as i64 * 10_000;
+fn video_timestamp(raw: i64, start: i64, paused_ms: u64, last: Option<i64>) -> i64 {
+    let ts = raw.max(start) - paused_ms as i64 * 10_000;
     last.map_or(ts, |l| ts.max(l + 1))
 }
 
@@ -661,23 +672,43 @@ struct Recorder {
     // The capture's screen top-left.
     origin: (i32, i32),
     zoom: Option<Zoom>,
+    frame_ticks: i64,
+    first_timestamp: Option<i64>,
     last_timestamp: Option<i64>,
 }
 
 impl Recorder {
     fn frame(&mut self, frame: &mut Frame) -> Result<()> {
-        // Frames are dropped while paused; the zoom restarts its clock after it.
-        if self.shared.pause.lock().unwrap().paused() {
-            if let Some(zoom) = self.zoom.as_mut() { zoom.last = None; }
-            return Ok(());
-        }
-        self.shared.video_start.get_or_init(Instant::now);
         let ((ww, wh), (tw, th), (x, y)) = (self.size, self.target, self.crop);
-        if self.gpu.is_none() { self.gpu = Some(Gpu::new(frame.device(), self.size, self.levels, self.target).map_err(text)?); }
-        let gpu = self.gpu.as_ref().unwrap();
         // A window that changes size keeps the encoder's size: the top-left part that fits, the rest black.
         let (w, h) = (frame.width().saturating_sub(x).min(ww), frame.height().saturating_sub(y).min(wh));
-        if w == 0 || h == 0 { return Ok(()); }
+        let mut timestamp = {
+            let pause = self.shared.pause.lock().unwrap();
+            // Frames are dropped while paused; the zoom restarts its clock after it.
+            if pause.paused() {
+                if let Some(zoom) = self.zoom.as_mut() { zoom.last = None; }
+                return Ok(());
+            }
+            if w == 0 || h == 0 { return Ok(()); }
+            let raw = frame.timestamp().map_err(text)?.Duration;
+            // A static window's first frame can carry a timestamp from before capture.
+            let start = match self.first_timestamp { Some(first) => first, None => capture_timestamp()? };
+            let now = Instant::now();
+            let from = self.shared.video_start.get_or_init(|| now).duration_since(self.shared.origin).as_millis() as u64;
+            let paused = pause.excluded(from, now.duration_since(self.shared.origin).as_millis() as u64);
+            video_timestamp(raw, start, paused, self.last_timestamp)
+        };
+        if let Some(mut last) = self.last_timestamp {
+            // The encoder can extend a sample by the gap before it.
+            while timestamp - last > 2 * self.frame_ticks {
+                last += (timestamp - last) / 2;
+                self.send_video(last)?;
+            }
+            // Leave room for rounding to a whole output frame.
+            timestamp = timestamp.min(last + ((timestamp - last + self.frame_ticks / 3) / 2).max(1));
+        }
+        if self.gpu.is_none() { self.gpu = Some(Gpu::new(frame.device(), self.size, self.levels, self.target).map_err(text)?); }
+        let gpu = self.gpu.as_ref().unwrap();
         let row = tw as usize * 4;
         self.buffer.resize(row * th as usize, 0);
         // frugal: send_frame_buffer copies every frame through the CPU; encoding the GPU surface directly is the upgrade.
@@ -695,13 +726,25 @@ impl Recorder {
             context.Unmap(&gpu.staging, 0);
         }
         if !self.game { self.overlay(); }
-        // The encoder's timeline skips the paused time, so the video has no gap.
-        let (from, now) = (self.shared.video_start.get().map_or(0, |s| s.duration_since(self.shared.origin).as_millis() as u64), self.shared.origin.elapsed().as_millis() as u64);
-        let paused = self.shared.pause.lock().unwrap().excluded(from, now);
-        let timestamp = video_timestamp(frame.timestamp().map_err(text)?.Duration, paused, self.last_timestamp);
-        self.last_timestamp = Some(timestamp);
-        if let Some(encoder) = self.shared.encoder.lock().unwrap().as_mut() { encoder.send_frame_buffer(&self.buffer, timestamp).map_err(text)?; }
+        self.send_video(timestamp)?;
         self.key_frame();
+        Ok(())
+    }
+
+    fn send_video(&mut self, timestamp: i64) -> Result<()> {
+        if let Some(encoder) = self.shared.encoder.lock().unwrap().as_mut() {
+            encoder.send_frame_buffer(&self.buffer, timestamp).map_err(text)?;
+            self.first_timestamp.get_or_insert(timestamp);
+            self.last_timestamp = Some(timestamp);
+        }
+        Ok(())
+    }
+
+    fn hold_video(&mut self, end_ms: u64, min_gap: i64) -> Result<()> {
+        let (Some(first), Some(last)) = (self.first_timestamp, self.last_timestamp) else { return Ok(()) };
+        let gap = first + end_ms as i64 * 10_000 - last;
+        // A held sample at the midpoint extends to the end of the gap.
+        if gap > min_gap { self.send_video(last + gap / 2)?; }
         Ok(())
     }
 
@@ -983,10 +1026,11 @@ fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Opti
 }
 
 // Reports the peaks about 10 times a second, then zeros once it is stopped.
-fn emit_levels(app: &AppHandle, meter: &Meter) {
+fn emit_levels(app: &AppHandle, meter: &Meter, mut tick: impl FnMut()) {
     let report = |[mic, system]: [f32; 2]| { let _ = app.emit("recorder-levels", json!({"mic": mic, "system": system})); };
     while !meter.stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(100));
+        if !meter.stop.load(Ordering::Relaxed) { tick(); }
         report([0, 1].map(|i| (f32::from_bits(meter.peak[i].swap(0, Ordering::Relaxed)) * 1000.0).round() / 1000.0));
     }
     report([0.0; 2]);
@@ -1027,7 +1071,7 @@ fn monitor(app: AppHandle, options: Option<Value>) -> Result<Value> {
         for (source, gain, queue) in &sources { drain.put(*source, drain_peak(queue, *gain, false)); }
     }));
     let emitter = meter.clone();
-    threads.push(thread::spawn(move || emit_levels(&app, &emitter)));
+    threads.push(thread::spawn(move || emit_levels(&app, &emitter, || {})));
     *MONITOR.lock().unwrap() = Some((meter, threads));
     Ok(json!({"ok": true, "monitoring": true}))
 }
@@ -1194,7 +1238,6 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
         pointer: Mutex::new(Pointer { origin, ..Pointer::default() }), levels, game: options.game, pause: Mutex::default(), meter: Arc::default(),
     });
     let mut threads = Vec::new();
-    { let (app, meter) = (shared.app.clone(), shared.meter.clone()); threads.push(thread::spawn(move || emit_levels(&app, &meter))); }
     if !options.game { let shared = shared.clone(); threads.push(thread::spawn(move || watch_clicks(&shared))); }
     if options.mic || options.system {
         let mut sources = Vec::new();
@@ -1210,13 +1253,24 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
     }
     let zoom = options.zoom.then(|| Zoom { z: 1.0, center: (tw as f32 / 2.0, th as f32 / 2.0), last: None, copy: Vec::new() });
     let recorder = Recorder { shared: shared.clone(), crop, size, levels, target: (tw, th), gpu: None, buffer: Vec::new(), keys: Keys::default(),
-        clicks: options.clicks, game: options.game, window, origin, zoom, last_timestamp: None };
+        clicks: options.clicks, game: options.game, window, origin, zoom, frame_ticks: 10_000_000 / i64::from(options.fps), first_timestamp: None, last_timestamp: None };
     let control = match options.source {
         Source::Window(hwnd) => capture(Window::from_raw_hwnd(hwnd as _), options.fps, options.cursor, recorder),
         Source::Monitor(index) | Source::Region(index, _) => capture(monitors[index], options.fps, options.cursor, recorder),
     };
     match control {
         Ok(control) => {
+            let recorder = control.callback();
+            let recording = shared.clone();
+            threads.push(thread::spawn(move || emit_levels(&recording.app, &recording.meter, || {
+                let Some(mut recorder) = recorder.try_lock() else { return };
+                if recording.pause.lock().unwrap().paused() { return; }
+                // WGC only sends changes. Reuse the last frame every few ticks when idle.
+                if let Err(error) = recorder.hold_video(active_ms(&recording), 500 * 10_000) {
+                    crate::debug_log!("recorder", "Recording failed: {error}");
+                    ended(&recording);
+                }
+            })));
             let tracks: Vec<&'static str> = [(options.mic, "mic.wav"), (options.system, "system.wav")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
             if let Some((model, language)) = live.filter(|_| !tracks.is_empty()) {
                 let transcriber = shared.clone();
@@ -1285,20 +1339,32 @@ fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
         (s.parts.take().unwrap(), s.shared.clone(), s.started, s.kind, s.mic, s.system)
     };
     let result = (|| {
+        let recorder = parts.control.callback();
         if let Err(error) = parts.control.stop() { crate::debug_log!("recorder", "Capture ended with: {error}"); }
-        shared.pause.lock().unwrap().set(false, shared.origin.elapsed().as_millis() as u64);
         shared.stop.store(true, Ordering::Relaxed);
         shared.meter.stop.store(true, Ordering::Relaxed);
+        let stop_ms = shared.origin.elapsed().as_millis() as u64;
+        let start = shared.video_start.get().map(|s| s.duration_since(shared.origin).as_millis() as u64);
+        let duration = {
+            let mut pause = shared.pause.lock().unwrap();
+            pause.set(false, stop_ms);
+            start.map_or(0, |start| stop_ms.saturating_sub(start) - pause.excluded(start, stop_ms))
+        };
         parts.threads.into_iter().for_each(|t| { let _ = t.join(); });
-        let duration = active_ms(&shared);
         // Epoch ms of the first frame, which video and key frame times count from.
         let video_start = shared.video_start.get().map_or(started, |s| now_ms().saturating_sub(s.elapsed().as_millis() as u64));
-        let encoded = shared.encoder.lock().unwrap().take().map_or(Ok(()), |e| e.finish().map_err(text));
+        let sent = {
+            let mut recorder = recorder.lock();
+            let min_gap = recorder.frame_ticks / 2;
+            recorder.hold_video(duration, min_gap)
+        };
+        let encoder = shared.encoder.lock().unwrap().take();
+        let encoded = encoder.map_or(Ok(()), |e| e.finish().map_err(text));
         drop(shared.writer.lock().unwrap().take());
         let _ = parts.writer.join();
         let frames = shared.frames.lock().unwrap().clone();
         fs::write(shared.folder.join("frames.json"), serde_json::to_vec(&frames).map_err(text)?).map_err(text)?;
-        let start = shared.video_start.get().map_or(0, |s| s.duration_since(shared.origin).as_millis() as u64);
+        let start = start.unwrap_or(0);
         let pauses = shared.pause.lock().unwrap().since(start);
         if !shared.game {
             let mut events = shared.pointer.lock().unwrap().events.clone();
@@ -1309,7 +1375,7 @@ fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
             fs::write(shared.folder.join("clicks.json"), serde_json::to_vec(&clicks).map_err(text)?).map_err(text)?;
         }
         fs::write(shared.folder.join("meta.json"), json!({"started": started, "videoStart": video_start, "duration": duration, "kind": kind, "hasMic": mic, "hasSystem": system, "pauses": pauses}).to_string()).map_err(text)?;
-        encoded?;
+        sent.and(encoded)?;
         item(&shared.folder).ok_or_else(|| t("error.recorder-not-found"))
     })();
     *SESSION.lock().unwrap() = None;
@@ -1865,10 +1931,19 @@ mod tests {
         assert_eq!(unpause(6000, &spans), 4500);
         assert_eq!(unpause(6000, &[]), 6000);
         // 100 ns ticks: a frame after 1.5 s of pause lands right after the one before it.
-        assert_eq!(video_timestamp(10_000_000, 0, None), 10_000_000);
-        assert_eq!(video_timestamp(25_000_000, 1500, Some(9_900_000)), 10_000_000);
-        assert_eq!(video_timestamp(25_000_000, 1500, Some(10_000_000)), 10_000_001);
-        assert_eq!(video_timestamp(30_000_000, 1500, Some(10_000_000)), 15_000_000);
+        assert_eq!(video_timestamp(10_000_000, 9_000_000, 0, None), 10_000_000);
+        assert_eq!(video_timestamp(25_000_000, 9_000_000, 1500, Some(9_900_000)), 10_000_000);
+        assert_eq!(video_timestamp(25_000_000, 9_000_000, 1500, Some(10_000_000)), 10_000_001);
+        assert_eq!(video_timestamp(30_000_000, 9_000_000, 1500, Some(10_000_000)), 15_000_000);
+    }
+
+    #[test]
+    fn stale_first_frame_starts_at_capture_time() {
+        let start = 50_000_000;
+        let first = video_timestamp(10_000_000, start, 0, None);
+        assert_eq!(first, start);
+        let next = video_timestamp(75_000_000, first, 1500, Some(first));
+        assert_eq!(next - first, 10_000_000);
     }
 
     #[test]
