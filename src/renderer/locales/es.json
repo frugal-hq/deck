@@ -1197,6 +1197,7 @@
   "task.when": "Cuándo",
   "task.why-check-failed": "Por qué falló la verificación:",
   "task.why-failed": "Por qué falló:",
+  "task.why-stopped": "Por qué se detuvo:",
   "summary.item.tasks": "Tareas",
   "summary.item.commands": "Comandos",
   "summary.item.monitors": "Monitores",

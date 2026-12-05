@@ -1268,6 +1268,7 @@
   "task.when": "Когда",
   "task.why-check-failed": "Почему проверка не пройдена:",
   "task.why-failed": "Причина сбоя:",
+  "task.why-stopped": "Причина остановки:",
   "summary.item.tasks": "Задачи",
   "summary.item.commands": "Команды",
   "summary.item.monitors": "Мониторы",

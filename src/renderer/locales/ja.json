@@ -1160,6 +1160,7 @@
   "task.when": "日時",
   "task.why-check-failed": "チェックが失敗した理由:",
   "task.why-failed": "失敗した理由:",
+  "task.why-stopped": "停止した理由:",
   "summary.item.tasks": "タスク",
   "summary.item.commands": "コマンド",
   "summary.item.monitors": "モニター",

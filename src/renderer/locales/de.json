@@ -1196,6 +1196,7 @@
   "task.when": "Wann",
   "task.why-check-failed": "Ursache der fehlgeschlagenen Prüfung:",
   "task.why-failed": "Ursache des Fehlschlags:",
+  "task.why-stopped": "Ursache des Abbruchs:",
   "summary.item.tasks": "Aufgaben",
   "summary.item.commands": "Befehle",
   "summary.item.monitors": "Überwachungen",

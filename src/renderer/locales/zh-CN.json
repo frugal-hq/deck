@@ -1160,6 +1160,7 @@
   "task.when": "何时",
   "task.why-check-failed": "检查失败的原因：",
   "task.why-failed": "失败原因：",
+  "task.why-stopped": "停止原因：",
   "summary.item.tasks": "任务",
   "summary.item.commands": "命令",
   "summary.item.monitors": "监控",

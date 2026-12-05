@@ -9,11 +9,13 @@ export const TOKENS_PER_TEXT = 700;
 // After this many failures in a row (signed out, at a limit) the queue waits for the next settings change.
 const MAX_FAILURES = 3;
 
-export const taskItem = (task, delegate) => (delegate ? 'delegates' : 'tasks');
-export const commandItem = (command) => (command.shell === 'Monitor' ? 'monitors' : command.background === true ? 'tasks' : 'commands');
+// A run job is a command frugal ran, with no model.
+export const taskItem = (task, delegate) => (task.kind === 'run' ? 'commands' : delegate ? 'delegates' : 'tasks');
+// Shell commands stay commands in the background; an agent or MCP call left there is a task.
+export const commandItem = (command) => (command.shell === 'Monitor' ? 'monitors' : ['Agent', 'MCP'].includes(command.shell) ? 'tasks' : 'commands');
 
 // lookup answers each { text, mode } with null (it fits), its cached summary, or false; make answers { text } or { error }.
-export function createSummaries({ storage, lookup, make, onChange = () => {}, concurrency = 2 }) {
+export function createSummaries({ storage, lookup, make, onChange = () => {}, onError = () => {}, concurrency = 2 }) {
   const known = new Map();
   let asking = [];
   let queue = [];
@@ -44,7 +46,8 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, co
           failures = 0;
           if (settle(entry, result.text)) onChange();
         })
-        .catch(() => {
+        .catch((error) => {
+          onError(error.message);
           entry.state = 'failed';
           failures++;
         })
@@ -60,7 +63,8 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, co
     let answers;
     try {
       answers = await lookup(batch.map((entry) => ({ text: entry.text, mode: entry.mode })));
-    } catch {
+    } catch (error) {
+      onError(String(error));
       for (const entry of batch) known.delete(keyOf(entry.text, entry.mode));
       return;
     }
@@ -79,6 +83,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, co
   return {
     enabled,
     mode,
+    oneLine: (item) => enabled() && mode(item) === 'line',
     // What to show for a text now: its summary once there is one, else the text itself. Asks for what is missing.
     view(item, text) {
       const length = mode(item);

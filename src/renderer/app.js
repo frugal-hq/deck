@@ -219,6 +219,7 @@ const summaries = createSummaries({
   lookup: (items) => window.__TAURI__.core.invoke('summary_lookup', { items }),
   make: (text, mode) => window.__TAURI__.core.invoke('summary_make', { text, mode }),
   onChange: () => drawSummaries(),
+  onError: (error) => deck.debugLog('ui', `summary failed: ${error}`),
 });
 const shownInFull = new Set(); // The details the person opened with "Show original".
 const boundSummaries = new Map(); // Elements outside the redrawn lists.
@@ -1845,10 +1846,9 @@ let cardTimer = 0;
 const rowControl = (row) => (row.matches('button') ? row : row.querySelector('button'));
 
 function summaryTitle(element, item, original) {
-  const shown = summaries.view(item, original);
-  element.textContent = shown;
-  if (shown !== original) element.dataset.tip = original;
-  else delete element.dataset.tip;
+  element.textContent = summaries.view(item, original);
+  // One line holds also while the summary is pending or after it failed.
+  element.classList.toggle('is-line', summaries.oneLine(item));
 }
 
 function originalButton(open, toggle) {
@@ -1938,6 +1938,9 @@ async function openChatTexts() {
       const delegate = !/:agent-[^:]+\.jsonl$/.test(task.key) && task.kind !== 'run';
       pairs.push([taskItem(task, delegate), task.check ? commandTitle(task.check) : task.description || task.name]);
       for (const f of task.failures ?? []) pairs.push([f.cause === 'account' ? 'errors' : 'failures', f.reason]);
+      if (!task.failures?.length && task.result && ['failed', 'not delegated', 'cancelled', 'interrupted'].includes(task.status)) {
+        pairs.push([task.cause === 'account' ? 'errors' : 'failures', task.result]);
+      }
       pairs.push(['results', task.result]);
     }
     for (const command of commands.slice(-20)) pairs.push([commandItem(command), command.description || commandTitle(command.command)]);
@@ -2032,7 +2035,11 @@ function drawCard() {
   const scrolled = new Map([...card.querySelectorAll('pre')].map((box) => [label(box), box.scrollTop]));
   const head = node('div', 'card__head');
   const heading = node('strong', 'card__title', data.title);
-  if (data.item) summaryTitle(heading, data.item, data.title);
+  if (data.item) {
+    summaryTitle(heading, data.item, data.title);
+    // The header is cut to one line; list rows get no tip, since this card is their full view.
+    heading.dataset.tip = data.title;
+  }
   head.append(statusMark(data.state, data.status), heading);
   if (cardPinned) {
     const close = node('button', 'card__close');
@@ -2223,21 +2230,27 @@ function taskCauseChip(cause) {
 // Every failed try, from frugal 0.28.6 on; a job with no end logged was marked failed after 35 minutes.
 function whyFailed(task) {
   const tries = task.failures ?? [];
-  if (!isFailed(task) && !tries.length) return '';
-  if (!tries.length) return task.result ? '' : t('task.no-end');
-  const details = node('span', '', !isFailed(task) ? t('task.why-retried') : checkFailed(task) ? t('task.why-check-failed') : t('task.why-failed'));
+  const stopped = task.status === 'cancelled' || task.status === 'interrupted';
+  if (!isFailed(task) && !tries.length && !(stopped && task.result)) return '';
+  if (!tries.length && !task.result) return t('task.no-end');
+  const details = node('span', '', stopped ? t('task.why-stopped') : !isFailed(task) ? t('task.why-retried') : checkFailed(task) ? t('task.why-check-failed') : t('task.why-failed'));
   const full = `why:${task.key}`;
   let summarized = false;
+  const reasonText = (cause, text) => {
+    const short = summaries.view(cause === 'account' ? 'errors' : 'failures', text);
+    summarized ||= short !== text;
+    return shownInFull.has(full) ? text : short;
+  };
+  // A job can end with only its result logged, which is then the reason.
+  if (!tries.length) details.append('\n', reasonText(task.cause, task.result));
   for (const f of tries) {
-    const short = summaries.view(f.cause === 'account' ? 'errors' : 'failures', f.reason);
-    summarized ||= short !== f.reason;
     details.append('\n- ');
     const cause = taskCauseChip(f.cause);
     if (cause) details.append(cause, ' ');
     const account = accountLabel(f.account);
     details.append(t('task.failure-detail', {
       account: f.model ? t('task.account-model', { account, model: f.model }) : account,
-      duration: taskSpan(f.seconds), code: f.exit, reason: shownInFull.has(full) ? f.reason : short,
+      duration: taskSpan(f.seconds), code: f.exit, reason: reasonText(f.cause, f.reason),
     }));
   }
   if (summarized) details.append('\n', originalLink(full));

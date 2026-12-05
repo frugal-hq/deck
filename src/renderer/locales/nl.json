@@ -1196,6 +1196,7 @@
   "task.when": "Wanneer",
   "task.why-check-failed": "Waarom de controle mislukte:",
   "task.why-failed": "Waarom het mislukte:",
+  "task.why-stopped": "Waarom het stopte:",
   "summary.item.tasks": "Taken",
   "summary.item.commands": "Opdrachten",
   "summary.item.monitors": "Monitors",

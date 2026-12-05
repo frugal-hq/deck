@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-const LINE_CHARS: usize = 80;
+// What a title in the chat details card holds on one line.
+const LINE_CHARS: usize = 40;
 const NEEDED_CHARS: usize = 280;
 const NEEDED_LINES: usize = 4;
 // A longer text keeps its start and end, where the command and the error usually are.

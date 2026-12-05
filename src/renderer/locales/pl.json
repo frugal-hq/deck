@@ -1268,6 +1268,7 @@
   "task.when": "Kiedy",
   "task.why-check-failed": "Dlaczego sprawdzanie się nie powiodło?",
   "task.why-failed": "Dlaczego zadanie się nie powiodło?",
+  "task.why-stopped": "Dlaczego zadanie zostało zatrzymane?",
   "summary.item.tasks": "Zadania",
   "summary.item.commands": "Polecenia",
   "summary.item.monitors": "Monitory",

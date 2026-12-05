@@ -65,7 +65,9 @@ assert.ok(calls >= 3 && calls <= 4, String(calls));
 assert.equal(summaries.view('commands', `${long[0]} again`), `${long[0]} again`);
 
 assert.equal(commandItem({ shell: 'Monitor', background: true }), 'monitors');
-assert.equal(commandItem({ shell: 'Bash', background: true }), 'tasks');
+assert.equal(commandItem({ shell: 'Bash', background: true }), 'commands');
+assert.equal(commandItem({ shell: 'Agent', background: true }), 'tasks');
+assert.equal(taskItem({ kind: 'run' }, false), 'commands');
 assert.equal(commandItem({ shell: 'Bash' }), 'commands');
 assert.equal(taskItem({}, true), 'delegates');
 assert.equal(taskItem({}, false), 'tasks');

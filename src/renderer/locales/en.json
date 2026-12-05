@@ -1196,6 +1196,7 @@
   "task.when": "When",
   "task.why-check-failed": "Why the check failed:",
   "task.why-failed": "Why it failed:",
+  "task.why-stopped": "Why it stopped:",
   "summary.item.tasks": "Tasks",
   "summary.item.commands": "Commands",
   "summary.item.monitors": "Monitors",

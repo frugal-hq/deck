@@ -1268,6 +1268,7 @@
   "task.when": "Коли",
   "task.why-check-failed": "Причина невдалої перевірки:",
   "task.why-failed": "Причина збою:",
+  "task.why-stopped": "Причина зупинки:",
   "summary.item.tasks": "Завдання",
   "summary.item.commands": "Команди",
   "summary.item.monitors": "Монітори",

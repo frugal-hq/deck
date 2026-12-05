@@ -1160,6 +1160,7 @@
   "task.when": "시점",
   "task.why-check-failed": "검사 실패 원인:",
   "task.why-failed": "실패 원인:",
+  "task.why-stopped": "중단 원인:",
   "summary.item.tasks": "작업",
   "summary.item.commands": "명령",
   "summary.item.monitors": "모니터",

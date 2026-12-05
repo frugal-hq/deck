@@ -1196,6 +1196,7 @@
   "task.when": "Ne zaman",
   "task.why-check-failed": "Denetim neden başarısız oldu:",
   "task.why-failed": "Neden başarısız oldu:",
+  "task.why-stopped": "Neden durdu:",
   "summary.item.tasks": "Görevler",
   "summary.item.commands": "Komutlar",
   "summary.item.monitors": "İzleyiciler",
