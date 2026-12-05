@@ -1,11 +1,11 @@
-// Screen recording into Videos\Frugal Deck: an MP4, the microphone as a WAV, and key frames a chat can read.
+// Screen recording into Videos\Frugal Deck (or the folder chosen in settings): an MP4, the microphone as a WAV, and key frames a chat can read.
 use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -85,6 +85,101 @@ struct Shared {
     pointer: Mutex<Pointer>,
     levels: u32,
     game: bool,
+    pause: Mutex<Pause>,
+    meter: Arc<Meter>,
+}
+
+// Milliseconds since Shared::origin. The last span is open (no end) while paused.
+#[derive(Default)]
+struct Pause {
+    spans: Vec<(u64, Option<u64>)>,
+}
+
+impl Pause {
+    fn paused(&self) -> bool { matches!(self.spans.last(), Some((_, None))) }
+
+    // True when the state changed.
+    fn set(&mut self, paused: bool, now: u64) -> bool {
+        if paused == self.paused() { return false; }
+        if paused { self.spans.push((now, None)); } else if let Some(last) = self.spans.last_mut() { last.1 = Some(now); }
+        true
+    }
+
+    // Paused milliseconds inside from..to.
+    fn excluded(&self, from: u64, to: u64) -> u64 {
+        self.spans.iter().map(|&(a, b)| b.unwrap_or(to).min(to).saturating_sub(a.max(from))).sum()
+    }
+
+    // The finished spans as (start, end) in milliseconds from `start` on.
+    fn since(&self, start: u64) -> Vec<(u64, u64)> {
+        self.spans.iter().filter_map(|&(a, b)| Some((a.max(start) - start, b?.saturating_sub(start)))).filter(|(a, b)| b > a).collect()
+    }
+}
+
+// A time that counts the pauses (milliseconds from the first frame) as video time.
+fn unpause(ms: u64, spans: &[(u64, u64)]) -> u64 {
+    ms - spans.iter().map(|&(a, b)| b.min(ms).saturating_sub(a)).sum::<u64>()
+}
+
+// The encoder's frame time (100 ns) without the paused time, kept after the last frame's.
+fn video_timestamp(raw: i64, paused_ms: u64, last: Option<i64>) -> i64 {
+    let ts = raw - paused_ms as i64 * 10_000;
+    last.map_or(ts, |l| ts.max(l + 1))
+}
+
+// Recording time without pauses, 0 before the first frame.
+fn active_ms(shared: &Shared) -> u64 {
+    let Some(start) = shared.video_start.get() else { return 0 };
+    let (from, now) = (start.duration_since(shared.origin).as_millis() as u64, shared.origin.elapsed().as_millis() as u64);
+    now.saturating_sub(from) - shared.pause.lock().unwrap().excluded(from, now)
+}
+
+// Peak levels 0..1 since the last report, and mute flags: index 0 is the microphone, 1 the computer's sound.
+#[derive(Default)]
+struct Meter {
+    peak: [AtomicU32; 2],
+    muted: [AtomicBool; 2],
+    stop: AtomicBool,
+}
+
+impl Meter {
+    // Positive floats order like their bits.
+    fn put(&self, source: usize, peak: f32) { self.peak[source].fetch_max(peak.to_bits(), Ordering::Relaxed); }
+}
+
+// The peak after gain and mute of everything queued, which is dropped.
+fn drain_peak(queue: &Queue, gain: f32, muted: bool) -> f32 {
+    let mut queue = queue.lock().unwrap();
+    let peak = if muted { 0.0 } else { queue.iter().fold(0.0f32, |m, s| m.max(s.abs() * gain)).min(1.0) };
+    queue.clear();
+    peak
+}
+
+// frugal: a noise gate (silences the mic below a level), not real denoising: noise during speech stays.
+struct Gate {
+    envelope: f32,
+    gain: f32,
+    hold: u32,
+}
+
+const GATE_LEVEL: f32 = 0.02;
+const GATE_HOLD: u32 = RATE as u32 / 5;
+
+impl Gate {
+    fn new() -> Self { Self { envelope: 0.0, gain: 0.0, hold: 0 } }
+
+    // Stereo f32 in place: opens at once on sound, stays open 200 ms, then fades out.
+    fn process(&mut self, stereo: &mut [f32]) {
+        for pair in stereo.chunks_exact_mut(2) {
+            let level = pair[0].abs().max(pair[1].abs());
+            self.envelope = if level > self.envelope { level } else { self.envelope * 0.999 };
+            if self.envelope >= GATE_LEVEL { self.hold = GATE_HOLD; } else { self.hold = self.hold.saturating_sub(1); }
+            let (target, speed) = if self.hold > 0 { (1.0, 0.05) } else { (0.0, 0.0005) };
+            self.gain += (target - self.gain) * speed;
+            pair[0] *= self.gain;
+            pair[1] *= self.gain;
+        }
+    }
 }
 
 const RING_MS: u64 = 450;
@@ -260,15 +355,26 @@ struct Options {
     app: Option<u32>,
     mic_gain: f32,
     system_gain: f32,
+    cursor: bool,
+    noise: bool,
+    // frugal: the WAV tracks are always kept (the chat transcribes them), so this only records the choice.
+    #[allow(dead_code)]
+    tracks: bool,
 }
 
-fn parse_options(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Options> {
+// What the audio threads need, from a recording's or a level monitor's options.
+#[derive(Debug, PartialEq)]
+struct Audio {
+    mic: bool,
+    mic_device: Option<String>,
+    system: bool,
+    app: Option<u32>,
+    mic_gain: f32,
+    system_gain: f32,
+}
+
+fn parse_audio(options: &Value, mic: bool, system: bool) -> Result<Audio> {
     let invalid = || t("error.invalid-request");
-    let fps = options["fps"].as_u64().filter(|f| matches!(f, 30 | 60)).ok_or_else(invalid)? as u32;
-    let height = options["height"].as_u64().filter(|h| matches!(h, 720 | 1080 | 1440 | 2160)).ok_or_else(invalid)? as u32;
-    let (Some(mic), Some(system)) = (options["mic"].as_bool(), options["system"].as_bool()) else { return Err(invalid()) };
-    let flag = |key: &str| match &options[key] { Value::Null => Ok(false), Value::Bool(on) => Ok(*on), _ => Err(invalid()) };
-    let (clicks, zoom, game) = (flag("clicks")?, flag("zoom")?, flag("game")?);
     let app = match &options["app"] {
         Value::Null => None,
         pid => Some(pid.as_u64().filter(|&p| p > 0).and_then(|p| u32::try_from(p).ok()).ok_or_else(invalid)?),
@@ -283,11 +389,31 @@ fn parse_options(options: &Value, monitors: &[(u32, u32)], window_exists: impl F
         Value::String(id) if !id.is_empty() => Some(id.clone()),
         _ => return Err(invalid()),
     };
+    Ok(Audio { mic, mic_device, system, app: app.filter(|_| system), mic_gain, system_gain })
+}
+
+fn parse_options(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Options> {
+    let invalid = || t("error.invalid-request");
+    let fps = options["fps"].as_u64().filter(|f| matches!(f, 30 | 60)).ok_or_else(invalid)? as u32;
+    let height = options["height"].as_u64().filter(|h| matches!(h, 720 | 1080 | 1440 | 2160)).ok_or_else(invalid)? as u32;
+    let (Some(mic), Some(system)) = (options["mic"].as_bool(), options["system"].as_bool()) else { return Err(invalid()) };
+    let flag = |key: &str| match &options[key] { Value::Null => Ok(false), Value::Bool(on) => Ok(*on), _ => Err(invalid()) };
+    let (clicks, zoom, game, noise, tracks) = (flag("clicks")?, flag("zoom")?, flag("game")?, flag("noise")?, flag("tracks")?);
+    let cursor = match &options["cursor"] { Value::Null => true, Value::Bool(on) => *on, _ => return Err(invalid()) };
+    let Audio { app, mic_gain, system_gain, mic_device, .. } = parse_audio(options, mic, system)?;
+    let source = parse_source(options, monitors, window_exists)?;
+    let fps = if game { 60 } else { fps };
+    Ok(Options { source, mic, mic_device, system, fps, height, clicks: clicks && !game, zoom: zoom && !game, game, app, mic_gain, system_gain, cursor, noise, tracks })
+}
+
+// The kind, monitor, hwnd and rect keys.
+fn parse_source(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Source> {
+    let invalid = || t("error.invalid-request");
     let monitor = || -> Result<(usize, (u32, u32))> {
         let index = options["monitor"].as_u64().ok_or_else(invalid)? as usize;
         monitors.get(index).map(|&size| (index, size)).ok_or_else(|| t("error.recorder-no-source"))
     };
-    let source = match options["kind"].as_str() {
+    Ok(match options["kind"].as_str() {
         Some("monitor") => Source::Monitor(monitor()?.0),
         Some("window") => {
             let hwnd = options["hwnd"].as_i64().filter(|&h| h != 0).ok_or_else(invalid)? as isize;
@@ -304,9 +430,7 @@ fn parse_options(options: &Value, monitors: &[(u32, u32)], window_exists: impl F
             Source::Region(index, [x, y, w, h])
         }
         _ => return Err(invalid()),
-    };
-    let fps = if game { 60 } else { fps };
-    Ok(Options { source, mic, mic_device, system, fps, height, clicks: clicks && !game, zoom: zoom && !game, game, app: app.filter(|_| system), mic_gain, system_gain })
+    })
 }
 
 // GPU mipmaps halve the size per level: the smallest level k at or under the height limit, as (k, width, height), all even.
@@ -316,7 +440,31 @@ fn target_size(width: u32, height: u32, limit: u32) -> (u32, u32, u32) {
     (k, (width >> k) & !1, (height >> k) & !1)
 }
 
+fn config_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".frugal-deck").join("recorder.json")) }
+
+// The folder saved in the recorder settings file, if it is absolute.
+fn saved_folder(file: &Path) -> Option<PathBuf> {
+    let saved: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    Some(PathBuf::from(saved["folder"].as_str()?)).filter(|p| p.is_absolute())
+}
+
+// Only an absolute path; created when missing. Saved with the file's other settings.
+fn save_folder(file: &Path, folder: &str) -> Result<PathBuf> {
+    let folder = PathBuf::from(folder.trim());
+    if !folder.is_absolute() || folder.components().any(|c| c == Component::ParentDir) { return Err(t("error.invalid-request")); }
+    fs::create_dir_all(&folder).map_err(text)?;
+    if !folder.is_dir() { return Err(t("error.invalid-request")); }
+    let mut saved: Value = fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    saved["folder"] = json!(folder);
+    if let Some(dir) = file.parent() { fs::create_dir_all(dir).map_err(text)?; }
+    let part = file.with_extension("json.part");
+    fs::write(&part, saved.to_string()).map_err(text)?;
+    fs::rename(&part, file).map_err(text)?;
+    Ok(folder)
+}
+
 fn root() -> Result<PathBuf> {
+    if let Some(folder) = config_file().and_then(|file| saved_folder(&file)) { return Ok(folder); }
     use windows::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_CREATE};
     unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE, None).map_err(text)?;
@@ -366,12 +514,20 @@ fn said_lines(speech: &[(u64, u64, String)], audio: &[(u64, u64, String)]) -> Ve
     lines
 }
 
+#[cfg(test)]
 fn timeline(recorded: &str, duration: u64, frames: &[&KeyFrame], speech: &[(u64, u64, String)], audio: &[(u64, u64, String)], links: &str) -> String {
-    let mut out = format!("# Screen recording\n\nRecorded {recorded}, {} long. The attached images are its key frames, in this order. \"User says\" lines are the user's microphone and \"Audio says\" lines are the computer's sound.\n\n{links}", clock(duration));
+    timeline_with_notes(recorded, duration, frames, speech, audio, &[], links)
+}
+
+// With the notes the user wrote while recording, as "User note" lines at their times.
+fn timeline_with_notes(recorded: &str, duration: u64, frames: &[&KeyFrame], speech: &[(u64, u64, String)], audio: &[(u64, u64, String)], notes: &[Note], links: &str) -> String {
+    let mut out = format!("# Screen recording\n\nRecorded {recorded}, {} long. The attached images are its key frames, in this order. \"User says\" lines are the user's microphone and \"Audio says\" lines are the computer's sound.{}\n\n{links}", clock(duration),
+        if notes.is_empty() { "" } else { " \"User note\" lines are notes the user typed while recording." });
     if speech.is_empty() && audio.is_empty() { out.push_str("No speech transcript.\n"); }
     let mut events: Vec<(u64, String)> = frames.iter().enumerate()
         .map(|(n, f)| (f.ms, format!("[{}] Image {} ({}): {}", clock(f.ms), n + 1, f.reason, file_name(&f.file)))).collect();
     events.extend(said_lines(speech, audio));
+    events.extend(notes.iter().map(|n| (n.ms, format!("[{}] User note: {}", clock(n.ms), n.text.replace(['\r', '\n'], " ")))));
     events.sort_by_key(|(ms, _)| *ms);
     for (_, line) in events { out.push_str(&line); out.push('\n'); }
     out
@@ -505,11 +661,17 @@ struct Recorder {
     // The capture's screen top-left.
     origin: (i32, i32),
     zoom: Option<Zoom>,
+    last_timestamp: Option<i64>,
 }
 
 impl Recorder {
     fn frame(&mut self, frame: &mut Frame) -> Result<()> {
-        let start = *self.shared.video_start.get_or_init(Instant::now);
+        // Frames are dropped while paused; the zoom restarts its clock after it.
+        if self.shared.pause.lock().unwrap().paused() {
+            if let Some(zoom) = self.zoom.as_mut() { zoom.last = None; }
+            return Ok(());
+        }
+        self.shared.video_start.get_or_init(Instant::now);
         let ((ww, wh), (tw, th), (x, y)) = (self.size, self.target, self.crop);
         if self.gpu.is_none() { self.gpu = Some(Gpu::new(frame.device(), self.size, self.levels, self.target).map_err(text)?); }
         let gpu = self.gpu.as_ref().unwrap();
@@ -533,9 +695,13 @@ impl Recorder {
             context.Unmap(&gpu.staging, 0);
         }
         if !self.game { self.overlay(); }
-        let timestamp = frame.timestamp().map_err(text)?.Duration;
+        // The encoder's timeline skips the paused time, so the video has no gap.
+        let (from, now) = (self.shared.video_start.get().map_or(0, |s| s.duration_since(self.shared.origin).as_millis() as u64), self.shared.origin.elapsed().as_millis() as u64);
+        let paused = self.shared.pause.lock().unwrap().excluded(from, now);
+        let timestamp = video_timestamp(frame.timestamp().map_err(text)?.Duration, paused, self.last_timestamp);
+        self.last_timestamp = Some(timestamp);
         if let Some(encoder) = self.shared.encoder.lock().unwrap().as_mut() { encoder.send_frame_buffer(&self.buffer, timestamp).map_err(text)?; }
-        self.key_frame(start);
+        self.key_frame();
         Ok(())
     }
 
@@ -576,7 +742,7 @@ impl Recorder {
         }
     }
 
-    fn key_frame(&mut self, start: Instant) {
+    fn key_frame(&mut self) {
         let (shared, keys) = (&self.shared, &mut self.keys);
         let now = shared.origin.elapsed().as_millis() as u64;
         // Past the first frames a long recording keeps one every 10 s at most, so key frames cover its end too.
@@ -589,7 +755,7 @@ impl Recorder {
         let click_due = click != keys.click && now >= click - 1 + 250;
         let Some(reason) = key_reason(keys.saved == 0, click_due, now - keys.last_saved, difference(&signature, &keys.signature)) else { return };
         if click_due { keys.click = click; }
-        let ms = start.elapsed().as_millis() as u64;
+        let ms = active_ms(shared);
         let file = format!("frames/{ms:08}.png");
         let (w, h, rgb) = downscale(&self.buffer, tw, th, 1280);
         let thumb = (keys.saved == 0).then(|| downscale(&self.buffer, tw, th, 320));
@@ -628,13 +794,19 @@ fn ended(shared: &Arc<Shared>) {
     let shared = shared.clone();
     thread::spawn(move || {
         if let Some(result) = stop(Some(&shared)) {
-            let id = match result {
-                Ok(item) => item["id"].clone(),
-                Err(error) => { crate::debug_log!("recorder", "Stopping failed: {error}"); Value::Null }
+            let (id, duration) = match result {
+                Ok(item) => (item["id"].clone(), item["duration"].as_u64().unwrap_or(0)),
+                Err(error) => { crate::debug_log!("recorder", "Stopping failed: {error}"); (Value::Null, 0) }
             };
             let _ = shared.app.emit("recorder:state", [json!({"recording": false, "started": null, "closed": true, "id": id})]);
+            emit_state(&shared.app, "stopped", duration, &shared.folder);
         }
     });
+}
+
+fn emit_state(app: &AppHandle, state: &str, ms: u64, folder: &Path) {
+    let id = folder.file_name().and_then(|n| n.to_str());
+    let _ = app.emit("recorder-state", json!({"state": state, "ms": ms, "id": id}));
 }
 
 struct Snapshot(mpsc::Sender<Result<(u32, u32, Vec<u8>)>>);
@@ -658,7 +830,8 @@ fn watch_clicks(shared: &Shared) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON};
     let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
     while !shared.stop.load(Ordering::Relaxed) {
-        let button = if down(VK_LBUTTON) { Some("left") } else if down(VK_RBUTTON) { Some("right") } else { None };
+        let paused = shared.pause.lock().unwrap().paused();
+        let button = if paused { None } else if down(VK_LBUTTON) { Some("left") } else if down(VK_RBUTTON) { Some("right") } else { None };
         let now = shared.origin.elapsed().as_millis() as u64;
         let mut pos = windows::Win32::Foundation::POINT::default();
         let mut pointer = shared.pointer.lock().unwrap();
@@ -679,7 +852,7 @@ fn app_loopback(pid: u32) -> std::result::Result<wasapi::AudioClient, wasapi::Wa
 }
 
 // The microphone, the default output in loopback, or one app's output, as 48 kHz stereo f32.
-fn record_audio(shared: &Shared, queue: &Queue, device: Option<String>, loopback: bool, app: Option<u32>) {
+fn record_audio(stop: &AtomicBool, queue: &Queue, device: Option<String>, loopback: bool, app: Option<u32>) {
     let result = (|| -> std::result::Result<(), Box<dyn std::error::Error>> {
         wasapi::initialize_mta().ok()?;
         let (client, event) = match app {
@@ -698,7 +871,7 @@ fn record_audio(shared: &Shared, queue: &Queue, device: Option<String>, loopback
         let capture = client.get_audiocaptureclient()?;
         client.start_stream()?;
         let mut bytes = VecDeque::new();
-        while !shared.stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) {
             match &event {
                 Some(event) => {
                     if event.wait_for_event(100).is_err() { continue; }
@@ -764,23 +937,33 @@ impl Wav {
 }
 
 // The encoder's audio clock counts samples, so it gets exactly the wall clock's worth, silence included.
-fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Option<Wav>, mut system_wav: Option<Wav>) {
+// Audio is dropped before the first frame and while paused, but still metered; a muted source is silence.
+fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Option<Wav>, mut system_wav: Option<Wav>, noise: bool) {
     let mut sent = 0u64;
+    let mut gate = noise.then(Gate::new);
     while !shared.stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(10));
-        let Some(start) = shared.video_start.get() else {
-            for (_, _, queue) in &sources { queue.lock().unwrap().clear(); }
+        if shared.video_start.get().is_none() || shared.pause.lock().unwrap().paused() {
+            for (is_mic, gain, queue) in &sources {
+                let source = usize::from(!is_mic);
+                shared.meter.put(source, drain_peak(queue, *gain, shared.meter.muted[source].load(Ordering::Relaxed)));
+            }
             continue;
-        };
-        let n = (start.elapsed().as_micros() as u64 * RATE / 1_000_000).saturating_sub(sent) as usize;
+        }
+        let n = (active_ms(shared) * RATE / 1000).saturating_sub(sent) as usize;
         if n == 0 { continue; }
         let mut mixed = vec![0.0f32; n * 2];
         for (is_mic, gain, queue) in &sources {
+            let source = usize::from(!is_mic);
             let mut queue = queue.lock().unwrap();
             let excess = queue.len().saturating_sub((n + RATE as usize / 5) * 2);
             queue.drain(..excess);
             let take = queue.len().min(n * 2);
-            let samples: Vec<f32> = queue.drain(..take).map(|s| s * gain).collect();
+            let mut samples: Vec<f32> = queue.drain(..take).map(|s| s * gain).collect();
+            drop(queue);
+            if shared.meter.muted[source].load(Ordering::Relaxed) { samples.fill(0.0); }
+            shared.meter.put(source, samples.iter().fold(0.0f32, |m, s| m.max(s.abs())).min(1.0));
+            if *is_mic { if let Some(gate) = gate.as_mut() { gate.process(&mut samples); } }
             for (m, s) in mixed.iter_mut().zip(&samples) { *m += s; }
             if let Some(wav) = if *is_mic { mic_wav.as_mut() } else { system_wav.as_mut() } { wav.push(&samples, n); }
         }
@@ -797,6 +980,56 @@ fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Opti
     }
     mic_wav.into_iter().chain(system_wav).for_each(Wav::finish);
     shared.audio_done.store(true, Ordering::Relaxed);
+}
+
+// Reports the peaks about 10 times a second, then zeros once it is stopped.
+fn emit_levels(app: &AppHandle, meter: &Meter) {
+    let report = |[mic, system]: [f32; 2]| { let _ = app.emit("recorder-levels", json!({"mic": mic, "system": system})); };
+    while !meter.stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(100));
+        report([0, 1].map(|i| (f32::from_bits(meter.peak[i].swap(0, Ordering::Relaxed)) * 1000.0).round() / 1000.0));
+    }
+    report([0.0; 2]);
+}
+
+// Level monitoring without a recording: the same audio capture, nothing written.
+static MONITOR: Mutex<Option<(Arc<Meter>, Vec<JoinHandle<()>>)>> = Mutex::new(None);
+
+fn stop_monitor() {
+    let Some((meter, threads)) = MONITOR.lock().unwrap().take() else { return };
+    meter.stop.store(true, Ordering::Relaxed);
+    threads.into_iter().for_each(|t| { let _ = t.join(); });
+}
+
+fn monitor(app: AppHandle, options: Option<Value>) -> Result<Value> {
+    let _ = wasapi::initialize_mta();
+    // The session lock is held so a recording cannot start in between; a recording meters itself.
+    let session = SESSION.lock().unwrap();
+    stop_monitor();
+    let Some(options) = options.filter(|o| !o.is_null()) else { return Ok(json!({"ok": true, "monitoring": false})) };
+    let flag = |key: &str| options[key].as_bool().unwrap_or(false);
+    let audio = parse_audio(&options, flag("mic"), flag("system"))?;
+    if session.is_some() { return Ok(json!({"ok": true, "monitoring": false})); }
+    if let Some(id) = &audio.mic_device { wasapi::DeviceEnumerator::new().and_then(|e| e.get_device(id)).map_err(text)?; }
+    if let Some(pid) = audio.app { app_loopback(pid).map_err(text)?; }
+    let meter = Arc::new(Meter::default());
+    let (mut threads, mut sources) = (Vec::new(), Vec::new());
+    for (on, is_mic, gain) in [(audio.mic, true, audio.mic_gain), (audio.system, false, audio.system_gain)] {
+        if !on { continue; }
+        let queue = Queue::default();
+        sources.push((usize::from(!is_mic), gain, queue.clone()));
+        let (meter, device, app) = (meter.clone(), audio.mic_device.clone().filter(|_| is_mic), audio.app.filter(|_| !is_mic));
+        threads.push(thread::spawn(move || record_audio(&meter.stop, &queue, device, !is_mic, app)));
+    }
+    let drain = meter.clone();
+    threads.push(thread::spawn(move || while !drain.stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(30));
+        for (source, gain, queue) in &sources { drain.put(*source, drain_peak(queue, *gain, false)); }
+    }));
+    let emitter = meter.clone();
+    threads.push(thread::spawn(move || emit_levels(&app, &emitter)));
+    *MONITOR.lock().unwrap() = Some((meter, threads));
+    Ok(json!({"ok": true, "monitoring": true}))
 }
 
 // Where to cut a span: the middle of the quietest 100 ms window in its last 5 s, as a sample index.
@@ -927,8 +1160,10 @@ fn write_frames(jobs: mpsc::Receiver<Job>, thumb: PathBuf) {
     }
 }
 
-fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, fps: u32, recorder: Recorder) -> Result<CaptureControl<Recorder, String>> {
-    Recorder::start_free_threaded(Settings::new(item, CursorCaptureSettings::WithCursor, DrawBorderSettings::Default, SecondaryWindowSettings::Default,
+// No capture border: the recorder UI draws its own frame window.
+fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, fps: u32, cursor: bool, recorder: Recorder) -> Result<CaptureControl<Recorder, String>> {
+    let cursor = if cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+    Recorder::start_free_threaded(Settings::new(item, cursor, DrawBorderSettings::WithoutBorder, SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1000 / u64::from(fps))), DirtyRegionSettings::Default, ColorFormat::Bgra8, recorder))
         .map_err(text)
 }
@@ -959,9 +1194,10 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
     let shared = Arc::new(Shared {
         app, folder: folder.to_path_buf(), origin: Instant::now(), video_start: OnceLock::new(), stop: AtomicBool::new(false), ended: AtomicBool::new(false), audio_done: AtomicBool::new(false),
         click: AtomicU64::new(0), encoder: Mutex::new(Some(encoder)), frames: Mutex::new(Vec::new()), writer: Mutex::new(Some(send)),
-        pointer: Mutex::new(Pointer { origin, ..Pointer::default() }), levels, game: options.game,
+        pointer: Mutex::new(Pointer { origin, ..Pointer::default() }), levels, game: options.game, pause: Mutex::default(), meter: Arc::default(),
     });
     let mut threads = Vec::new();
+    { let (app, meter) = (shared.app.clone(), shared.meter.clone()); threads.push(thread::spawn(move || emit_levels(&app, &meter))); }
     if !options.game { let shared = shared.clone(); threads.push(thread::spawn(move || watch_clicks(&shared))); }
     if options.mic || options.system {
         let mut sources = Vec::new();
@@ -970,17 +1206,17 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
             let queue = Queue::default();
             sources.push((is_mic, gain, queue.clone()));
             let (shared, device, app) = (shared.clone(), options.mic_device.clone().filter(|_| is_mic), options.app.filter(|_| !is_mic));
-            threads.push(thread::spawn(move || record_audio(&shared, &queue, device, !is_mic, app)));
+            threads.push(thread::spawn(move || record_audio(&shared.stop, &queue, device, !is_mic, app)));
         }
-        let shared = shared.clone();
-        threads.push(thread::spawn(move || mix(&shared, sources, mic_wav, system_wav)));
+        let (shared, noise) = (shared.clone(), options.noise);
+        threads.push(thread::spawn(move || mix(&shared, sources, mic_wav, system_wav, noise)));
     }
     let zoom = options.zoom.then(|| Zoom { z: 1.0, center: (tw as f32 / 2.0, th as f32 / 2.0), last: None, copy: Vec::new() });
     let recorder = Recorder { shared: shared.clone(), crop, size, levels, target: (tw, th), gpu: None, buffer: Vec::new(), keys: Keys::default(),
-        clicks: options.clicks, game: options.game, window, origin, zoom };
+        clicks: options.clicks, game: options.game, window, origin, zoom, last_timestamp: None };
     let control = match options.source {
-        Source::Window(hwnd) => capture(Window::from_raw_hwnd(hwnd as _), options.fps, recorder),
-        Source::Monitor(index) | Source::Region(index, _) => capture(monitors[index], options.fps, recorder),
+        Source::Window(hwnd) => capture(Window::from_raw_hwnd(hwnd as _), options.fps, options.cursor, recorder),
+        Source::Monitor(index) | Source::Region(index, _) => capture(monitors[index], options.fps, options.cursor, recorder),
     };
     match control {
         Ok(control) => {
@@ -996,6 +1232,7 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
         }
         Err(error) => {
             shared.stop.store(true, Ordering::Relaxed);
+            shared.meter.stop.store(true, Ordering::Relaxed);
             threads.into_iter().for_each(|t| { let _ = t.join(); });
             drop(shared.encoder.lock().unwrap().take());
             drop(shared.writer.lock().unwrap().take());
@@ -1013,7 +1250,8 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
     let live = options["model"].as_str().zip(options["language"].as_str()).map(|(m, l)| (m.to_owned(), l.to_owned()));
     let monitors = Monitor::enumerate().map_err(text)?;
     let sizes = monitors.iter().map(|m| Ok((m.width().map_err(text)?, m.height().map_err(text)?))).collect::<Result<Vec<_>>>()?;
-    let options = parse_options(options, &sizes, |hwnd| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as _))).as_bool() })?;
+    let options = parse_options(options, &sizes, window_exists)?;
+    stop_monitor();
     if let Some(id) = &options.mic_device { wasapi::DeviceEnumerator::new().and_then(|e| e.get_device(id)).map_err(text)?; }
     // The client is not Send: tried here to fail early, opened again on the audio thread.
     if let Some(pid) = options.app { app_loopback(pid).map_err(text)?; }
@@ -1036,8 +1274,11 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
     let (shared, parts) = launch(app.clone(), &options, &monitors, &folder, size, crop, live).inspect_err(|_| { let _ = fs::remove_dir_all(&folder); })?;
     *session = Some(Session { id, started, kind, mic: options.mic, system: options.system, shared, parts: Some(parts) });
     let _ = app.emit("recorder:state", [json!({"recording": true, "started": started})]);
+    emit_state(&app, "recording", 0, &folder);
     Ok(json!({"ok": true}))
 }
+
+fn window_exists(hwnd: isize) -> bool { unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as _))).as_bool() } }
 
 // None when there is nothing to stop; `only` limits it to that session.
 fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
@@ -1048,9 +1289,11 @@ fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
     };
     let result = (|| {
         if let Err(error) = parts.control.stop() { crate::debug_log!("recorder", "Capture ended with: {error}"); }
+        shared.pause.lock().unwrap().set(false, shared.origin.elapsed().as_millis() as u64);
         shared.stop.store(true, Ordering::Relaxed);
+        shared.meter.stop.store(true, Ordering::Relaxed);
         parts.threads.into_iter().for_each(|t| { let _ = t.join(); });
-        let duration = shared.video_start.get().map_or(0, |s| s.elapsed().as_millis() as u64);
+        let duration = active_ms(&shared);
         // Epoch ms of the first frame, which video and key frame times count from.
         let video_start = shared.video_start.get().map_or(started, |s| now_ms().saturating_sub(s.elapsed().as_millis() as u64));
         let encoded = shared.encoder.lock().unwrap().take().map_or(Ok(()), |e| e.finish().map_err(text));
@@ -1058,12 +1301,17 @@ fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
         let _ = parts.writer.join();
         let frames = shared.frames.lock().unwrap().clone();
         fs::write(shared.folder.join("frames.json"), serde_json::to_vec(&frames).map_err(text)?).map_err(text)?;
+        let start = shared.video_start.get().map_or(0, |s| s.duration_since(shared.origin).as_millis() as u64);
+        let pauses = shared.pause.lock().unwrap().since(start);
         if !shared.game {
-            let start = shared.video_start.get().map_or(0, |s| s.duration_since(shared.origin).as_millis() as u64);
-            let clicks = click_events(&shared.pointer.lock().unwrap().events, start, shared.levels);
+            let mut events = shared.pointer.lock().unwrap().events.clone();
+            // Click times (since the origin) lose the paused time, like the video's.
+            let shift = |ms: u64| start + unpause(ms.saturating_sub(start), &pauses);
+            for e in &mut events { (e.ms, e.up_ms) = (shift(e.ms), shift(e.up_ms)); }
+            let clicks = click_events(&events, start, shared.levels);
             fs::write(shared.folder.join("clicks.json"), serde_json::to_vec(&clicks).map_err(text)?).map_err(text)?;
         }
-        fs::write(shared.folder.join("meta.json"), json!({"started": started, "videoStart": video_start, "duration": duration, "kind": kind, "hasMic": mic, "hasSystem": system}).to_string()).map_err(text)?;
+        fs::write(shared.folder.join("meta.json"), json!({"started": started, "videoStart": video_start, "duration": duration, "kind": kind, "hasMic": mic, "hasSystem": system, "pauses": pauses}).to_string()).map_err(text)?;
         encoded?;
         item(&shared.folder).ok_or_else(|| t("error.recorder-not-found"))
     })();
@@ -1077,9 +1325,63 @@ fn item(folder: &Path) -> Option<Value> {
     let meta: Value = serde_json::from_slice(&fs::read(folder.join("meta.json")).ok()?).ok()?;
     let frames = fs::read(folder.join("frames.json")).ok().and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok()).map_or(0, |f| f.len());
     let thumbnail = fs::read(folder.join("thumb.png")).ok().map(|png| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)));
-    Some(json!({"id": folder.file_name()?.to_str()?, "video": video, "folder": folder, "started": meta["started"], "duration": meta["duration"],
-        "size": size, "thumbnail": thumbnail, "frames": frames, "hasMic": meta["hasMic"].as_bool().unwrap_or(false),
-        "hasSystem": meta["hasSystem"].as_bool().unwrap_or(false)}))
+    let id = folder.file_name()?.to_str()?;
+    Some(json!({"id": id, "name": id, "title": recorded_of(id), "kind": meta["kind"], "video": video, "folder": folder, "started": meta["started"], "created": meta["started"],
+        "duration": meta["duration"], "size": size, "thumbnail": thumbnail, "frames": frames, "notes": read_notes(folder).len(),
+        "hasMic": meta["hasMic"].as_bool().unwrap_or(false), "hasSystem": meta["hasSystem"].as_bool().unwrap_or(false)}))
+}
+
+// The id is the local start time, "YYYY-MM-DD HH-MM-SS".
+fn recorded_of(id: &str) -> String { id.split_once(' ').map_or(id.to_owned(), |(day, time)| format!("{day} {}", time.replace('-', ":"))) }
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Note {
+    id: u64,
+    ms: u64,
+    text: String,
+}
+
+const MAX_NOTE_CHARS: usize = 2000;
+
+// Trimmed text, never empty; the id is one past the highest, and the notes stay in time order.
+fn add_note(notes: &mut Vec<Note>, text: &str, ms: u64) -> Result<Note> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > MAX_NOTE_CHARS { return Err(t("error.invalid-request")); }
+    let note = Note { id: notes.iter().map(|n| n.id).max().map_or(1, |id| id + 1), ms, text: text.to_owned() };
+    notes.push(note.clone());
+    notes.sort_by_key(|n| (n.ms, n.id));
+    Ok(note)
+}
+
+fn remove_note(notes: &mut Vec<Note>, id: u64) -> Result<()> {
+    let at = notes.iter().position(|n| n.id == id).ok_or_else(|| t("error.invalid-request"))?;
+    notes.remove(at);
+    Ok(())
+}
+
+fn read_notes(folder: &Path) -> Vec<Note> {
+    fs::read(folder.join("notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+static NOTES: Mutex<()> = Mutex::new(());
+
+// Edits the notes of a finished recording (`recording`) or the running one, saved to its notes.json.
+// The closure gets the notes and the time to note: the elapsed recording time, or 0 for a finished one.
+fn edit_notes(recording: Option<&str>, edit: impl FnOnce(&mut Vec<Note>, u64) -> Result<Value>) -> Result<Value> {
+    let _guard = NOTES.lock().unwrap();
+    let (folder, ms) = match recording {
+        Some(id) => (folder_of(&root()?, id)?, 0),
+        None => {
+            let shared = SESSION.lock().unwrap().as_ref().filter(|s| s.parts.is_some()).map(|s| s.shared.clone()).ok_or_else(|| t("error.recorder-not-recording"))?;
+            (shared.folder.clone(), active_ms(&shared))
+        }
+    };
+    let mut notes = read_notes(&folder);
+    let result = edit(&mut notes, ms)?;
+    let part = folder.join("notes.json.part");
+    fs::write(&part, serde_json::to_vec(&notes).map_err(text)?).map_err(text)?;
+    fs::rename(&part, folder.join("notes.json")).map_err(text)?;
+    Ok(result)
 }
 
 fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<String>) -> Result<Value> {
@@ -1119,10 +1421,10 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
         None => whisper("mic.wav")?,
     };
     let audio = whisper("system.wav")?;
+    let notes = read_notes(&folder);
     let transcribed = speech.is_some() || audio.is_some();
     let (speech, audio) = (speech.unwrap_or_default(), audio.unwrap_or_default());
-    // The id is the local start time, "YYYY-MM-DD HH-MM-SS".
-    let recorded = id.split_once(' ').map_or(id.to_owned(), |(day, time)| format!("{day} {}", time.replace('-', ":")));
+    let recorded = recorded_of(id);
     let transcript = folder.join("transcript.md");
     let lines: Vec<String> = said_lines(&speech, &audio).into_iter().map(|(_, line)| line).collect();
     let said = if lines.is_empty() { "No speech transcript.".to_owned() } else { lines.join("\n") };
@@ -1132,7 +1434,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     let heard: String = tracks.iter().map(|p| format!("Audio track: {}\n", p.display())).collect();
     let links = format!("Full transcript: {}\n{heard}All {} key frames: {}\n\n", transcript.display(), frames.len(), folder.join("frames").display());
     let file = folder.join("timeline.md");
-    fs::write(&file, timeline(&recorded, meta["duration"].as_u64().unwrap_or(0), &chosen, &speech, &audio, &links)).map_err(text)?;
+    fs::write(&file, timeline_with_notes(&recorded, meta["duration"].as_u64().unwrap_or(0), &chosen, &speech, &audio, &notes, &links)).map_err(text)?;
     let mut files = vec![file];
     files.extend(chosen.iter().map(|f| folder.join("frames").join(file_name(&f.file))));
     Ok(json!({"files": files, "transcript": transcribed, "recorded": recorded, "audio": tracks, "length": clock(meta["duration"].as_u64().unwrap_or(0))}))
@@ -1163,19 +1465,49 @@ pub async fn recorder_sources() -> Value {
     }).await
 }
 
+fn snapshot<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T) -> Result<Value> {
+    let (send, receive) = mpsc::channel();
+    let control = Snapshot::start_free_threaded(Settings::new(item, CursorCaptureSettings::WithoutCursor, DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default, MinimumUpdateIntervalSettings::Default, DirtyRegionSettings::Default, ColorFormat::Bgra8, send)).map_err(text)?;
+    let frame = receive.recv_timeout(Duration::from_secs(5)).map_err(text);
+    let _ = control.stop();
+    let (width, height, mut pixels) = frame??;
+    for p in pixels.chunks_exact_mut(4) { p.swap(0, 2); p[3] = 255; }
+    let png = encode_png(width, height, png::ColorType::Rgba, &pixels)?;
+    Ok(json!({"png": base64::engine::general_purpose::STANDARD.encode(png), "width": width, "height": height}))
+}
+
+// One monitor, or with `hwnd` that window.
 #[tauri::command]
-pub async fn recorder_snapshot(monitor: usize) -> Value {
+pub async fn recorder_snapshot(monitor: usize, hwnd: Option<isize>) -> Value {
     blocking(move || {
-        let item = Monitor::enumerate().map_err(text)?.into_iter().nth(monitor).ok_or_else(|| t("error.recorder-no-source"))?;
-        let (send, receive) = mpsc::channel();
-        let control = Snapshot::start_free_threaded(Settings::new(item, CursorCaptureSettings::WithoutCursor, DrawBorderSettings::Default,
-            SecondaryWindowSettings::Default, MinimumUpdateIntervalSettings::Default, DirtyRegionSettings::Default, ColorFormat::Bgra8, send)).map_err(text)?;
-        let frame = receive.recv_timeout(Duration::from_secs(5)).map_err(text);
-        let _ = control.stop();
-        let (width, height, mut pixels) = frame??;
-        for p in pixels.chunks_exact_mut(4) { p.swap(0, 2); p[3] = 255; }
-        let png = encode_png(width, height, png::ColorType::Rgba, &pixels)?;
-        Ok(json!({"png": base64::engine::general_purpose::STANDARD.encode(png), "width": width, "height": height}))
+        if let Some(hwnd) = hwnd {
+            if hwnd == 0 || !window_exists(hwnd) { return Err(t("error.recorder-no-source")); }
+            return snapshot(Window::from_raw_hwnd(hwnd as _));
+        }
+        snapshot(Monitor::enumerate().map_err(text)?.into_iter().nth(monitor).ok_or_else(|| t("error.recorder-no-source"))?)
+    }).await
+}
+
+// The screen rectangle (physical pixels) of a monitor, window or region.
+fn rect_of(source: &Source, monitor: impl Fn(usize) -> ((i32, i32), (u32, u32)), window: impl Fn(isize) -> Result<((i32, i32), (u32, u32))>) -> Result<Value> {
+    let ((x, y), (w, h)) = match *source {
+        Source::Monitor(index) => monitor(index),
+        Source::Window(hwnd) => window(hwnd)?,
+        Source::Region(index, [x, y, w, h]) => { let ((ox, oy), _) = monitor(index); ((ox + x as i32, oy + y as i32), (w, h)) }
+    };
+    Ok(json!({"x": x, "y": y, "w": w, "h": h}))
+}
+
+#[tauri::command]
+pub async fn recorder_target_rect(options: Value) -> Value {
+    blocking(move || {
+        let monitors = Monitor::enumerate().map_err(text)?;
+        let sizes = monitors.iter().map(|m| Ok((m.width().map_err(text)?, m.height().map_err(text)?))).collect::<Result<Vec<_>>>()?;
+        let source = parse_source(&options, &sizes, window_exists)?;
+        rect_of(&source, |i| (monitor_origin(&monitors[i]), sizes[i]), |hwnd| {
+            Ok((window_origin(hwnd).ok_or_else(|| t("error.recorder-no-source"))?, window_size(hwnd)?))
+        })
     }).await
 }
 
@@ -1185,18 +1517,76 @@ pub async fn recorder_start(app: AppHandle, options: Value) -> Value { blocking(
 #[tauri::command]
 pub async fn recorder_stop(app: AppHandle) -> Value {
     blocking(move || {
+        let folder = SESSION.lock().unwrap().as_ref().map(|s| s.shared.folder.clone());
         let result = stop(None).ok_or_else(|| t("error.recorder-not-recording"))?;
         let _ = app.emit("recorder:state", [json!({"recording": false, "started": null})]);
+        if let (Some(folder), Ok(item)) = (folder, &result) { emit_state(&app, "stopped", item["duration"].as_u64().unwrap_or(0), &folder); }
         Ok(json!({"recording": result?}))
     }).await
 }
 
+// {recording, started, paused, ms, id, muted: {mic, system}}; ms is the recording time without pauses.
 #[tauri::command]
 pub async fn recorder_state() -> Value {
     match SESSION.lock().unwrap().as_ref().filter(|s| s.parts.is_some()) {
-        Some(s) => json!({"recording": true, "started": s.started}),
-        None => json!({"recording": false, "started": null}),
+        Some(s) => {
+            let muted = |i: usize| s.shared.meter.muted[i].load(Ordering::Relaxed);
+            json!({"recording": true, "started": s.started, "paused": s.shared.pause.lock().unwrap().paused(), "ms": active_ms(&s.shared), "id": s.id,
+                "muted": {"mic": muted(0), "system": muted(1)}})
+        }
+        None => json!({"recording": false, "started": null, "paused": false, "ms": 0, "id": null, "muted": {"mic": false, "system": false}}),
     }
+}
+
+#[tauri::command]
+pub async fn recorder_pause(app: AppHandle, paused: bool) -> Value {
+    blocking(move || {
+        let shared = SESSION.lock().unwrap().as_ref().filter(|s| s.parts.is_some()).map(|s| s.shared.clone()).ok_or_else(|| t("error.recorder-not-recording"))?;
+        let changed = shared.pause.lock().unwrap().set(paused, shared.origin.elapsed().as_millis() as u64);
+        let ms = active_ms(&shared);
+        if changed { emit_state(&app, if paused { "paused" } else { "recording" }, ms, &shared.folder); }
+        Ok(json!({"ok": true, "paused": paused, "ms": ms}))
+    }).await
+}
+
+#[tauri::command]
+pub async fn recorder_mute(source: String, muted: bool) -> Value {
+    blocking(move || {
+        let index = match source.as_str() { "mic" => 0, "system" => 1, _ => return Err(t("error.invalid-request")) };
+        let session = SESSION.lock().unwrap();
+        let s = session.as_ref().filter(|s| s.parts.is_some()).ok_or_else(|| t("error.recorder-not-recording"))?;
+        s.shared.meter.muted[index].store(muted, Ordering::Relaxed);
+        Ok(json!({"ok": true, "source": source, "muted": muted}))
+    }).await
+}
+
+// Notes of the running recording, or of the finished one named by `recording`; `ms` places a note in a finished one (default 0).
+#[tauri::command]
+pub async fn recorder_note_add(text: String, recording: Option<String>, ms: Option<u64>) -> Value {
+    blocking(move || edit_notes(recording.as_deref(), |notes, running| {
+        let note = add_note(notes, &text, if recording.is_some() { ms.unwrap_or(0) } else { running })?;
+        Ok(json!({"id": note.id, "ms": note.ms}))
+    })).await
+}
+
+#[tauri::command]
+pub async fn recorder_note_delete(id: u64, recording: Option<String>) -> Value {
+    blocking(move || edit_notes(recording.as_deref(), |notes, _| remove_note(notes, id).map(|_| json!({"ok": true})))).await
+}
+
+// Some starts metering the microphone and the computer's sound without writing files; None stops it.
+#[tauri::command]
+pub async fn recorder_monitor(app: AppHandle, options: Option<Value>) -> Value { blocking(move || monitor(app, options)).await }
+
+#[tauri::command]
+pub async fn recorder_folder() -> Value { blocking(|| Ok(json!({"folder": root()?}))).await }
+
+#[tauri::command]
+pub async fn recorder_set_folder(folder: String) -> Value {
+    blocking(move || {
+        let file = config_file().ok_or_else(|| t("error.no-user-folder"))?;
+        Ok(json!({"folder": save_folder(&file, &folder)?}))
+    }).await
 }
 
 #[tauri::command]
@@ -1204,7 +1594,8 @@ pub async fn recorder_list() -> Value {
     blocking(|| {
         let mut items: Vec<Value> = fs::read_dir(root()?).map(|dir| dir.filter_map(|e| item(&e.ok()?.path())).collect()).unwrap_or_default();
         items.sort_by_key(|i| std::cmp::Reverse(i["started"].as_u64().unwrap_or(0)));
-        Ok(json!({"recordings": items}))
+        let total: u64 = items.iter().filter_map(|i| i["size"].as_u64()).sum();
+        Ok(json!({"recordings": items, "totalBytes": total}))
     }).await
 }
 
@@ -1237,7 +1628,10 @@ pub async fn recorder_voice(id: String, segments: Value) -> Value {
         let folder = folder_of(&root()?, &id)?;
         let meta: Value = fs::read(folder.join("meta.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| t("error.recorder-not-found"))?;
         let video_start = meta["videoStart"].as_u64().or_else(|| meta["started"].as_u64()).unwrap_or(0);
-        fs::write(folder.join("voice.json"), serde_json::to_vec(&voice_segments(&segments, video_start)?).map_err(text)?).map_err(text)?;
+        // The segments' times count the paused time, the video's do not.
+        let pauses: Vec<(u64, u64)> = meta["pauses"].as_array().map(|l| l.iter().filter_map(|p| Some((p[0].as_u64()?, p[1].as_u64()?))).collect()).unwrap_or_default();
+        let voice: Vec<Segment> = voice_segments(&segments, video_start)?.into_iter().map(|(a, b, said)| (unpause(a, &pauses), unpause(b, &pauses), said)).collect();
+        fs::write(folder.join("voice.json"), serde_json::to_vec(&voice).map_err(text)?).map_err(text)?;
         Ok(json!({"ok": true}))
     }).await
 }
@@ -1368,14 +1762,18 @@ mod tests {
         let ok = |options: Value| parse_options(&options, &monitors, |hwnd| hwnd == 42);
         let base = json!({"kind": "monitor", "monitor": 1, "mic": true, "micDevice": null, "system": false, "fps": 60, "height": 1080});
         assert_eq!(ok(base.clone()).unwrap(), Options { source: Source::Monitor(1), mic: true, mic_device: None, system: false, fps: 60, height: 1080,
-            clicks: false, zoom: false, game: false, app: None, mic_gain: 1.0, system_gain: 1.0 });
+            clicks: false, zoom: false, game: false, app: None, mic_gain: 1.0, system_gain: 1.0, cursor: true, noise: false, tracks: false });
         let with = |key: &str, value: Value| { let mut o = base.clone(); o[key] = value; ok(o) };
+        assert!(!with("cursor", json!(false)).unwrap().cursor);
+        assert!(with("cursor", json!(null)).unwrap().cursor);
+        assert!(with("noise", json!(true)).unwrap().noise);
+        assert!(with("tracks", json!(true)).unwrap().tracks);
         assert_eq!(with("micDevice", json!("{0.0.1}")).unwrap().mic_device.as_deref(), Some("{0.0.1}"));
         for height in [720, 1440, 2160] { assert_eq!(with("height", json!(height)).unwrap().height, height); }
         assert!(with("clicks", json!(true)).unwrap().clicks);
         assert!(with("zoom", json!(true)).unwrap().zoom);
         for (key, value) in [("fps", json!(24)), ("height", json!(480)), ("kind", json!("tab")), ("mic", json!("yes")), ("micDevice", json!(3)), ("monitor", json!(-1)),
-            ("clicks", json!("yes")), ("zoom", json!(1)), ("game", json!("on")), ("app", json!(0)), ("app", json!(-4)), ("app", json!("12")), ("app", json!(1u64 << 33))] {
+            ("clicks", json!("yes")), ("zoom", json!(1)), ("cursor", json!("no")), ("noise", json!(1)), ("tracks", json!("yes")), ("game", json!("on")), ("app", json!(0)), ("app", json!(-4)), ("app", json!("12")), ("app", json!(1u64 << 33))] {
             assert_eq!(with(key, value).unwrap_err(), "Invalid request.", "{key}");
         }
         let mut game = base.clone();
@@ -1399,6 +1797,153 @@ mod tests {
         for (x, y, w, h) in [(101, 50, 1820, 1030), (0, 0, 15, 100), (0, 0, 100, 15), (0, 1000, 100, 100)] {
             assert_eq!(region(x, y, w, h).unwrap_err(), "Invalid request.");
         }
+    }
+
+    #[test]
+    fn pause_spans_and_timeline() {
+        let mut pause = Pause::default();
+        assert!(!pause.set(false, 5));
+        assert!(pause.set(true, 1000));
+        assert!(!pause.set(true, 1100));
+        assert!(pause.paused());
+        // An open span counts up to the end of the range asked about.
+        assert_eq!(pause.excluded(0, 1500), 500);
+        assert!(pause.set(false, 2000));
+        assert!(pause.set(true, 5000));
+        assert!(pause.set(false, 5500));
+        assert_eq!(pause.excluded(0, 10_000), 1500);
+        assert_eq!(pause.excluded(1500, 5200), 500 + 200);
+        assert_eq!(pause.excluded(2000, 5000), 0);
+        // From the first frame at 800 ms: spans in video-start time, an open one is left out.
+        assert_eq!(pause.since(800), [(200, 1200), (4200, 4700)]);
+        assert_eq!(pause.since(1500), [(0, 500), (3500, 4000)]);
+        pause.set(true, 9000);
+        assert_eq!(pause.since(0).len(), 2);
+        // Paused before the first frame: only the part after it counts.
+        let mut early = Pause::default();
+        early.set(true, 100);
+        early.set(false, 600);
+        assert_eq!(early.excluded(400, 1000), 200);
+        assert_eq!(early.since(400), [(0, 200)]);
+        assert!(early.since(700).is_empty());
+    }
+
+    #[test]
+    fn paused_time_leaves_the_video_timeline() {
+        let spans = [(1000, 2000), (5000, 5500)];
+        assert_eq!(unpause(500, &spans), 500);
+        assert_eq!(unpause(1500, &spans), 1000);
+        assert_eq!(unpause(2000, &spans), 1000);
+        assert_eq!(unpause(3000, &spans), 2000);
+        assert_eq!(unpause(6000, &spans), 4500);
+        assert_eq!(unpause(6000, &[]), 6000);
+        // 100 ns ticks: a frame after 1.5 s of pause lands right after the one before it.
+        assert_eq!(video_timestamp(10_000_000, 0, None), 10_000_000);
+        assert_eq!(video_timestamp(25_000_000, 1500, Some(9_900_000)), 10_000_000);
+        assert_eq!(video_timestamp(25_000_000, 1500, Some(10_000_000)), 10_000_001);
+        assert_eq!(video_timestamp(30_000_000, 1500, Some(10_000_000)), 15_000_000);
+    }
+
+    #[test]
+    fn notes_validation() {
+        let mut notes = Vec::new();
+        let first = add_note(&mut notes, "  Look here \n", 5000).unwrap();
+        assert_eq!(first, Note { id: 1, ms: 5000, text: "Look here".into() });
+        let second = add_note(&mut notes, "Earlier", 1000).unwrap();
+        assert_eq!(second.id, 2);
+        // In time order, ids never reused after a delete.
+        assert_eq!(notes.iter().map(|n| n.id).collect::<Vec<_>>(), [2, 1]);
+        remove_note(&mut notes, 2).unwrap();
+        assert_eq!(add_note(&mut notes, "Again", 0).unwrap().id, 2);
+        let long = "x".repeat(MAX_NOTE_CHARS + 1);
+        for bad in ["", "   \n\t", long.as_str()] {
+            assert_eq!(add_note(&mut notes, bad, 0).unwrap_err(), "Invalid request.");
+        }
+        assert_eq!(notes.len(), 2);
+        assert_eq!(remove_note(&mut notes, 9).unwrap_err(), "Invalid request.");
+        assert_eq!(serde_json::to_value(&first).unwrap(), json!({"id": 1, "ms": 5000, "text": "Look here"}));
+    }
+
+    #[test]
+    fn notes_join_the_timeline() {
+        let a = frame(0, "start");
+        let notes = [Note { id: 1, ms: 61_000, text: "second\nline".into() }, Note { id: 2, ms: 500, text: "first".into() }];
+        let text = timeline_with_notes("x", 90_000, &[&a], &[], &[], &notes, "");
+        assert!(text.contains("\"User note\" lines are notes the user typed while recording.\n\nNo speech transcript.\n"));
+        assert!(text.ends_with("[0:00] Image 1 (start): 00000000.png\n[0:00] User note: first\n[1:01] User note: second line\n"));
+        assert_eq!(timeline_with_notes("x", 0, &[&a], &[], &[], &[], ""), timeline("x", 0, &[&a], &[], &[], ""));
+    }
+
+    #[test]
+    fn gate_silences_quiet_input_and_passes_sound() {
+        let mut gate = Gate::new();
+        let mut hiss = vec![0.005f32; 48_000 * 2];
+        gate.process(&mut hiss);
+        assert!(hiss[hiss.len() - 2000..].iter().all(|s| s.abs() < 1e-3));
+        let mut speech = vec![0.3f32; 4800 * 2];
+        gate.process(&mut speech);
+        assert!(speech[400..].iter().all(|s| (s - 0.3).abs() < 0.01));
+        // Stays open through a short pause between words, closes after a while.
+        let mut gap = vec![0.001f32; 2400 * 2];
+        gate.process(&mut gap);
+        assert!(gap[0] > 0.0009);
+        let mut quiet = vec![0.001f32; 48_000 * 2];
+        gate.process(&mut quiet);
+        assert!(quiet[quiet.len() - 2000..].iter().all(|s| s.abs() < 1e-4));
+    }
+
+    #[test]
+    fn peaks_follow_gain_and_mute() {
+        let queue: Queue = Arc::new(Mutex::new(VecDeque::from([0.1, -0.4, 0.2])));
+        assert_eq!(drain_peak(&queue, 2.0, false), 0.8);
+        assert!(queue.lock().unwrap().is_empty());
+        queue.lock().unwrap().extend([0.9, -0.9]);
+        assert_eq!(drain_peak(&queue, 3.0, false), 1.0);
+        queue.lock().unwrap().push_back(0.9);
+        assert_eq!(drain_peak(&queue, 1.0, true), 0.0);
+        let meter = Meter::default();
+        meter.put(0, 0.25);
+        meter.put(0, 0.5);
+        meter.put(0, 0.1);
+        assert_eq!(f32::from_bits(meter.peak[0].load(Ordering::Relaxed)), 0.5);
+        assert_eq!(meter.peak[1].load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn recording_folder_setting() {
+        let dir = std::env::temp_dir().join(format!("frugal-recorder-folder-{}", std::process::id()));
+        let file = dir.join("settings").join("recorder.json");
+        assert_eq!(saved_folder(&file), None);
+        let chosen = dir.join("videos").join("deck");
+        assert_eq!(save_folder(&file, chosen.to_str().unwrap()).unwrap(), chosen);
+        assert!(chosen.is_dir());
+        assert_eq!(saved_folder(&file), Some(chosen.clone()));
+        // Other settings in the file stay.
+        fs::write(&file, json!({"other": 1, "folder": "x"}).to_string()).unwrap();
+        save_folder(&file, chosen.to_str().unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["other"], 1);
+        let up = format!("{}\\..\\up", chosen.display());
+        for bad in ["", "videos", "..\\x", "\\x", up.as_str()] {
+            assert_eq!(save_folder(&file, bad).unwrap_err(), "Invalid request.", "{bad}");
+        }
+        fs::write(&file, json!({"folder": "relative"}).to_string()).unwrap();
+        assert_eq!(saved_folder(&file), None);
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, "").unwrap();
+        assert!(save_folder(&file, blocker.join("inside").to_str().unwrap()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn target_rects() {
+        let monitor = |i: usize| if i == 0 { ((0, 0), (1920, 1080)) } else { ((-2560, 100), (2560, 1440)) };
+        let window = |hwnd: isize| if hwnd == 42 { Ok(((300, -20), (800, 600))) } else { Err("gone".to_owned()) };
+        let rect = |source: Source| rect_of(&source, monitor, window);
+        assert_eq!(rect(Source::Monitor(1)).unwrap(), json!({"x": -2560, "y": 100, "w": 2560, "h": 1440}));
+        assert_eq!(rect(Source::Window(42)).unwrap(), json!({"x": 300, "y": -20, "w": 800, "h": 600}));
+        assert_eq!(rect(Source::Region(1, [10, 20, 300, 200])).unwrap(), json!({"x": -2550, "y": 120, "w": 300, "h": 200}));
+        assert_eq!(rect(Source::Window(7)).unwrap_err(), "gone");
     }
 
     #[test]

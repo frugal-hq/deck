@@ -17,6 +17,7 @@ mod organizer;
 mod plugins;
 mod os;
 mod procs;
+mod rec_windows;
 mod recorder;
 mod statusline;
 mod tasks;
@@ -56,6 +57,9 @@ fn window_action(window: WebviewWindow, action: String) -> tauri::Result<()> {
         "maximize" if window.is_maximized()? => window.unmaximize(),
         "maximize" => window.maximize(),
         "close" => window.close(),
+        "hide" => window.hide(),
+        "pin" => window.set_always_on_top(true),
+        "unpin" => window.set_always_on_top(false),
         _ => Ok(()),
     }
 }
@@ -280,6 +284,11 @@ fn main() {
             voice::voice_status,
             voice::voice_prepare,
             voice::voice_transcribe,
+            rec_windows::rec_open,
+            rec_windows::rec_window,
+            rec_windows::rec_size,
+            rec_windows::rec_hwnd,
+            rec_windows::rec_hotkeys,
             recorder::recorder_sources,
             recorder::recorder_snapshot,
             recorder::recorder_start,
@@ -290,6 +299,14 @@ fn main() {
             recorder::recorder_reveal,
             recorder::recorder_for_chat,
             recorder::recorder_voice,
+            recorder::recorder_pause,
+            recorder::recorder_mute,
+            recorder::recorder_note_add,
+            recorder::recorder_note_delete,
+            recorder::recorder_monitor,
+            recorder::recorder_target_rect,
+            recorder::recorder_folder,
+            recorder::recorder_set_folder,
             window_action,
             os::files_pick,
             os::folder_pick,
