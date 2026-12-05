@@ -14,6 +14,8 @@
   .stack[data-done] { padding-block-end: var(--space-md); }
   /* the preview places these on its demo desktop; here the window places them */
   .stack > :is(.mini, .rx-sub, .notepop, .notes, .done) { position: static; inset: auto; translate: none; }
+  /* The card stays the containing block of its close button. */
+  .stack > .done { position: relative; }
   .stack > .rx-sub { display: flex; }
   .stack > .notepop { display: grid; }
   .done__confirm { justify-content: end; }
