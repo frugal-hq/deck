@@ -287,7 +287,7 @@ async function loadFolder() {
 
 function drawFolder() {
   const button = $('folder');
-  button.replaceChildren(button.querySelector('svg'), folder ? short(folder) : '');
+  button.replaceChildren(button.querySelector('svg'), Object.assign(document.createElement('span'), { className: 'opt__path', textContent: folder ? short(folder) : '' }));
   button.dataset.tip = [t('rec.folder.change'), folder].filter(Boolean).join('\n');
   $('save').dataset.tip = t('snap.save.tip', { folder: folder ? short(folder) : '' });
   drawLaunch();

@@ -160,6 +160,7 @@ input[type="color"].sw::-webkit-color-swatch-wrapper, input[type="color"].sw::-w
 .loupe { --loupe-cross: oklch(72% 0.17 70 / 0.65); }
 /* Deck Rec's folder button. */
 .opt .btn--ghost { max-width: 11rem; min-height: var(--size-control-xs); padding-inline: var(--space-xs); overflow: hidden; text-overflow: ellipsis; }
+.opt__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The capture at its own ratio, never past 100%: snap.mjs sets --r (width / height) and --w (its width at 100%). */
 .fit { container-type: size; display: grid; place-items: center; min-width: 0; min-height: 0; }
