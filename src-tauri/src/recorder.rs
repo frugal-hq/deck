@@ -1,9 +1,10 @@
 // Screen recording into Videos\Frugal Deck (or the folder chosen in settings): an MP4, the microphone as a WAV, and key frames a chat can read.
 use base64::Engine;
+use nnnoiseless::DenoiseState;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -34,7 +35,10 @@ type Result<T> = std::result::Result<T, String>;
 type Queue = Arc<Mutex<VecDeque<f32>>>;
 // A finished key frame for the writer thread: file, size, RGB, and the thumbnail to write with the first one.
 type Job = (PathBuf, u32, u32, Vec<u8>, Option<(u32, u32, Vec<u8>)>);
-const RATE: u64 = 48000;
+const RATE: u64 = 48_000;
+const AAC_BITRATE: u32 = 192_000;
+const AUDIO_TRACKS: [&str; 2] = ["mic.wav", "system.wav"];
+const AAC_PARTS: [&str; 2] = ["mic-audio.mp4", "system-audio.mp4"];
 const MAX_KEY_FRAMES: usize = 120;
 const MAX_CHAT_FRAMES: usize = 20;
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -80,7 +84,7 @@ struct Shared {
     audio_done: AtomicBool,
     // Milliseconds since origin of the last mouse press, plus one; 0 for none.
     click: AtomicU64,
-    encoder: Mutex<Option<VideoEncoder>>,
+    encoder: Mutex<Option<Encoders>>,
     frames: Mutex<Vec<KeyFrame>>,
     writer: Mutex<Option<mpsc::Sender<Job>>>,
     pointer: Mutex<Pointer>,
@@ -166,7 +170,45 @@ fn drain_peak(queue: &Queue, gain: f32, muted: bool) -> f32 {
     peak
 }
 
-// frugal: a noise gate (silences the mic below a level), not real denoising: noise during speech stays.
+const DENOISE_FRAME: usize = DenoiseState::FRAME_SIZE;
+const _: () = assert!(RATE == 48_000 && DENOISE_FRAME == 480);
+
+struct Denoise {
+    channels: [Box<DenoiseState<'static>>; 2],
+    pending_system: [f32; DENOISE_FRAME * 2],
+    pending_muted: bool,
+    primed: bool,
+}
+
+impl Denoise {
+    fn new() -> Self {
+        Self { channels: std::array::from_fn(|_| DenoiseState::new()), pending_system: [0.0; DENOISE_FRAME * 2], pending_muted: false, primed: false }
+    }
+
+    // RNNoise's overlap-add returns the preceding 10 ms. Delay system audio by
+    // the same amount, discard the priming output, and flush with silence at EOF.
+    fn process(&mut self, mic: &mut [f32], system: &mut [f32], muted: bool) -> usize {
+        assert_eq!(mic.len(), system.len());
+        assert_eq!(mic.len() % (DENOISE_FRAME * 2), 0);
+        let skip = if self.primed || mic.is_empty() { 0 } else { DENOISE_FRAME * 2 };
+        for (mic, system) in mic.chunks_exact_mut(DENOISE_FRAME * 2).zip(system.chunks_exact_mut(DENOISE_FRAME * 2)) {
+            for (channel, state) in self.channels.iter_mut().enumerate() {
+                let input: [f32; DENOISE_FRAME] = std::array::from_fn(|i| (mic[2 * i + channel] * 32768.0).clamp(-32768.0, 32767.0));
+                let mut output = [0.0; DENOISE_FRAME];
+                state.process_frame(&mut output, &input);
+                for (pair, sample) in mic.chunks_exact_mut(2).zip(output) {
+                    pair[channel] = if self.pending_muted { 0.0 } else { sample / 32768.0 };
+                }
+            }
+            system.swap_with_slice(&mut self.pending_system);
+            self.pending_muted = muted;
+            self.primed = true;
+        }
+        skip
+    }
+}
+
+// Silence the mic below a level, with a hold and release.
 struct Gate {
     envelope: f32,
     gain: f32,
@@ -194,6 +236,10 @@ impl Gate {
 }
 
 const RING_MS: u64 = 450;
+
+fn ring_age(at: u64, press: u64) -> Option<f32> {
+    at.checked_sub(press).filter(|&age| age < RING_MS).map(|age| age as f32 / RING_MS as f32)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Press {
@@ -320,7 +366,7 @@ fn zoom_frame(src: &[u8], out: &mut [u8], (w, h): (usize, usize), z: f32, (cx, c
 struct Zoom {
     z: f32,
     center: (f32, f32),
-    last: Option<Instant>,
+    last: Option<u64>,
     copy: Vec<u8>,
 }
 
@@ -368,8 +414,6 @@ struct Options {
     system_gain: f32,
     cursor: bool,
     noise: bool,
-    // frugal: the WAV tracks are always kept (the chat transcribes them), so this only records the choice.
-    #[allow(dead_code)]
     tracks: bool,
 }
 
@@ -405,16 +449,29 @@ fn parse_audio(options: &Value, mic: bool, system: bool) -> Result<Audio> {
 
 fn parse_options(options: &Value, monitors: &[(u32, u32)], window_exists: impl Fn(isize) -> bool) -> Result<Options> {
     let invalid = || t("error.invalid-request");
-    let fps = options["fps"].as_u64().filter(|f| matches!(f, 30 | 60)).ok_or_else(invalid)? as u32;
-    let height = options["height"].as_u64().filter(|h| matches!(h, 720 | 1080 | 1440 | 2160)).ok_or_else(invalid)? as u32;
+    let (fps, height, game) = quality(options)?;
     let (Some(mic), Some(system)) = (options["mic"].as_bool(), options["system"].as_bool()) else { return Err(invalid()) };
-    let flag = |key: &str| match &options[key] { Value::Null => Ok(false), Value::Bool(on) => Ok(*on), _ => Err(invalid()) };
-    let (clicks, zoom, game, noise, tracks) = (flag("clicks")?, flag("zoom")?, flag("game")?, flag("noise")?, flag("tracks")?);
+    let (clicks, zoom, noise, tracks) = (flag(options, "clicks")?, flag(options, "zoom")?, flag(options, "noise")?, flag(options, "tracks")?);
     let cursor = match &options["cursor"] { Value::Null => true, Value::Bool(on) => *on, _ => return Err(invalid()) };
     let Audio { app, mic_gain, system_gain, mic_device, .. } = parse_audio(options, mic, system)?;
     let source = parse_source(options, monitors, window_exists)?;
-    let fps = if game { 60 } else { fps };
     Ok(Options { source, mic, mic_device, system, fps, height, clicks: clicks && !game, zoom: zoom && !game, game, app, mic_gain, system_gain, cursor, noise, tracks })
+}
+
+fn flag(options: &Value, key: &str) -> Result<bool> {
+    match &options[key] {
+        Value::Null => Ok(false),
+        Value::Bool(on) => Ok(*on),
+        _ => Err(t("error.invalid-request")),
+    }
+}
+
+fn quality(options: &Value) -> Result<(u32, u32, bool)> {
+    let invalid = || t("error.invalid-request");
+    let fps = options["fps"].as_u64().filter(|f| matches!(f, 30 | 60)).ok_or_else(invalid)? as u32;
+    let height = options["height"].as_u64().filter(|h| matches!(h, 720 | 1080 | 1440 | 2160)).ok_or_else(invalid)? as u32;
+    let game = flag(options, "game")?;
+    Ok((if game { 60 } else { fps }, height, game))
 }
 
 // The kind, monitor, hwnd and rect keys.
@@ -449,6 +506,40 @@ fn target_size(width: u32, height: u32, limit: u32) -> (u32, u32, u32) {
     let (width, height) = (width & !1, height & !1);
     let k = (0..31).find(|&k| height >> k <= limit).unwrap_or(0);
     (k, (width >> k) & !1, (height >> k) & !1)
+}
+
+// About 0.125 bits per pixel, with a floor for small sources and extra bandwidth in game mode.
+fn video_bitrate(width: u32, height: u32, fps: u32, game: bool) -> u32 {
+    ((u64::from(width) * u64::from(height) * u64::from(fps) / 8).max(1_000_000) * if game { 2 } else { 1 })
+        .min(u64::from(u32::MAX)) as u32
+}
+
+fn recording_seconds(bytes: u64, video: u32, sources: u32, separate: bool) -> u64 {
+    let wav = 16_000 * 16 * sources;
+    let aac = AAC_BITRATE * (u32::from(sources > 0) + if separate { 2 * sources } else { 0 });
+    // The separate AAC files and their MP4 copies both need space during finalization.
+    (u128::from(bytes) * 8 / u128::from(u64::from(video) + u64::from(wav + aac))) as u64
+}
+
+fn free_bytes(folder: &Path) -> Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    // The default output folder may not exist until the first recording.
+    for path in folder.ancestors() {
+        match fs::metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(text(error)),
+            Ok(meta) if !meta.is_dir() => return Err(t("error.invalid-request")),
+            Ok(_) => {}
+        }
+        let folder = path.join("");
+        let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut available = 0;
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut available), None, None) }.map_err(text)?;
+        return Ok(available);
+    }
+    Err(t("error.no-user-folder"))
 }
 
 fn config_file() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".frugal-deck").join("recorder.json")) }
@@ -665,6 +756,8 @@ struct Recorder {
     gpu: Option<Gpu>,
     // The target-size frame, BGRA rows bottom to top as the encoder takes them.
     buffer: Vec<u8>,
+    clean: Vec<u8>,
+    has_overlay: bool,
     keys: Keys,
     clicks: bool,
     game: bool,
@@ -698,11 +791,13 @@ impl Recorder {
             let paused = pause.excluded(from, now.duration_since(self.shared.origin).as_millis() as u64);
             video_timestamp(raw, start, paused, self.last_timestamp)
         };
+        let now = self.shared.origin.elapsed().as_millis() as u64;
         if let Some(mut last) = self.last_timestamp {
             // The encoder can extend a sample by the gap before it.
             while timestamp - last > 2 * self.frame_ticks {
                 last += (timestamp - last) / 2;
-                self.send_video(last)?;
+                let at = now.saturating_sub(((timestamp - last) / 10_000) as u64);
+                self.send_video(last, at)?;
             }
             // Leave room for rounding to a whole output frame.
             timestamp = timestamp.min(last + ((timestamp - last + self.frame_ticks / 3) / 2).max(1));
@@ -710,7 +805,8 @@ impl Recorder {
         if self.gpu.is_none() { self.gpu = Some(Gpu::new(frame.device(), self.size, self.levels, self.target).map_err(text)?); }
         let gpu = self.gpu.as_ref().unwrap();
         let row = tw as usize * 4;
-        self.buffer.resize(row * th as usize, 0);
+        let pixels = if self.clicks || self.zoom.is_some() { &mut self.clean } else { &mut self.buffer };
+        pixels.resize(row * th as usize, 0);
         // frugal: send_frame_buffer copies every frame through the CPU; encoding the GPU surface directly is the upgrade.
         unsafe {
             let context = frame.device_context();
@@ -721,19 +817,27 @@ impl Recorder {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             context.Map(&gpu.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(text)?;
             let pitch = mapped.RowPitch as usize;
-            let pixels = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (th as usize - 1) + row);
-            for (r, out) in self.buffer.chunks_exact_mut(row).rev().enumerate() { out.copy_from_slice(&pixels[r * pitch..r * pitch + row]); }
+            let mapped = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (th as usize - 1) + row);
+            for (r, out) in pixels.chunks_exact_mut(row).rev().enumerate() { out.copy_from_slice(&mapped[r * pitch..r * pitch + row]); }
             context.Unmap(&gpu.staging, 0);
         }
-        if !self.game { self.overlay(); }
-        self.send_video(timestamp)?;
+        self.send_video(timestamp, now)?;
         self.key_frame();
         Ok(())
     }
 
-    fn send_video(&mut self, timestamp: i64) -> Result<()> {
+    fn send_video(&mut self, timestamp: i64, now: u64) -> Result<()> {
+        if !self.clean.is_empty() {
+            self.buffer.clone_from(&self.clean);
+            self.overlay(now);
+        } else if !self.game {
+            if let Some(origin) = self.window.and_then(window_origin) {
+                self.origin = origin;
+                self.shared.pointer.lock().unwrap().origin = origin;
+            }
+        }
         if let Some(encoder) = self.shared.encoder.lock().unwrap().as_mut() {
-            encoder.send_frame_buffer(&self.buffer, timestamp).map_err(text)?;
+            encoder.main.send_frame_buffer(&self.buffer, timestamp).map_err(text)?;
             self.first_timestamp.get_or_insert(timestamp);
             self.last_timestamp = Some(timestamp);
         }
@@ -744,14 +848,24 @@ impl Recorder {
         let (Some(first), Some(last)) = (self.first_timestamp, self.last_timestamp) else { return Ok(()) };
         let gap = first + end_ms as i64 * 10_000 - last;
         // A held sample at the midpoint extends to the end of the gap.
-        if gap > min_gap { self.send_video(last + gap / 2)?; }
+        if gap > min_gap {
+            let now = self.shared.origin.elapsed().as_millis() as u64;
+            self.send_video(last + gap / 2, now.saturating_sub((gap / 2 / 10_000) as u64))?;
+        }
         Ok(())
     }
 
+    fn animating(&self, now: u64) -> bool {
+        let pointer = self.shared.pointer.lock().unwrap();
+        self.has_overlay
+            || self.clicks && (pointer.press.is_some() || pointer.recent.iter().any(|p| ring_age(now, p.ms).is_some()))
+            || self.zoom.is_some() && pointer.active.is_some_and(|at| now.saturating_sub(at) < 3000)
+    }
+
     // Click highlights, then the zoom, so highlights zoom with the content.
-    fn overlay(&mut self) {
+    fn overlay(&mut self, now: u64) {
         if let Some(origin) = self.window.and_then(window_origin) { self.origin = origin; }
-        let now = self.shared.origin.elapsed().as_millis() as u64;
+        self.has_overlay = false;
         let (pos, press, recent, active) = {
             let mut pointer = self.shared.pointer.lock().unwrap();
             pointer.origin = self.origin;
@@ -761,25 +875,27 @@ impl Recorder {
         let target = |(x, y): (i32, i32)| ((x - origin.0) >> levels, (y - origin.1) >> levels);
         if self.clicks {
             let width = (2 >> levels).max(1);
-            for p in recent.iter().filter(|p| now.saturating_sub(p.ms) < RING_MS) {
-                let t = now.saturating_sub(p.ms) as f32 / RING_MS as f32;
+            for (p, t) in recent.iter().filter_map(|p| ring_age(now, p.ms).map(|age| (p, age))) {
+                self.has_overlay = true;
                 ring(&mut self.buffer, size, target(p.at), ((12.0 + 14.0 * t) / (1 << levels) as f32).max(8.0), width as f32, color(p.button), 0.9 * (1.0 - t));
             }
             let dragged = |p: &Press| (pos.0 - p.at.0).pow(2) + (pos.1 - p.at.1).pow(2) > 64;
-            if let Some(p) = press.filter(dragged) { rect(&mut self.buffer, size, target(p.at), target(pos), width, color(p.button), 0.9, 0.15); }
+            if let Some(p) = press.filter(|p| p.ms <= now && dragged(p)) {
+                self.has_overlay = true;
+                rect(&mut self.buffer, size, target(p.at), target(pos), width, color(p.button), 0.9, 0.15);
+            }
         }
         let Some(zoom) = self.zoom.as_mut() else { return };
         // frugal: upscaling the target-size frame loses detail; cropping the full-resolution work texture on the GPU is the upgrade.
-        // frugal: WGC sends frames only on change, so a zoom-out on a static screen waits for the next change.
-        let at = Instant::now();
-        let dt = zoom.last.map_or(0.0, |last| (at - last).as_secs_f32());
-        zoom.last = Some(at);
+        let dt = zoom.last.map_or(0.0, |last| now.saturating_sub(last) as f32 / 1000.0);
+        zoom.last = Some(zoom.last.map_or(now, |last| now.max(last)));
         let goal = if active.is_some_and(|a| now.saturating_sub(a) < 3000) { 2.0 } else { 1.0 };
         zoom.z = smooth(zoom.z, goal, dt, 0.25).clamp(1.0, 2.0);
         let (px, py) = target(pos);
         let (w, h) = (size.0 as f32, size.1 as f32);
         zoom.center = (clamp_center(smooth(zoom.center.0, px as f32, dt, 0.2), w, zoom.z), clamp_center(smooth(zoom.center.1, py as f32, dt, 0.2), h, zoom.z));
         if zoom.z > 1.01 {
+            self.has_overlay = true;
             zoom.copy.clone_from(&self.buffer);
             zoom_frame(&zoom.copy, &mut self.buffer, size, zoom.z, zoom.center);
         }
@@ -869,7 +985,7 @@ impl GraphicsCaptureApiHandler for Snapshot {
     }
 }
 
-fn watch_clicks(shared: &Shared) {
+fn watch_clicks(shared: &Shared, mut tick: impl FnMut(u64)) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON};
     let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -881,6 +997,7 @@ fn watch_clicks(shared: &Shared) {
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pos) }.is_ok() { pointer.pos = (pos.x, pos.y); }
         if pointer.update(button, now) { shared.click.store(now + 1, Ordering::Relaxed); }
         drop(pointer);
+        if !paused { tick(now); }
         thread::sleep(Duration::from_millis(15));
     }
 }
@@ -937,6 +1054,341 @@ fn record_audio(stop: &AtomicBool, queue: &Queue, device: Option<String>, loopba
     if let Err(error) = result { crate::debug_log!("recorder", "Audio capture failed: {error}"); }
 }
 
+// An audio-only MediaStreamSource lets Windows encode each source without a
+// second video encoder. The sample clock is the same as the mixed AAC stream.
+struct AacEncoder {
+    sender: Option<mpsc::Sender<Vec<u8>>>,
+    worker: Option<JoinHandle<Result<()>>>,
+}
+
+// WinRT file APIs reject forward slashes and relative paths (0x800700A1).
+fn winrt_path(path: &Path) -> io::Result<windows::core::HSTRING> {
+    Ok(std::path::absolute(path)?.as_os_str().into())
+}
+
+impl AacEncoder {
+    fn new(path: &Path) -> Result<Self> {
+        use windows::Foundation::{TimeSpan, TypedEventHandler};
+        use windows::Media::Core::{AudioStreamDescriptor, MediaStreamSample, MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs};
+        use windows::Media::MediaProperties::{AudioEncodingProperties, AudioEncodingQuality, MediaEncodingProfile};
+        use windows::Media::Transcoding::MediaTranscoder;
+        use windows::Security::Cryptography::CryptographicBuffer;
+        use windows::Storage::{FileAccessMode, Streams::FileRandomAccessStream};
+        use windows::System::Threading::{ThreadPool, WorkItemHandler};
+
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        let audio = Arc::new(Mutex::new((receiver, 0i64)));
+        let pcm = AudioEncodingProperties::CreatePcm(RATE as u32, 2, 16).map_err(text)?;
+        let descriptor = AudioStreamDescriptor::Create(&pcm).map_err(text)?;
+        let source = MediaStreamSource::CreateFromDescriptor(&descriptor).map_err(text)?;
+        source.SetBufferTime(Duration::from_millis(30).into()).map_err(text)?;
+        source.SampleRequested(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs>::new(move |_, args| {
+            let Some(args) = args.as_ref() else { return Ok(()) };
+            let request = args.Request()?;
+            let deferral = request.GetDeferral()?;
+            let audio = audio.clone();
+            ThreadPool::RunAsync(&WorkItemHandler::new(move |_| {
+                let result = (|| {
+                    let mut audio = audio.lock().unwrap();
+                    let Ok(bytes) = audio.0.recv() else { return request.SetSample(None) };
+                    let ticks = |frames: i64| TimeSpan { Duration: frames * 10_000_000 / RATE as i64 };
+                    let frames = (bytes.len() / 4) as i64;
+                    let buffer = CryptographicBuffer::CreateFromByteArray(&bytes)?;
+                    let sample = MediaStreamSample::CreateFromBuffer(&buffer, ticks(audio.1))?;
+                    sample.SetDuration(ticks(frames))?;
+                    audio.1 += frames;
+                    request.SetSample(&sample)
+                })();
+                deferral.Complete().and(result)
+            }))?;
+            Ok(())
+        })).map_err(text)?;
+
+        let profile = MediaEncodingProfile::CreateM4a(AudioEncodingQuality::High).map_err(text)?;
+        profile.SetAudio(&AudioEncodingProperties::CreateAac(RATE as u32, 2, AAC_BITRATE).map_err(text)?).map_err(text)?;
+        File::create(path).map_err(text)?;
+        let output = FileRandomAccessStream::OpenAsync(&winrt_path(path).map_err(text)?, FileAccessMode::ReadWrite)
+            .and_then(|operation| operation.join()).map_err(text)?;
+        let transcoder = MediaTranscoder::new().map_err(text)?;
+        let prepared = transcoder.PrepareMediaStreamSourceTranscodeAsync(&source, &output, &profile)
+            .and_then(|operation| operation.join()).map_err(text)?;
+        if !prepared.CanTranscode().map_err(text)? {
+            return Err(format!("AAC encoding unavailable: {:?}", prepared.FailureReason().map_err(text)?));
+        }
+        let worker = thread::spawn(move || {
+            let result = prepared.TranscodeAsync().and_then(|action| action.join()).map_err(text);
+            drop(source);
+            result
+        });
+        Ok(Self { sender: Some(sender), worker: Some(worker) })
+    }
+
+    fn send(&mut self, pcm: Vec<u8>) -> Result<()> {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.finish()?;
+            return Err("AAC encoder stopped before recording ended".into());
+        }
+        self.sender.as_ref().unwrap().send(pcm).map_err(text)
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        drop(self.sender.take());
+        self.worker.take().map_or(Ok(()), |worker| worker.join().map_err(|_| "AAC encoder thread failed".to_owned())?)
+    }
+}
+
+impl Drop for AacEncoder {
+    fn drop(&mut self) { let _ = self.finish(); }
+}
+
+// Removes the temporary audio parts however the recording ends.
+struct AacParts(PathBuf);
+
+impl Drop for AacParts {
+    fn drop(&mut self) {
+        for part in AAC_PARTS {
+            if let Err(error) = fs::remove_file(self.0.join(part)) {
+                if error.kind() != io::ErrorKind::NotFound { crate::debug_log!("recorder", "Could not remove audio part: {error}"); }
+            }
+        }
+    }
+}
+
+struct Encoders {
+    main: VideoEncoder,
+    separate: [Option<AacEncoder>; 2],
+    // Last, so the encoders close their files first.
+    _parts: AacParts,
+}
+
+impl Encoders {
+    fn new(folder: &Path, (width, height): (u32, u32), options: &Options) -> Result<Self> {
+        let audio = AudioSettingsBuilder::default().bitrate(AAC_BITRATE);
+        let main = VideoEncoder::new(
+            VideoSettingsBuilder::new(width, height).sub_type(VideoSettingsSubType::H264).frame_rate(options.fps)
+                .bitrate(video_bitrate(width, height, options.fps, options.game)),
+            audio.disabled(!options.mic && !options.system), ContainerSettingsBuilder::default(), folder.join("recording.mp4"),
+        ).map_err(text)?;
+        let mut separate = [None, None];
+        // The extra tracks are optional: if one fails, the mixed track and the WAVs still record.
+        for (i, enabled) in [options.mic, options.system].into_iter().enumerate() {
+            if options.tracks && enabled {
+                separate[i] = AacEncoder::new(&folder.join(AAC_PARTS[i]))
+                    .inspect_err(|error| crate::debug_log!("recorder", "Separate track unavailable: {error}")).ok();
+            }
+        }
+        Ok(Self { main, separate, _parts: AacParts(folder.to_owned()) })
+    }
+
+    fn audio(&mut self, mic: &[f32], system: &[f32]) -> Result<()> {
+        // frugal: hard clip on boost; a soft limiter is the upgrade.
+        let encode = |sample: f32| ((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes();
+        let mixed: Vec<u8> = mic.iter().zip(system).flat_map(|(a, b)| encode(a + b)).collect();
+        self.main.send_audio_buffer(&mixed, 0).map_err(text)?;
+        for (encoder, pcm) in self.separate.iter_mut().zip([mic, system]) {
+            if let Some(Err(error)) = encoder.as_mut().map(|e| e.send(pcm.iter().copied().flat_map(encode).collect())) {
+                crate::debug_log!("recorder", "Separate track failed: {error}");
+                *encoder = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, folder: &Path) -> Result<()> {
+        let result = self.main.finish().map_err(text);
+        let mut parts = Vec::new();
+        for ((encoder, part), label) in self.separate.into_iter().zip(AAC_PARTS).zip(["Microphone", "System audio"]) {
+            if let Some(mut encoder) = encoder {
+                match encoder.finish() {
+                    Ok(()) => parts.push((folder.join(part), label)),
+                    Err(error) => crate::debug_log!("recorder", "Separate track failed: {error}"),
+                }
+            }
+        }
+        result?;
+        if !parts.is_empty() {
+            // A failed mux leaves the MP4 as it was, with its mixed track.
+            if let Err(error) = mux_tracks(&folder.join("recording.mp4"), &parts) {
+                crate::debug_log!("recorder", "Could not add the separate tracks: {error}");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Atom {
+    kind: [u8; 4],
+    start: u64,
+    body: u64,
+    end: u64,
+}
+
+fn invalid_mp4() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "Unexpected recorder MP4 layout") }
+
+impl Atom {
+    fn read(input: &mut (impl Read + Seek), end: u64) -> io::Result<Self> {
+        fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
+            let mut bytes = [0; N];
+            input.read_exact(&mut bytes)?;
+            Ok(bytes)
+        }
+        let start = input.stream_position()?;
+        let size = u32::from_be_bytes(take(input)?);
+        let kind = take(input)?;
+        let len = if size == 1 { u64::from_be_bytes(take(input)?) } else { u64::from(size) };
+        let body = input.stream_position()?;
+        // The seekable recorder files close every top-level atom with an explicit size.
+        let end = start.checked_add(len).filter(|&stop| stop >= body && stop <= end).ok_or_else(invalid_mp4)?;
+        Ok(Self { kind, start, body, end })
+    }
+
+    fn find(input: &mut (impl Read + Seek), kind: &[u8; 4], end: u64) -> io::Result<Self> {
+        while input.stream_position()? < end {
+            let atom = Self::read(input, end)?;
+            if atom.kind == *kind { return Ok(atom); }
+            input.seek(SeekFrom::Start(atom.end))?;
+        }
+        Err(invalid_mp4())
+    }
+}
+
+fn child(data: &[u8], kind: &[u8; 4]) -> io::Result<Atom> {
+    Atom::find(&mut Cursor::new(data), kind, data.len() as u64)
+}
+
+fn body(data: &[u8], atom: Atom) -> &[u8] { &data[atom.body as usize..atom.end as usize] }
+
+fn atom_bytes(kind: &[u8; 4], data: &[u8]) -> io::Result<Vec<u8>> {
+    let size = u32::try_from(data.len() + 8).map_err(|_| invalid_mp4())?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    bytes.extend_from_slice(&size.to_be_bytes());
+    bytes.extend_from_slice(kind);
+    bytes.extend_from_slice(data);
+    Ok(bytes)
+}
+
+fn mp4_number<const N: usize>(data: &[u8], at: usize) -> io::Result<[u8; N]> {
+    data.get(at..at + N).and_then(|bytes| bytes.try_into().ok()).ok_or_else(invalid_mp4)
+}
+
+fn movie(file: &mut File) -> io::Result<(Atom, Vec<u8>)> {
+    file.rewind()?;
+    let len = file.metadata()?.len();
+    let moov = Atom::find(file, b"moov", len)?;
+    let mut data = Vec::new();
+    file.take(moov.end - moov.body).read_to_end(&mut data)?;
+    Ok((moov, data))
+}
+
+fn movie_scale(moov: &[u8]) -> io::Result<u32> {
+    let header = body(moov, child(moov, b"mvhd")?);
+    Ok(u32::from_be_bytes(mp4_number(header, if header.first() == Some(&1) { 20 } else { 12 })?))
+}
+
+// Move a track's chunk offsets with its mdat, widening to co64 for recordings over 4 GB.
+fn relocate_chunks(data: &[u8], media: Atom, new_media: u64, parents: &[&[u8; 4]]) -> io::Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(data.len());
+    let mut boxes = Cursor::new(data);
+    while boxes.position() < data.len() as u64 {
+        let atom = Atom::read(&mut boxes, data.len() as u64)?;
+        let contents = body(data, atom);
+        if parents.first().is_some_and(|kind| **kind == atom.kind) {
+            let changed = relocate_chunks(contents, media, new_media, &parents[1..])?;
+            output.extend(atom_bytes(&atom.kind, &changed)?);
+        } else if parents.is_empty() && matches!(&atom.kind, b"stco" | b"co64") {
+            let count = u32::from_be_bytes(mp4_number(contents, 4)?) as usize;
+            let width = if atom.kind == *b"stco" { 4 } else { 8 };
+            let chunks = contents.get(8..).filter(|b| b.len() / width == count && b.len() % width == 0).ok_or_else(invalid_mp4)?;
+            let mut offsets = contents[..8].to_vec();
+            for entry in chunks.chunks_exact(width) {
+                let at = if width == 4 { u64::from(u32::from_be_bytes(entry.try_into().unwrap())) } else { u64::from_be_bytes(entry.try_into().unwrap()) };
+                if !(media.body..media.end).contains(&at) { return Err(invalid_mp4()); }
+                let at = new_media.checked_add(at - media.start).ok_or_else(invalid_mp4)?;
+                offsets.extend_from_slice(&at.to_be_bytes());
+            }
+            output.extend(atom_bytes(b"co64", &offsets)?);
+        } else {
+            output.extend_from_slice(&data[atom.start as usize..atom.end as usize]);
+        }
+        boxes.set_position(atom.end);
+    }
+    Ok(output)
+}
+
+// The Windows MP4 encoder writes one audio stream per file. Append each AAC
+// mdat and a new moov, leaving existing video and mixed chunk offsets in place.
+fn mux_tracks(path: &Path, parts: &[(PathBuf, &str)]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    // Check that appending will leave the original box boundaries intact.
+    let len = file.metadata()?.len();
+    let mut end = 0;
+    while end < len {
+        file.seek(SeekFrom::Start(end))?;
+        end = Atom::read(&mut file, len)?.end;
+    }
+    let (base, mut moov) = movie(&mut file)?;
+    let scale = movie_scale(&moov)?;
+    let mvhd = child(&moov, b"mvhd")?;
+    let next_id = mvhd.end as usize - 4;
+    let mut id = u32::from_be_bytes(mp4_number(&moov, next_id)?);
+    let append = (|| {
+        file.seek(SeekFrom::End(0))?;
+        for (path, label) in parts {
+            let mut part = File::open(path)?;
+            let (_, metadata) = movie(&mut part)?;
+            // The recorder's encoders use the same movie timescale for their edit lists and track duration.
+            if movie_scale(&metadata)? != scale { return Err(invalid_mp4()); }
+            let mut boxes = Cursor::new(&metadata);
+            let (track, mdia, hdlr) = loop {
+                let atom = Atom::find(&mut boxes, b"trak", metadata.len() as u64)?;
+                let track = body(&metadata, atom);
+                let mdia = child(track, b"mdia")?;
+                let hdlr = child(body(track, mdia), b"hdlr")?;
+                if mp4_number::<4>(body(body(track, mdia), hdlr), 8)? == *b"soun" { break (track, mdia, hdlr); }
+                boxes.set_position(atom.end);
+            };
+            let mut track = track.to_vec();
+            let tkhd = child(&track, b"tkhd")?.body as usize;
+            let version = *track.get(tkhd).ok_or_else(invalid_mp4)?;
+            let id_offset = tkhd + if version == 1 { 20 } else { 12 };
+            track.get_mut(id_offset..id_offset + 4).ok_or_else(invalid_mp4)?.copy_from_slice(&id.to_be_bytes());
+            // Keep the mixed audio enabled by default; players can select the other tracks.
+            track[tkhd + 3] &= !1;
+            // The handler name is carried in the track metadata. Preserve the box size.
+            let name_start = (mdia.body + hdlr.body) as usize + 24;
+            let name_end = (mdia.body + hdlr.end) as usize;
+            if let Some(name) = track.get_mut(name_start..name_end).filter(|name| name.len() > label.len()) {
+                name.fill(0);
+                name[..label.len()].copy_from_slice(label.as_bytes());
+            }
+            id = id.checked_add(1).ok_or_else(invalid_mp4)?;
+            part.rewind()?;
+            let part_len = part.metadata()?.len();
+            let media = Atom::find(&mut part, b"mdat", part_len)?;
+            let track = relocate_chunks(&track, media, file.stream_position()?, &[b"mdia", b"minf", b"stbl"])?;
+            moov.extend(atom_bytes(b"trak", &track)?);
+            part.seek(SeekFrom::Start(media.start))?;
+            let size = media.end - media.start;
+            if io::copy(&mut part.take(size), &mut file)? != size { return Err(invalid_mp4()); }
+        }
+        moov[next_id..next_id + 4].copy_from_slice(&id.to_be_bytes());
+        file.write_all(&atom_bytes(b"moov", &moov)?)?;
+        file.sync_data()?;
+        file.seek(SeekFrom::Start(base.start + 4))?;
+        file.write_all(b"free")?;
+        file.sync_data()
+    })();
+    if append.is_err() {
+        // Keep the playable original if finalization fails.
+        file.seek(SeekFrom::Start(base.start + 4))?;
+        file.write_all(b"moov")?;
+        file.set_len(len)?;
+        file.sync_data()?;
+    }
+    append
+}
+
 // A 16 kHz mono WAV from 48 kHz stereo: pairs averaged, one sample per 3 kept; the header goes in at the end.
 struct Wav {
     name: &'static str,
@@ -979,49 +1431,67 @@ impl Wav {
     }
 }
 
-// The encoder's audio clock counts samples, so it gets exactly the wall clock's worth, silence included.
-// Audio is dropped before the first frame and while paused, but still metered; a muted source is silence.
-fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut mic_wav: Option<Wav>, mut system_wav: Option<Wav>, noise: bool) {
-    let mut sent = 0u64;
-    let mut gate = noise.then(Gate::new);
-    while !shared.stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(10));
-        if shared.video_start.get().is_none() || shared.pause.lock().unwrap().paused() {
+// The encoder's audio clock counts samples, including silence.
+// Audio is dropped before the first frame and while paused, but still metered.
+fn mix(shared: &Arc<Shared>, sources: Vec<(bool, f32, Queue)>, mut wavs: [Option<Wav>; 2], noise: bool, gate: bool) {
+    let mut read = 0;
+    let mut denoise = noise.then(Denoise::new);
+    let mut gate = gate.then(Gate::new);
+    let mut write = |mic: &mut [f32], system: &[f32]| -> Result<()> {
+        if mic.is_empty() { return Ok(()); }
+        if let Some(gate) = gate.as_mut() { gate.process(mic); }
+        for (wav, pcm) in wavs.iter_mut().zip([&*mic, system]) {
+            if let Some(wav) = wav { wav.push(pcm, pcm.len() / 2); }
+        }
+        if let Some(encoder) = shared.encoder.lock().unwrap().as_mut() {
+            encoder.audio(mic, system)?;
+        }
+        Ok(())
+    };
+    let mixed: Result<()> = (|| {
+        while !shared.stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(10));
+            if shared.video_start.get().is_none() || shared.pause.lock().unwrap().paused() {
+                for (is_mic, gain, queue) in &sources {
+                    let source = usize::from(!is_mic);
+                    shared.meter.put(source, drain_peak(queue, *gain, shared.meter.muted[source].load(Ordering::Relaxed)));
+                }
+                continue;
+            }
+            let mut n = (active_ms(shared) * RATE / 1000).saturating_sub(read) as usize;
+            if noise { n -= n % DENOISE_FRAME; }
+            if n == 0 { continue; }
+            let [mut mic, mut system] = std::array::from_fn(|_| vec![0.0; n * 2]);
+            let muted = shared.meter.muted.each_ref().map(|flag| flag.load(Ordering::Relaxed));
             for (is_mic, gain, queue) in &sources {
                 let source = usize::from(!is_mic);
-                shared.meter.put(source, drain_peak(queue, *gain, shared.meter.muted[source].load(Ordering::Relaxed)));
+                let mut queue = queue.lock().unwrap();
+                let excess = queue.len().saturating_sub((n + RATE as usize / 5) * 2);
+                queue.drain(..excess);
+                let take = queue.len().min(n * 2);
+                let drained = queue.drain(..take);
+                if !muted[source] {
+                    let pcm = if *is_mic { &mut mic } else { &mut system };
+                    for (out, sample) in pcm.iter_mut().zip(drained) { *out = sample * gain; }
+                    shared.meter.put(source, pcm.iter().fold(0.0f32, |m, s| m.max(s.abs())).min(1.0));
+                }
             }
-            continue;
+            let skip = denoise.as_mut().map_or(0, |d| d.process(&mut mic, &mut system, muted[0]));
+            write(&mut mic[skip..], &system[skip..])?;
+            read += n as u64;
         }
-        let n = (active_ms(shared) * RATE / 1000).saturating_sub(sent) as usize;
-        if n == 0 { continue; }
-        let mut mixed = vec![0.0f32; n * 2];
-        for (is_mic, gain, queue) in &sources {
-            let source = usize::from(!is_mic);
-            let mut queue = queue.lock().unwrap();
-            let excess = queue.len().saturating_sub((n + RATE as usize / 5) * 2);
-            queue.drain(..excess);
-            let take = queue.len().min(n * 2);
-            let mut samples: Vec<f32> = queue.drain(..take).map(|s| s * gain).collect();
-            drop(queue);
-            if shared.meter.muted[source].load(Ordering::Relaxed) { samples.fill(0.0); }
-            shared.meter.put(source, samples.iter().fold(0.0f32, |m, s| m.max(s.abs())).min(1.0));
-            if *is_mic { if let Some(gate) = gate.as_mut() { gate.process(&mut samples); } }
-            for (m, s) in mixed.iter_mut().zip(&samples) { *m += s; }
-            if let Some(wav) = if *is_mic { mic_wav.as_mut() } else { system_wav.as_mut() } { wav.push(&samples, n); }
-        }
-        // frugal: hard clip on boost; a soft limiter is the upgrade.
-        let bytes: Vec<u8> = mixed.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
-        if let Some(encoder) = shared.encoder.lock().unwrap().as_mut() {
-            if let Err(error) = encoder.send_audio_buffer(&bytes, 0) {
-                crate::debug_log!("recorder", "Audio encoding failed: {error}");
-                ended(shared);
-                break;
-            }
-        }
-        sent += n as u64;
+        Ok(())
+    })();
+    if let Some(denoise) = denoise.as_mut().filter(|d| d.primed) {
+        let (mut mic, mut system) = ([0.0; DENOISE_FRAME * 2], [0.0; DENOISE_FRAME * 2]);
+        denoise.process(&mut mic, &mut system, true);
+        if let Err(error) = write(&mut mic, &system) { crate::debug_log!("recorder", "Audio finalization failed: {error}"); }
     }
-    mic_wav.into_iter().chain(system_wav).for_each(Wav::finish);
+    if let Err(error) = mixed {
+        crate::debug_log!("recorder", "Audio encoding failed: {error}");
+        ended(shared);
+    }
+    wavs.into_iter().flatten().for_each(Wav::finish);
     shared.audio_done.store(true, Ordering::Relaxed);
 }
 
@@ -1216,15 +1686,14 @@ fn window_size(hwnd: isize) -> Result<(u32, u32)> {
     Ok((size.Width.max(0) as u32, size.Height.max(0) as u32))
 }
 
-fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path, size: (u32, u32), crop: (u32, u32), live: Option<(String, String)>) -> Result<(Arc<Shared>, Parts)> {
+fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path, size: (u32, u32), crop: (u32, u32), live: Option<(String, String)>, gate: bool) -> Result<(Arc<Shared>, Parts)> {
     let (levels, tw, th) = target_size(size.0, size.1, options.height);
     fs::create_dir(folder.join("frames")).map_err(text)?;
-    let encoder = VideoEncoder::new(VideoSettingsBuilder::new(tw, th).sub_type(VideoSettingsSubType::H264).frame_rate(options.fps)
-            // About 0.125 bits per pixel: 1080p30 at 7.8 Mbps instead of the crate's fixed 15.
-            .bitrate((tw * th * options.fps / 8).max(1_000_000) * if options.game { 2 } else { 1 }),
-        AudioSettingsBuilder::default().disabled(!options.mic && !options.system), ContainerSettingsBuilder::default(), folder.join("recording.mp4")).map_err(text)?;
-    let mic_wav = if options.mic { Some(Wav::create(folder, "mic.wav")?) } else { None };
-    let system_wav = if options.system { Some(Wav::create(folder, "system.wav")?) } else { None };
+    let encoder = Encoders::new(folder, (tw, th), options)?;
+    let wavs = [
+        options.mic.then(|| Wav::create(folder, AUDIO_TRACKS[0])).transpose()?,
+        options.system.then(|| Wav::create(folder, AUDIO_TRACKS[1])).transpose()?,
+    ];
     let (send, receive) = mpsc::channel();
     let thumb = folder.join("thumb.png");
     let writer = thread::spawn(move || write_frames(receive, thumb));
@@ -1238,7 +1707,6 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
         pointer: Mutex::new(Pointer { origin, ..Pointer::default() }), levels, game: options.game, pause: Mutex::default(), meter: Arc::default(),
     });
     let mut threads = Vec::new();
-    if !options.game { let shared = shared.clone(); threads.push(thread::spawn(move || watch_clicks(&shared))); }
     if options.mic || options.system {
         let mut sources = Vec::new();
         for (on, is_mic, gain) in [(options.mic, true, options.mic_gain), (options.system, false, options.system_gain)] {
@@ -1248,11 +1716,11 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
             let (shared, device, app) = (shared.clone(), options.mic_device.clone().filter(|_| is_mic), options.app.filter(|_| !is_mic));
             threads.push(thread::spawn(move || record_audio(&shared.stop, &queue, device, !is_mic, app)));
         }
-        let (shared, noise) = (shared.clone(), options.noise);
-        threads.push(thread::spawn(move || mix(&shared, sources, mic_wav, system_wav, noise)));
+        let (shared, noise, gate) = (shared.clone(), options.mic && options.noise, options.mic && gate);
+        threads.push(thread::spawn(move || mix(&shared, sources, wavs, noise, gate)));
     }
     let zoom = options.zoom.then(|| Zoom { z: 1.0, center: (tw as f32 / 2.0, th as f32 / 2.0), last: None, copy: Vec::new() });
-    let recorder = Recorder { shared: shared.clone(), crop, size, levels, target: (tw, th), gpu: None, buffer: Vec::new(), keys: Keys::default(),
+    let recorder = Recorder { shared: shared.clone(), crop, size, levels, target: (tw, th), gpu: None, buffer: Vec::new(), clean: Vec::new(), has_overlay: false, keys: Keys::default(),
         clicks: options.clicks, game: options.game, window, origin, zoom, frame_ticks: 10_000_000 / i64::from(options.fps), first_timestamp: None, last_timestamp: None };
     let control = match options.source {
         Source::Window(hwnd) => capture(Window::from_raw_hwnd(hwnd as _), options.fps, options.cursor, recorder),
@@ -1260,6 +1728,19 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
     };
     match control {
         Ok(control) => {
+            if !options.game {
+                let callback = control.callback();
+                let recording = shared.clone();
+                threads.push(thread::spawn(move || watch_clicks(&recording, |now| {
+                    let Some(mut recorder) = callback.try_lock() else { return };
+                    if !(recorder.clicks || recorder.zoom.is_some()) || !recorder.animating(now) { return; }
+                    let gap = 2 * recorder.frame_ticks;
+                    if let Err(error) = recorder.hold_video(active_ms(&recording), gap) {
+                        crate::debug_log!("recorder", "Recording failed: {error}");
+                        ended(&recording);
+                    }
+                })));
+            }
             let recorder = control.callback();
             let recording = shared.clone();
             threads.push(thread::spawn(move || emit_levels(&recording.app, &recording.meter, || {
@@ -1271,7 +1752,7 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
                     ended(&recording);
                 }
             })));
-            let tracks: Vec<&'static str> = [(options.mic, "mic.wav"), (options.system, "system.wav")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+            let tracks: Vec<&'static str> = [options.mic, options.system].into_iter().zip(AUDIO_TRACKS).filter_map(|(on, name)| on.then_some(name)).collect();
             if let Some((model, language)) = live.filter(|_| !tracks.is_empty()) {
                 let transcriber = shared.clone();
                 let handle = thread::spawn(move || live_transcribe(&transcriber, &model, &language, &tracks));
@@ -1301,6 +1782,7 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
     let live = options["model"].as_str().zip(options["language"].as_str()).map(|(m, l)| (m.to_owned(), l.to_owned()));
     let monitors = Monitor::enumerate().map_err(text)?;
     let sizes = monitors.iter().map(|m| Ok((m.width().map_err(text)?, m.height().map_err(text)?))).collect::<Result<Vec<_>>>()?;
+    let gate = flag(options, "gate")?;
     let options = parse_options(options, &sizes, window_exists)?;
     stop_monitor();
     if let Some(id) = &options.mic_device { wasapi::DeviceEnumerator::new().and_then(|e| e.get_device(id)).map_err(text)?; }
@@ -1322,7 +1804,7 @@ fn start(app: AppHandle, options: &Value) -> Result<Value> {
         result => result.map_err(text)?,
     }
     let started = now_ms();
-    let (shared, parts) = launch(app.clone(), &options, &monitors, &folder, size, crop, live).inspect_err(|_| { let _ = fs::remove_dir_all(&folder); })?;
+    let (shared, parts) = launch(app.clone(), &options, &monitors, &folder, size, crop, live, gate).inspect_err(|_| { let _ = fs::remove_dir_all(&folder); })?;
     *session = Some(Session { id, started, kind, mic: options.mic, system: options.system, shared, parts: Some(parts) });
     let _ = app.emit("recorder:state", [json!({"recording": true, "started": started})]);
     emit_state(&app, "recording", 0, &folder);
@@ -1359,7 +1841,7 @@ fn stop(only: Option<&Arc<Shared>>) -> Option<Result<Value>> {
             recorder.hold_video(duration, min_gap)
         };
         let encoder = shared.encoder.lock().unwrap().take();
-        let encoded = encoder.map_or(Ok(()), |e| e.finish().map_err(text));
+        let encoded = encoder.map_or(Ok(()), |e| e.finish(&shared.folder));
         drop(shared.writer.lock().unwrap().take());
         let _ = parts.writer.join();
         let frames = shared.frames.lock().unwrap().clone();
@@ -1458,7 +1940,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     };
     // Tracks to transcribe locally; a live transcriber may have most of it done already.
     let tracks: Vec<&str> = if model.is_some() && language.is_some() {
-        ["mic.wav", "system.wav"].into_iter().filter(|n| folder.join(n).exists() && !(*n == "mic.wav" && voice.is_some())).collect()
+        AUDIO_TRACKS.into_iter().filter(|n| folder.join(n).exists() && !(*n == "mic.wav" && voice.is_some())).collect()
     } else { Vec::new() };
     let total = tracks.iter().map(|n| track_ms(&folder.join(n))).sum::<u64>() / tracks.len().max(1) as u64;
     let upto = std::cell::RefCell::new(tracks.iter().map(|n| (*n, 0u64)).collect::<Vec<_>>());
@@ -1493,7 +1975,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     let said = if lines.is_empty() { "No speech transcript.".to_owned() } else { lines.join("\n") };
     fs::write(&transcript, format!("# Transcript\n\nScreen recording of {recorded}.\n\n{said}\n")).map_err(text)?;
     // The raw audio too, so a model that says it has no audio can be pointed at it.
-    let tracks: Vec<PathBuf> = ["mic.wav", "system.wav"].iter().map(|n| folder.join(n)).filter(|p| p.exists()).collect();
+    let tracks: Vec<PathBuf> = AUDIO_TRACKS.iter().map(|n| folder.join(n)).filter(|p| p.exists()).collect();
     let heard: String = tracks.iter().map(|p| format!("Audio track: {}\n", p.display())).collect();
     let links = format!("Full transcript: {}\n{heard}All {} key frames: {}\n\n", transcript.display(), frames.len(), folder.join("frames").display());
     let file = folder.join("timeline.md");
@@ -1655,6 +2137,24 @@ pub async fn recorder_monitor(app: AppHandle, options: Option<Value>) -> Value {
 pub async fn recorder_folder() -> Value { blocking(|| Ok(json!({"folder": root()?}))).await }
 
 #[tauri::command]
+pub async fn recorder_space(options: Value) -> Value {
+    blocking(move || {
+        let (fps, limit, game) = quality(&options)?;
+        let (width, height) = (options["width"].as_u64(), options["sourceHeight"].as_u64());
+        let size = width.zip(height).and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)))
+            .filter(|&(w, h)| w >= 16 && h >= 16);
+        let bytes = free_bytes(&root()?)?;
+        let sources = u32::from(flag(&options, "mic")?) + u32::from(flag(&options, "system")?);
+        let separate = flag(&options, "tracks")?;
+        let seconds = size.map(|(w, h)| {
+            let (_, w, h) = target_size(w, h, limit);
+            recording_seconds(bytes, video_bitrate(w, h, fps, game), sources, separate)
+        });
+        Ok(json!({"bytes": bytes, "seconds": seconds}))
+    }).await
+}
+
+#[tauri::command]
 pub async fn recorder_set_folder(folder: String) -> Value {
     blocking(move || {
         let file = config_file().ok_or_else(|| t("error.no-user-folder"))?;
@@ -1734,6 +2234,152 @@ mod tests {
     use super::*;
 
     fn frame(ms: u64, reason: &str) -> KeyFrame { KeyFrame { ms, reason: reason.into(), file: format!("frames/{ms:08}.png") } }
+
+    #[test]
+    fn audio_processing_flags_are_independent_and_off_by_default() {
+        let base = json!({"kind": "monitor", "monitor": 0, "mic": true, "system": true, "fps": 30, "height": 1080});
+        let parse = |options: &Value| -> Result<_> {
+            let parsed = parse_options(options, &[(1920, 1080)], |_| false)?;
+            Ok((parsed.noise, flag(options, "gate")?, parsed.tracks))
+        };
+        assert_eq!(parse(&base).unwrap(), (false, false, false));
+        for (key, expected) in [
+            ("noise", (true, false, false)), ("gate", (false, true, false)), ("tracks", (false, false, true)),
+        ] {
+            let mut options = base.clone();
+            options[key] = json!(true);
+            assert_eq!(parse(&options).unwrap(), expected);
+            options[key] = json!("true");
+            assert!(parse(&options).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn disk_time_uses_encoder_quality_and_audio_storage() {
+        let (fps, limit, game) = quality(&json!({"fps": 30, "height": 1080, "game": true})).unwrap();
+        let (_, width, height) = target_size(3840, 2160, limit);
+        assert_eq!((width, height, fps), (1920, 1080, 60));
+        assert_eq!(video_bitrate(width, height, 30, false), 7_776_000);
+        assert_eq!(video_bitrate(width, height, fps, game), 31_104_000);
+        assert_eq!(video_bitrate(16, 16, 30, false), 1_000_000);
+        assert_eq!(recording_seconds(42_000_000_000, 31_104_000, 0, false), 10_802);
+        assert_eq!(recording_seconds(42_000_000_000, 31_104_000, 2, false), 10_563);
+        assert_eq!(recording_seconds(42_000_000_000, 31_104_000, 2, true), 10_314);
+        assert_eq!(recording_seconds(0, 31_104_000, 1, true), 0);
+    }
+
+    #[test]
+    fn denoise_uses_stereo_48khz_frames_and_flushes_aligned_audio() {
+        let mut denoise = Denoise::new();
+        let tone: [f32; DENOISE_FRAME] = std::array::from_fn(|i| (i as f32 * 0.04).sin() * 0.6);
+        let mut mic: [f32; DENOISE_FRAME * 2] = std::array::from_fn(|i| if i % 2 == 0 { tone[i / 2] } else { 0.0 });
+        let mut system = [0.25; DENOISE_FRAME * 2];
+        assert_eq!(denoise.process(&mut [], &mut [], false), 0);
+        assert_eq!(denoise.process(&mut mic, &mut system, false), DENOISE_FRAME * 2);
+        assert_eq!(system, [0.0; DENOISE_FRAME * 2]);
+        let mut reference = DenoiseState::new();
+        let mut expected = [0.0; DENOISE_FRAME];
+        reference.process_frame(&mut expected, &tone.map(|x| x * 32768.0));
+        reference.process_frame(&mut expected, &[0.0; DENOISE_FRAME]);
+        let (mut mic, mut system) = ([0.0; DENOISE_FRAME * 2], [0.0; DENOISE_FRAME * 2]);
+        assert_eq!(denoise.process(&mut mic, &mut system, true), 0);
+        assert_eq!(system, [0.25; DENOISE_FRAME * 2]);
+        for (pair, sample) in mic.chunks_exact(2).zip(expected) {
+            assert_eq!(pair, &[sample / 32768.0, 0.0]);
+        }
+        let mut mic = [0.0; DENOISE_FRAME * 2];
+        denoise.process(&mut mic, &mut system, false);
+        assert_eq!(mic, [0.0; DENOISE_FRAME * 2]);
+    }
+
+    #[test]
+    fn saved_audio_tracks_keep_transcript_labels_and_timestamps() {
+        let dir = std::env::temp_dir().join(format!("deck-rec-transcript-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir(&dir).unwrap();
+        for (name, segments) in AUDIO_TRACKS.into_iter().zip([
+            vec![(2_000, 4_000, "Microphone".into())], vec![(1_000, 3_000, "System".into())],
+        ]) {
+            let live = Live { upto_ms: 5_000, segments };
+            save_live(&dir, name, &live).unwrap();
+            assert_eq!(read_live(&dir, name).upto_ms, 5_000);
+        }
+        let [mic, system] = AUDIO_TRACKS.map(|name| read_live(&dir, name));
+        assert_eq!(said_lines(&mic.segments, &system.segments), [
+            (1_000, "[0:01-0:03] Audio says: System".into()),
+            (2_000, "[0:02-0:04] User says: Microphone".into()),
+        ]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mux_keeps_the_mixed_track_first_and_relocates_each_audio_track() {
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> { atom_bytes(kind, body).unwrap() }
+        fn fixture(handlers: &[[u8; 4]], payload: u8) -> Vec<u8> {
+            let mut mvhd = [0; 100];
+            mvhd[12..16].copy_from_slice(&10_000_000u32.to_be_bytes());
+            mvhd[96..].copy_from_slice(&(handlers.len() as u32 + 1).to_be_bytes());
+            let mut moov = atom(b"mvhd", &mvhd);
+            for (i, handler) in handlers.iter().enumerate() {
+                let mut tkhd = [0; 84];
+                tkhd[3] = 3;
+                tkhd[12..16].copy_from_slice(&(i as u32 + 1).to_be_bytes());
+                let mut trak = atom(b"tkhd", &tkhd);
+                let mut hdlr = [0; 48];
+                hdlr[8..12].copy_from_slice(handler);
+                let mut mdia = atom(b"hdlr", &hdlr);
+                let stco = atom(b"stco", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 8]);
+                mdia.extend(atom(b"minf", &atom(b"stbl", &stco)));
+                trak.extend(atom(b"mdia", &mdia));
+                moov.extend(atom(b"trak", &trak));
+            }
+            [atom(b"mdat", &[payload]), atom(b"moov", &moov)].concat()
+        }
+        let dir = std::env::temp_dir().join(format!("deck-rec-mux-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let base = dir.join("recording.mp4");
+        let mic = dir.join("mic.mp4");
+        let system = dir.join("system.mp4");
+        let original = fixture(&[*b"vide", *b"soun"], 0x42);
+        fs::write(&base, &original).unwrap();
+        fs::write(&mic, fixture(&[*b"soun"], 0x43)).unwrap();
+        let parts = [(mic, "Microphone"), (system.clone(), "System audio")];
+        assert!(mux_tracks(&base, &parts).is_err());
+        assert_eq!(fs::read(&base).unwrap(), original);
+        fs::write(&system, fixture(&[*b"soun"], 0x44)).unwrap();
+        mux_tracks(&base, &parts).unwrap();
+
+        let data = fs::read(&base).unwrap();
+        let (_, moov) = movie(&mut File::open(&base).unwrap()).unwrap();
+        let mut cursor = Cursor::new(&moov);
+        for i in 0..4 {
+            let trak = Atom::find(&mut cursor, b"trak", moov.len() as u64).unwrap();
+            let track = body(&moov, trak);
+            let tkhd = body(track, child(track, b"tkhd").unwrap());
+            assert_eq!(u32::from_be_bytes(mp4_number(tkhd, 12).unwrap()), i + 1);
+            assert_eq!(tkhd[3] & 1 != 0, i < 2);
+            if i >= 2 {
+                let mdia = body(track, child(track, b"mdia").unwrap());
+                let hdlr = body(mdia, child(mdia, b"hdlr").unwrap());
+                assert!(hdlr[24..].starts_with(parts[(i - 2) as usize].1.as_bytes()));
+                let minf = body(mdia, child(mdia, b"minf").unwrap());
+                let stbl = body(minf, child(minf, b"stbl").unwrap());
+                let co64 = body(stbl, child(stbl, b"co64").unwrap());
+                let chunk = u64::from_be_bytes(mp4_number(co64, 8).unwrap()) as usize;
+                assert_eq!(data[chunk], 0x41 + i as u8);
+            }
+            cursor.set_position(trak.end);
+        }
+        assert!(Atom::find(&mut cursor, b"trak", moov.len() as u64).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ring_age_advances_at_the_output_frame_time() {
+        assert_eq!(ring_age(99, 100), None);
+        assert_eq!(ring_age(100, 100), Some(0.0));
+        assert_eq!(ring_age(325, 100), Some(0.5));
+        assert_eq!(ring_age(550, 100), None);
+    }
 
     #[test]
     fn quiet_cut_picks_the_quietest_window_of_the_last_five_seconds() {
@@ -1822,6 +2468,14 @@ mod tests {
         for bad in [json!([{"start": 5, "end": 4, "text": "x"}]), json!({"start": 1, "end": 2, "text": "x"}), json!([{"start": 1, "end": 2, "text": " "}])] {
             assert_eq!(voice_segments(&bad, 0).unwrap_err(), "Invalid request.", "{bad}");
         }
+    }
+
+    #[test]
+    fn winrt_paths_are_absolute_with_backslashes() {
+        let path = |p: &str| winrt_path(Path::new(p)).unwrap().to_string();
+        assert_eq!(path("C:/Users/x/Clips/mic-audio.mp4"), r"C:\Users\x\Clips\mic-audio.mp4");
+        assert_eq!(path(r"C:\Users/x\Clips/mic-audio.mp4"), r"C:\Users\x\Clips\mic-audio.mp4");
+        assert!(Path::new(&path("Clips/mic-audio.mp4")).is_absolute());
     }
 
     #[test]

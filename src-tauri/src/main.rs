@@ -309,6 +309,7 @@ fn main() {
             recorder::recorder_monitor,
             recorder::recorder_target_rect,
             recorder::recorder_folder,
+            recorder::recorder_space,
             recorder::recorder_set_folder,
             window_action,
             os::files_pick,

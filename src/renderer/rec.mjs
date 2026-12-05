@@ -2,7 +2,7 @@
 // 'deckRec' (shared with the main window) and maps to recorder_start; the preview, meters and recordings are live.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
 import { initTooltips } from './tips.mjs';
-import { barRect, camRect, cardRect, frameRect, saveFrameImage } from './rec-live.mjs';
+import { barRect, camRect, cardRect, frameRect, saveFrameImage, spaceText } from './rec-live.mjs';
 
 const tauri = window.__TAURI__;
 // Commands answer {error} when they fail; a rejected call (a missing command, a refused permission) takes the same shape.
@@ -25,7 +25,7 @@ addEventListener('storage', (event) => {
 const DEFAULTS = {
   kind: 'monitor', monitor: 0, hwnd: null, rect: null,
   mic: true, micDevice: null, micGain: 1, system: true, app: null, systemGain: 1,
-  fps: 60, height: 1080, clicks: true, zoom: false, game: false, cursor: true, noise: false, tracks: true,
+  fps: 60, height: 1080, clicks: true, zoom: false, game: false, cursor: true, noise: false, gate: false, tracks: false,
   mode: 'full', pin: false, ratio: 'free', transcribe: true, language: 'auto', sendTo: 'ask', countdown: 3,
   frame: { style: 'corners', color: 'rec', image: null, tag: true },
   bar: { show: true, inVideo: false, shrink: true },
@@ -40,6 +40,8 @@ function stored(key) {
 }
 const saved = stored('deckRec') ?? stored('recorderOptions') ?? {};
 export const settings = { ...DEFAULTS, ...saved };
+// Settings without 'gate' predate working separate tracks, when 'tracks' was on by default and did nothing.
+if (!Object.hasOwn(saved, 'gate')) settings.tracks = false;
 for (const group of ['frame', 'bar', 'camera']) settings[group] = { ...DEFAULTS[group], ...saved[group] };
 const s = settings;
 if (!['monitor', 'window', 'region', 'camera'].includes(s.kind)) s.kind = 'monitor';
@@ -60,6 +62,7 @@ let sources = null;
 let cameras = [];
 let shotSize = null;
 let folder = null;
+let spaceRequest;
 let lib = null;
 let camShown = false;
 
@@ -167,6 +170,7 @@ function draw() {
     $(id).closest('.ch__fader').querySelector('output').textContent = t('common.percent', { percent: $(id).value });
   }
   $('noise').checked = s.noise;
+  $('gate').checked = s.gate;
   $('tracks').checked = s.tracks;
   $('cam-on').checked = s.camera.on;
   check('shape', s.camera.shape);
@@ -214,6 +218,7 @@ function drawFooter() {
   $('status-text').textContent = message?.text ?? t({ ready: 'rec.ready', recording: 'rec.recording', paused: 'rec.paused' }[state]);
   const { name, size } = source();
   $('summary').textContent = [`${size || name} → ${s.height ? `${s.height}p` : t('rec.quality.original')}`, t('recorder.fps.value', { fps: s.game ? 60 : s.fps }), 'MP4'].join(' · ');
+  refreshSpace();
   const button = $('recbtn');
   const on = recording();
   button.toggleAttribute('data-recording', on);
@@ -249,7 +254,7 @@ function resetDesk() {
 // What each control sets, as a path into the settings.
 const FIELDS = {
   window: 'hwnd', ratio: 'ratio', 'camera-source': 'camera.device', 'camera-device': 'camera.device', app: 'app', 'mic-device': 'micDevice',
-  'system-gain': 'systemGain', 'mic-gain': 'micGain', noise: 'noise', tracks: 'tracks', 'cam-on': 'camera.on', 'frame-tag': 'frame.tag',
+  'system-gain': 'systemGain', 'mic-gain': 'micGain', noise: 'noise', gate: 'gate', tracks: 'tracks', 'cam-on': 'camera.on', 'frame-tag': 'frame.tag',
   'bar-show': 'bar.show', 'bar-video': 'bar.inVideo', 'bar-shrink': 'bar.shrink', quality: 'height', cursor: 'cursor', clicks: 'clicks',
   zoom: 'zoom', game: 'game', transcribe: 'transcribe', language: 'language', 'send-to': 'sendTo',
   mode: 'mode', kind: 'kind', shape: 'camera.shape', size: 'camera.size', cd: 'countdown', fps: 'fps',
@@ -440,6 +445,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     loadSources();
     loadCameras();
+    loadFolder();
     if (root.dataset.tab === 'lib') loadLib();
   }
   syncLive();
@@ -604,11 +610,12 @@ const showInk = () => overlay('rec-ink', { clickThrough: !(session.pen || sessio
 const raiseOverlays = () => invoke('rec_raise');
 
 // The camera alone: Deck's camera window, 720p in the middle of the screen, recorded as a window.
+const cameraSize = (monitor) => ({ width: Math.min(1280, monitor.width), height: Math.min(720, monitor.height) });
 async function cameraWindow() {
   const found = await invoke('recorder_sources');
   if (found.error) return found;
   const monitor = found.monitors[s.monitor] ?? found.monitors[0];
-  const [w, h] = [Math.min(1280, monitor.width), Math.min(720, monitor.height)];
+  const { width: w, height: h } = cameraSize(monitor);
   const rect = { x: monitor.x + Math.round((monitor.width - w) / 2), y: monitor.y + Math.round((monitor.height - h) / 2), w, h };
   camShown = true;
   const shown = await invoke('rec_window', { label: 'rec-cam', show: true, rect, exclude: false });
@@ -830,6 +837,7 @@ function setState({ state, ms = 0, id = null }) {
     camShown = false;
     finish(id ?? last);
     loadLib();
+    spaceRequest = null;
   } else if (state !== 'stopped' && session.display) {
     Object.assign(session, { phase: state, count: 0, ms, at: Date.now(), id });
     publish();
@@ -849,7 +857,7 @@ function recordOptions() {
   // "Original" asks for the largest size: the recorder only halves a source taller than it.
   const options = {
     kind: s.kind, mic: s.mic, micDevice: s.micDevice, micGain: s.micGain, system: s.system, app: s.app, systemGain: s.systemGain,
-    fps: s.fps, height: s.height || 2160, clicks: s.clicks, zoom: s.zoom, game: s.game, cursor: s.cursor, noise: s.noise, tracks: s.tracks,
+    fps: s.fps, height: s.height || 2160, clicks: s.clicks, zoom: s.zoom, game: s.game, cursor: s.cursor, noise: s.noise, gate: s.gate, tracks: s.tracks,
   };
   if (s.kind === 'window') options.hwnd = s.hwnd;
   else if (s.kind !== 'camera') options.monitor = s.monitor;
@@ -1032,10 +1040,32 @@ $('lib-folder').onclick = async () => {
 // The folder recordings go to: shown by its last two parts, changed with a folder picker.
 async function loadFolder() {
   const result = await invoke('recorder_folder');
-  if (!result.error) folder = result.folder;
+  if (result.error) {
+    $('disk-space').textContent = t('rec.space.unavailable');
+    return;
+  }
+  folder = result.folder;
   drawFolder();
 }
+async function refreshSpace(force = false) {
+  if (!folder) return;
+  const monitor = sources?.monitors[s.monitor];
+  const size = { monitor, window: shotSize, region: s.rect, camera: monitor && cameraSize(monitor) }[s.kind];
+  const { fps, height, game, mic, system, tracks } = recordOptions();
+  const options = { fps, height, game, mic, system, tracks, width: size?.width, sourceHeight: size?.height };
+  const key = JSON.stringify([folder, options]);
+  if (!force && key === spaceRequest?.key) return;
+  const request = spaceRequest = { key };
+  $('disk-space').textContent = t('common.loading');
+  const result = await invoke('recorder_space', { options });
+  if (spaceRequest !== request) return;
+  $('disk-space').textContent = result.error
+    ? t('rec.space.unavailable')
+    : spaceText(result.bytes, result.seconds, s.height);
+}
+
 function drawFolder() {
+  refreshSpace(true);
   const button = $('folder');
   button.replaceChildren(button.querySelector('svg'), folder ? folder.split(/[\\/]/).filter(Boolean).slice(-2).join('\\') : '');
   button.dataset.tip = [t('rec.folder.change'), folder].filter(Boolean).join('\n');

@@ -131,7 +131,8 @@
         </div>
         <div class="opts">
           <div class="opt"><span class="opt__label" data-tip="Turns down fans and typing in your voice" data-i18n-tip="rec.noise.tip" data-i18n="rec.noise">Remove noise</span><input id="noise" class="switch" type="checkbox" role="switch" aria-label="Remove noise" data-i18n-aria-label="rec.noise"></div>
-          <div class="opt"><span class="opt__label" data-tip="Also saves your voice and the system sound as separate files" data-i18n-tip="rec.tracks.tip" data-i18n="rec.tracks">Separate tracks</span><input id="tracks" class="switch" type="checkbox" role="switch" aria-label="Separate tracks" data-i18n-aria-label="rec.tracks"></div>
+          <div class="opt"><span class="opt__label tip" data-tip="Mutes quiet pauses in the microphone" data-i18n-tip="rec.gate.tip" data-i18n="rec.gate">Silence pauses</span><input id="gate" class="switch" type="checkbox" role="switch" aria-label="Silence pauses" data-i18n-aria-label="rec.gate"></div>
+          <div class="opt"><span class="opt__label tip" data-tip="Adds a separate MP4 audio track for each enabled source" data-i18n-tip="rec.tracks.tip" data-i18n="rec.tracks">Separate tracks</span><input id="tracks" class="switch" type="checkbox" role="switch" aria-label="Separate tracks" data-i18n-aria-label="rec.tracks"></div>
         </div>
       </section>
 
@@ -213,7 +214,7 @@
 
   <footer class="rec__foot">
     <span class="status" id="status" role="status" data-state="ready"><i></i><span id="status-text"></span></span>
-    <span class="summary" id="summary"></span>
+    <div class="meta"><span class="summary" id="summary"></span><span class="summary" id="disk-space" data-i18n="common.loading"></span></div>
     <span class="tc" id="tc" aria-label="Duration" data-i18n-aria-label="rec.duration">00:00:00</span>
     <button id="recbtn" class="recbtn" type="button" data-tip="Start recording" data-kbd="Ctrl+Shift+R" data-i18n-tip="recorder.start" data-i18n="rec.record"><span class="recbtn__dot"></span>Record</button>
   </footer>

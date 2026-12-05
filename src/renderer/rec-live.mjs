@@ -3,7 +3,7 @@
 // which turns into the done card when the recording stops. Deck Rec (rec.mjs) keeps the one session they draw and sends
 // all of it as 'rec-session' whenever it changes; a window asks for it with 'rec-ready' when it loads and sends its
 // buttons back as 'rec-action'. This module is what they share, and what rec.mjs uses to place them.
-import { loadLocale, applyI18n, t } from './i18n.mjs';
+import { loadLocale, applyI18n, currentLanguage, t } from './i18n.mjs';
 import { initTooltips } from './tips.mjs';
 
 export const tauri = window.__TAURI__;
@@ -18,6 +18,16 @@ export const clock = (ms) => `${two(Math.floor(ms / 60000))}:${two(Math.floor(ms
 export const elapsed = (live) => (live?.ms ?? 0) + (live?.phase === 'recording' ? Date.now() - live.at : 0);
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 export const sizeText = (bytes) => (bytes >= 1e9 ? t('voice.size-gb', { size: decimal.format(bytes / 1e9) }) : t('voice.size-mb', { size: decimal.format(bytes / 1e6) }));
+
+export function spaceText(bytes, seconds, height) {
+  const space = t('rec.space.free', { size: sizeText(bytes) });
+  if (seconds == null) return space;
+  const hours = seconds >= 3600;
+  const duration = new Intl.NumberFormat(currentLanguage(), {
+    style: 'unit', unit: hours ? 'hour' : 'minute', unitDisplay: 'narrow', maximumFractionDigits: hours ? 1 : 0,
+  }).format(seconds / (hours ? 3600 : 60));
+  return t('rec.space.estimate', { space, duration, quality: height ? `${height}p` : t('rec.quality.original') });
+}
 
 // The mixer's scale puts -60, -40, -20, -10 and 0 dB evenly apart; the meters follow it.
 const STOPS = [[-60, 0], [-40, 0.25], [-20, 0.5], [-10, 0.75], [0, 1]];
