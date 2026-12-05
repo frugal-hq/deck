@@ -40,14 +40,18 @@ pub fn read_meters(input: &Value) -> Value {
     let window = &input["context_window"];
     let used = window["used_percentage"].as_f64().filter(|n| n.is_finite());
     let size = window["context_window_size"].as_f64().filter(|n| n.is_finite());
-    let context_tokens = match (used, size) {
-        (Some(used), Some(size)) => number((used / 100.0 * size + 0.5).floor()),
-        _ => Value::Null,
+    // Claude Code counts used_percentage against the auto-compact window (15% read as 150K of 1M at 59K real);
+    // total_input_tokens / context_window_size is the full window, so it wins when both are there.
+    let total = window["total_input_tokens"].as_f64().filter(|n| n.is_finite() && *n > 0.0);
+    let (context, context_tokens) = match (total, size.filter(|n| *n > 0.0), used) {
+        (Some(total), Some(size), _) => (percent(&json!((total / size * 1000.0).round() / 10.0)), number(total)),
+        (_, Some(size), Some(used)) => (percent(&json!(used)), number((used / 100.0 * size + 0.5).floor())),
+        _ => (percent(&window["used_percentage"]), Value::Null),
     };
     let finite = |value: &Value| value.as_f64().filter(|n| n.is_finite()).map(number).unwrap_or(Value::Null);
     let label = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map_or(Value::Null, |s| json!(s));
     json!({
-        "context": percent(&window["used_percentage"]).map(number).unwrap_or(Value::Null),
+        "context": context.map(number).unwrap_or(Value::Null),
         "contextTokens": context_tokens,
         "contextSize": finite(&window["context_window_size"]),
         "inputTokens": finite(&window["total_input_tokens"]),
@@ -352,8 +356,8 @@ mod tests {
         assert_eq!(read_meters(&json!({ "context_window": { "used_percentage": -1 } }))["context"], Value::Null);
         assert_eq!(read_meters(&json!({ "context_window": { "used_percentage": 130 } }))["context"], 100);
         assert_eq!(read_meters(&serde_json::from_str::<Value>(FULL).unwrap()), json!({
-            "context": 34.5,
-            "contextTokens": 69000,
+            "context": 6,
+            "contextTokens": 12000,
             "contextSize": 200000,
             "inputTokens": 12000,
             "outputTokens": 3456,
@@ -392,6 +396,8 @@ mod tests {
         assert_eq!(read_meters(&json!({ "context_window": { "used_percentage": 33.3, "context_window_size": 101 } }))["contextTokens"], 34);
         assert_eq!(read_meters(&json!({ "context_window": { "used_percentage": 130, "context_window_size": 100 } }))["contextTokens"], 130);
         assert_eq!(read_meters(&json!({ "context_window": { "used_percentage": 0, "context_window_size": 100, "total_input_tokens": 0, "total_output_tokens": 0 } }))["inputTokens"], 0);
+        let real = read_meters(&json!({ "context_window": { "used_percentage": 15, "context_window_size": 1000000, "total_input_tokens": 59243 } }));
+        assert_eq!((real["context"].clone(), real["contextTokens"].clone()), (json!(5.9), json!(59243)));
     }
 
     fn file(dir: &TempDir, text: &str) -> PathBuf {
