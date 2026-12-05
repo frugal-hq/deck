@@ -139,7 +139,11 @@
     </header>
     <div id="handoff-bar" class="handoff__bar" aria-hidden="true" hidden><span></span></div>
     <textarea id="handoff-text" class="handoff__text" spellcheck="false" aria-label="Prompt for the new chat" data-i18n-aria-label="handoff.text.label"></textarea>
-    <textarea id="handoff-note" class="handoff__text handoff__note" placeholder="Add a note for the new chat. Typing pauses the countdown" aria-label="Note for the new chat" data-i18n-placeholder="handoff.note.placeholder" data-i18n-aria-label="handoff.note.label"></textarea>
+    <div class="handoff__extra">
+      <textarea id="handoff-note" class="handoff__text handoff__note" placeholder="Add a note for the new chat. Typing pauses the countdown" aria-label="Note for the new chat" data-i18n-placeholder="handoff.note.placeholder" data-i18n-aria-label="handoff.note.label"></textarea>
+      <button id="handoff-attach" class="btn btn--icon btn--ghost" type="button" data-tip="Attach files to the note. You can also paste or drop them" aria-label="Attach files" data-i18n-tip="handoff.attach.tip" data-i18n-aria-label="readout.attach.label"><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg></button>
+    </div>
+    <ul id="handoff-files" class="editor__files" aria-label="Attached files" data-i18n-aria-label="prompt.attachments" hidden></ul>
     <div class="handoff__actions">
       <button id="handoff-stop" class="btn btn--ghost" type="button"></button>
       <button id="handoff-save" class="btn" type="button" data-tip="Keep your changes and resume the countdown" hidden data-i18n-tip="handoff.save.tip" data-i18n="handoff.save.label">Save and wait</button>

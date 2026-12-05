@@ -396,6 +396,7 @@
   "error.whisper-cli-missing": "W pobranych plikach nie było whisper-cli.exe.",
   "error.workspace-rows-not-array": "wiersze obszarów roboczych muszą być tablicą",
   "error.writer-already-taken": "Obiekt zapisu jest już zajęty.",
+  "handoff.attach.tip": "Dołącz pliki do notatki. Możesz je też wkleić lub upuścić",
   "handoff.context.one": "Kontekst obejmuje {count} token.",
   "handoff.context.few": "Kontekst obejmuje {count} tokeny.",
   "handoff.context.many": "Kontekst obejmuje {count} tokenów.",

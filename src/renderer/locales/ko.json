@@ -369,6 +369,7 @@
   "error.whisper-cli-missing": "다운로드에 whisper-cli.exe가 없었습니다.",
   "error.workspace-rows-not-array": "workspace rows는 배열이어야 합니다.",
   "error.writer-already-taken": "라이터가 이미 사용 중입니다.",
+  "handoff.attach.tip": "메모에 파일을 첨부합니다. 붙여넣거나 끌어다 놓을 수도 있습니다",
   "handoff.context.other": "컨텍스트가 {count}토큰입니다.",
   "handoff.continue.label": "새 채팅에서 계속",
   "handoff.continue.tip": "같은 폴더와 계정에서 이 프롬프트로 새 채팅 시작",

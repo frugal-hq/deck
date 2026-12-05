@@ -369,6 +369,7 @@
   "error.whisper-cli-missing": "ダウンロードに whisper-cli.exe が含まれていませんでした。",
   "error.workspace-rows-not-array": "workspace の行は配列である必要があります",
   "error.writer-already-taken": "ライターはすでに取得されています。",
+  "handoff.attach.tip": "メモにファイルを添付します。貼り付けやドロップもできます",
   "handoff.context.other": "コンテキストは {count} トークンです。",
   "handoff.continue.label": "新しいチャットで続行",
   "handoff.continue.tip": "同じフォルダーとアカウントで、このプロンプトを使って新しいチャットを開始",

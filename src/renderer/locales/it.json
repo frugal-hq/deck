@@ -378,6 +378,7 @@
   "error.whisper-cli-missing": "whisper-cli.exe non era nel download.",
   "error.workspace-rows-not-array": "workspace rows deve essere un array",
   "error.writer-already-taken": "Lo scrittore è già in uso.",
+  "handoff.attach.tip": "Allega file alla nota. Puoi anche incollarli o trascinarli",
   "handoff.context.one": "Il contesto è di {count} token.",
   "handoff.context.other": "Il contesto è di {count} token.",
   "handoff.continue.label": "Continua in una nuova chat",

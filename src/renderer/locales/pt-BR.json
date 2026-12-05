@@ -378,6 +378,7 @@
   "error.whisper-cli-missing": "whisper-cli.exe não estava no download.",
   "error.workspace-rows-not-array": "as linhas do espaço de trabalho devem ser um array",
   "error.writer-already-taken": "O gravador já está ocupado.",
+  "handoff.attach.tip": "Anexar arquivos à nota. Você também pode colá-los ou soltá-los",
   "handoff.context.one": "O contexto é de {count} tokens.",
   "handoff.context.other": "O contexto é de {count} tokens.",
   "handoff.continue.label": "Continuar em chat novo",

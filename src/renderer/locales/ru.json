@@ -396,6 +396,7 @@
   "error.whisper-cli-missing": "В загрузке не было whisper-cli.exe.",
   "error.workspace-rows-not-array": "строки рабочих пространств должны быть массивом",
   "error.writer-already-taken": "Запись уже занята.",
+  "handoff.attach.tip": "Прикрепить файлы к заметке. Их также можно вставить или перетащить",
   "handoff.context.one": "Контекст: {count} токен.",
   "handoff.context.few": "Контекст: {count} токена.",
   "handoff.context.many": "Контекст: {count} токенов.",

@@ -378,6 +378,7 @@
   "error.whisper-cli-missing": "whisper-cli.exe zat niet in de download.",
   "error.workspace-rows-not-array": "workspace rows moeten een array zijn",
   "error.writer-already-taken": "De writer is al in gebruik.",
+  "handoff.attach.tip": "Bestanden aan de notitie toevoegen. Je kunt ze ook plakken of erop slepen",
   "handoff.context.one": "De context is {count} token.",
   "handoff.context.other": "De context is {count} tokens.",
   "handoff.continue.label": "Doorgaan in nieuwe chat",

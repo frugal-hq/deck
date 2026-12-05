@@ -378,6 +378,7 @@
   "error.whisper-cli-missing": "whisper-cli.exe war nicht im Download.",
   "error.workspace-rows-not-array": "workspace rows muss ein Array sein",
   "error.writer-already-taken": "Der Writer ist bereits belegt.",
+  "handoff.attach.tip": "Dateien an die Notiz anhängen. Du kannst sie auch einfügen oder hineinziehen",
   "handoff.context.one": "Der Kontext umfasst {count} Token.",
   "handoff.context.other": "Der Kontext umfasst {count} Token.",
   "handoff.continue.label": "In neuem Chat fortfahren",

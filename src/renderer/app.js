@@ -3054,6 +3054,60 @@ function releaseOutput(chat) {
   if (held?.length) chat.term.write(held.join(''), () => answerTrustPrompt(chat));
 }
 
+// One attached file as a chip, shared by the prompt editor and the handoff box.
+function attachItem(file, thumbs, onRemove) {
+  const item = node('li', 'attach');
+  item.dataset.tip = file;
+  // A file with no thumbnail keeps the paper clip.
+  const clip = icon('attach');
+  clip.classList.add('icon--sm');
+  if (!thumbs.has(file)) thumbs.set(file, deck.thumbnail(file));
+  thumbs.get(file).then((url) => {
+    if (url) clip.replaceWith(Object.assign(node('img', 'attach__thumb'), { alt: '', src: url }));
+  });
+  const name = folderName(file);
+  const remove = node('button', 'btn btn--icon btn--ghost attach__remove');
+  remove.type = 'button';
+  const cross = icon('x');
+  cross.classList.add('icon--sm');
+  remove.append(cross);
+  remove.setAttribute('aria-label', t('prompt.remove-file', { name }));
+  remove.onclick = onRemove;
+  item.append(clip, node('span', 'attach__name', name), remove);
+  return item;
+}
+
+// The paths of the files in a paste, or null for a paste of text.
+function pastedPaths(event) {
+  const list = [...event.clipboardData.files];
+  if (!list.length || event.clipboardData.getData('text/plain')) return null;
+  event.preventDefault();
+  // A screenshot has no path, so the Deck saves it to a file Claude Code can read.
+  return Promise.all(list.map(async (file) => deck.pathForFile(file) || deck.savePasted(new Uint8Array(await file.arrayBuffer()), file.type)))
+    .then((paths) => paths.filter(Boolean));
+}
+
+// A box inside the stage takes its own drops: the stage's drop would paste the files into the terminal.
+function acceptDrop(box, add, accepts = () => true) {
+  box.addEventListener('dragover', (event) => {
+    if (!accepts() || !event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+    box.classList.add('is-drop');
+  });
+  box.addEventListener('dragleave', (event) => {
+    if (!box.contains(event.relatedTarget)) box.classList.remove('is-drop');
+  });
+  box.addEventListener('drop', (event) => {
+    box.classList.remove('is-drop');
+    if (!accepts() || !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    add([...event.dataTransfer.files].map((file) => deck.pathForFile(file)).filter(Boolean));
+  });
+}
+
 // Claude Code opens $VISUAL on a Ctrl+G prompt file; the Deck shows it here instead of an OS editor.
 // The response stays open until Save ends it, so the panel replaces itself when Claude opens again.
 function promptPanel(chat, text) {
@@ -3068,34 +3122,14 @@ function promptPanel(chat, text) {
   const files = node('ul', 'editor__files');
   files.setAttribute('aria-label', t('prompt.attachments'));
   const thumbs = new Map();
-  const fileItem = (file) => {
-    const item = node('li', 'attach');
-    item.dataset.tip = file;
-    // A file with no thumbnail keeps the paper clip.
-    const clip = icon('attach');
-    clip.classList.add('icon--sm');
-    if (!thumbs.has(file)) thumbs.set(file, deck.thumbnail(file));
-    thumbs.get(file).then((url) => {
-      if (url) clip.replaceWith(Object.assign(node('img', 'attach__thumb'), { alt: '', src: url }));
-    });
-    const name = folderName(file);
-    const remove = node('button', 'btn btn--icon btn--ghost attach__remove');
-    remove.type = 'button';
-    const cross = icon('x');
-    cross.classList.add('icon--sm');
-    remove.append(cross);
-    remove.setAttribute('aria-label', t('prompt.remove-file', { name }));
-    remove.onclick = () => {
-      const mention = mentionOf(file);
-      const start = area.value.indexOf(mention);
-      if (start < 0) return;
-      area.focus();
-      area.setSelectionRange(start, start + mention.length + (area.value[start + mention.length] === ' ' ? 1 : 0));
-      document.execCommand('delete');
-    };
-    item.append(clip, node('span', 'attach__name', name), remove);
-    return item;
-  };
+  const fileItem = (file) => attachItem(file, thumbs, () => {
+    const mention = mentionOf(file);
+    const start = area.value.indexOf(mention);
+    if (start < 0) return;
+    area.focus();
+    area.setSelectionRange(start, start + mention.length + (area.value[start + mention.length] === ' ' ? 1 : 0));
+    document.execCommand('delete');
+  });
   const drawFiles = () => {
     const paths = [...new Set([...area.value.matchAll(MENTION)].map((match) => match[1]))];
     files.hidden = !paths.length;
@@ -3108,31 +3142,10 @@ function promptPanel(chat, text) {
   };
   area.addEventListener('input', drawFiles);
   area.addEventListener('paste', async (event) => {
-    const list = [...event.clipboardData.files];
-    if (!list.length || event.clipboardData.getData('text/plain')) return;
-    event.preventDefault();
-    // A screenshot has no path, so the Deck saves it to a file Claude Code can read.
-    const paths = await Promise.all(list.map(async (file) => deck.pathForFile(file) || deck.savePasted(new Uint8Array(await file.arrayBuffer()), file.type)));
-    insertFiles(paths.filter(Boolean));
+    const paths = pastedPaths(event);
+    if (paths) insertFiles(await paths);
   });
-  // The panel sits inside the stage, whose own drop would paste the files into the terminal.
-  form.addEventListener('dragover', (event) => {
-    if (!event.dataTransfer.types.includes('Files')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = 'copy';
-    form.classList.add('is-drop');
-  });
-  form.addEventListener('dragleave', (event) => {
-    if (!form.contains(event.relatedTarget)) form.classList.remove('is-drop');
-  });
-  form.addEventListener('drop', (event) => {
-    form.classList.remove('is-drop');
-    if (!event.dataTransfer.files.length) return;
-    event.preventDefault();
-    event.stopPropagation();
-    insertFiles([...event.dataTransfer.files].map((file) => deck.pathForFile(file)).filter(Boolean));
-  });
+  acceptDrop(form, insertFiles);
   const actions = node('div', 'editor__foot');
   const mic = node('button', 'btn btn--icon btn--ghost editor__mic');
   mic.type = 'button';
@@ -3752,8 +3765,9 @@ function drawHandoff() {
   const text = $('handoff-text');
   if (document.activeElement !== text) text.value = handoff.prompt;
   const note = $('handoff-note');
-  note.hidden = !handoffNotes();
+  note.parentElement.hidden = !handoffNotes();
   if (document.activeElement !== note) note.value = handoff.note;
+  drawHandoffFiles(handoffNotes() ? handoff.files : []);
   const size = tp('handoff.context', handoff.tokens, { count: compact.format(handoff.tokens) });
   const counting = handoff.timer || handoff.paused;
   $('handoff-status').textContent = handoff.timer ? tp('handoff.countdown', Math.max(handoff.left, 0), { size }) : handoff.paused ? t('handoff.paused', { size }) : size;
@@ -3768,12 +3782,38 @@ function drawHandoff() {
   if (counting) bar.style.setProperty('--handoff-left', Math.max(handoff.left - 1, 0) / (handoff.total || 1));
 }
 
+function drawHandoffFiles(files) {
+  const list = $('handoff-files');
+  list.hidden = !files.length;
+  const key = JSON.stringify(files);
+  if (list.dataset.files === key) return; // The countdown redraws every second; the chips stay as they are.
+  list.dataset.files = key;
+  const thumbs = new Map();
+  list.replaceChildren(...files.map((file) => attachItem(file, thumbs, () => {
+    const handoff = chats.get(activeId)?.handoff;
+    if (!handoff) return;
+    pauseCountdown();
+    handoff.files = handoff.files.filter((other) => other !== file);
+    drawHandoff();
+    $('handoff-note').focus();
+  })));
+}
+
+// The handoff is the one the files were meant for: a file dialog or a paste can end after another replaced it.
+function addHandoffFiles(handoff, paths) {
+  if (!handoff || !paths.length) return;
+  handoff.files = [...new Set([...handoff.files, ...paths])];
+  drawHandoff();
+}
+
 async function continueHandoff(chat) {
   stopCountdown(chat);
   if (chat.handoff.starting) return;
   chat.handoff.starting = true;
   const { note, instant } = chat.handoff;
-  const prompt = note.trim() ? t('handoff.prompt-note', { prompt: chat.handoff.prompt.trimEnd(), note: note.trim() }) : chat.handoff.prompt;
+  // The new chat gets its prompt as an argument, not a paste, so files go as the prompt editor's @"path" mentions.
+  const extra = [note.trim(), ...chat.handoff.files.map(mentionOf)].filter(Boolean).join(' ');
+  const prompt = extra ? t('handoff.prompt-note', { prompt: chat.handoff.prompt.trimEnd(), note: extra }) : chat.handoff.prompt;
   const mode = handoffMode();
   const id = crypto.randomUUID();
   // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
@@ -3822,7 +3862,7 @@ function offerHandoff(id, { prompt, tokens }) {
   const delay = handoffDelay();
   const auto = handoffAuto() && tokens >= HANDOFF_AUTO_TOKENS;
   deck.debugLog('handoff', `${id}: ${tokens} tokens, auto ${auto} (setting ${handoffAuto()}, from ${HANDOFF_AUTO_TOKENS}), delay ${delay} s, on screen ${activeId === id}`);
-  chat.handoff = { prompt, note: '', tokens, left: delay, total: delay, timer: null, paused: false, instant: auto && delay === 0 };
+  chat.handoff = { prompt, note: '', files: [], tokens, left: delay, total: delay, timer: null, paused: false, instant: auto && delay === 0 };
   if (auto && delay === 0 && activeId === id) {
     continueHandoff(chat);
     return;
@@ -3841,6 +3881,23 @@ $('handoff-note').addEventListener('input', (event) => {
   const chat = chats.get(activeId);
   if (chat?.handoff) chat.handoff.note = event.target.value;
 });
+$('handoff-attach').onclick = () => {
+  const handoff = chats.get(activeId)?.handoff;
+  if (!handoff) return;
+  pauseCountdown(); // Before the file dialog, so the count cannot end behind it.
+  deck.pickFiles().then((files) => addHandoffFiles(handoff, files));
+};
+$('handoff-note').addEventListener('paste', async (event) => {
+  const handoff = chats.get(activeId)?.handoff;
+  const paths = pastedPaths(event);
+  if (!paths) return;
+  pauseCountdown();
+  addHandoffFiles(handoff, await paths);
+});
+acceptDrop($('handoff'), (paths) => {
+  pauseCountdown();
+  addHandoffFiles(chats.get(activeId)?.handoff, paths);
+}, () => handoffNotes() && Boolean(chats.get(activeId)?.handoff));
 $('handoff-stop').onclick = () => {
   const chat = chats.get(activeId);
   if (!chat?.handoff) return;

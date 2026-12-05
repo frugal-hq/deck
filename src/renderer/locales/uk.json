@@ -366,6 +366,7 @@
   "error.whisper-cli-missing": "У завантаженні немає whisper-cli.exe.",
   "error.workspace-rows-not-array": "Рядки робочих областей мають бути масивом",
   "error.writer-already-taken": "Потік запису вже зайнято.",
+  "handoff.attach.tip": "Прикріпити файли до нотатки. Їх також можна вставити або перетягнути",
   "handoff.context.one": "Обсяг контексту — {count} токен.",
   "error.chat-closed-before-start": "Чат було закрито до початку.",
   "error.claude-busy-switch": "Claude працює. Перемкніть обліковий запис, коли він буде вільним.",

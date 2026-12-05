@@ -369,6 +369,7 @@
   "error.whisper-cli-missing": "下载内容中没有 whisper-cli.exe。",
   "error.workspace-rows-not-array": "workspace rows 必须是数组",
   "error.writer-already-taken": "写入器已被占用。",
+  "handoff.attach.tip": "将文件附加到备注。也可以粘贴或拖放文件",
   "handoff.context.other": "上下文为 {count} 个令牌。",
   "handoff.continue.label": "在新聊天中继续",
   "handoff.continue.tip": "在相同文件夹和账户下以该提示开始新聊天",

@@ -378,6 +378,7 @@
   "error.whisper-cli-missing": "whisper-cli.exe n'était pas dans le téléchargement.",
   "error.workspace-rows-not-array": "les lignes d'espace de travail doivent être un tableau",
   "error.writer-already-taken": "Le rédacteur est déjà pris.",
+  "handoff.attach.tip": "Joindre des fichiers à la note. Vous pouvez aussi les coller ou les déposer",
   "handoff.context.one": "Le contexte fait {count} jetons.",
   "handoff.context.other": "Le contexte fait {count} jetons.",
   "handoff.continue.label": "Continuer dans un nouveau chat",
