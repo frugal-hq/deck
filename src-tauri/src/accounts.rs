@@ -397,6 +397,7 @@ impl Accounts {
             let email = string(&list[i]["email"]).to_lowercase();
             list[i]["sameLogin"] = json!(list.iter().enumerate().filter(|(j, a)| *j != i && !email.is_empty() && string(&a["email"]).to_lowercase() == email).map(|(_, a)| a["name"].clone()).collect::<Vec<_>>());
         }
+        let shared = shared_plans(&self.home);
         let others: Vec<Value> = self.frugal_accounts().iter().filter(|e| e["kind"] != "claude" && e["enabled"] != false && e["id"].is_string()).map(|e| {
             let id = string(&e["id"]);
             json!({"id": id, "name": coalesce(&s["labels"][id], json!(id.strip_prefix("oc-").unwrap_or(id))),
@@ -409,7 +410,18 @@ impl Accounts {
                 "benchReason": e["bench_reason"].clone(),
                 "usedToday": if e["day"] == local_day(at) && e["used"].is_number() { e["used"].clone() } else { json!(0) },
                 "limits": if e["kind"] == "codex" { codex_limits(&self.codex_home) } else { Value::Null },
-                "plan": if e["kind"] == "codex" { codex_plan(&self.codex_home) } else { Value::Null },
+                "plan": match e["kind"].as_str() {
+                    Some("codex") => codex_plan(&self.codex_home),
+                    Some("grok") => {
+                        let home = e["home"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from)
+                            .or_else(|| std::env::var_os("GROK_HOME").filter(|s| !s.is_empty()).map(PathBuf::from))
+                            .unwrap_or_else(|| self.home.join(".grok"));
+                        grok_plan(&home)
+                    }
+                    Some("antigravity" | "api") => shared[id]["label"].as_str().map_or(Value::Null, |label| json!(label)),
+                    _ => Value::Null,
+                },
+                "planSource": shared[id]["source"].clone(),
                 "caps": account_caps(id, &s), "capsApply": self.caps_apply(id)})
         }).collect();
         json!({"primary": self.primary()["id"], "accounts": list, "others": others})
@@ -661,6 +673,18 @@ fn codex_plan(home: &Path) -> Value {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
     plan_name(claims["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str().unwrap_or_default(), "")
 }
+
+fn grok_plan(home: &Path) -> Value {
+    let cache = read_json(&home.join("settings_cache.json"), Value::Null);
+    let payload = cache["payload"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_default();
+    let settings = &payload["settings"];
+    settings["subscription_tier_display"].as_str().filter(|s| !s.is_empty())
+        .or_else(|| settings["subscription_tier"].as_str().filter(|s| !s.is_empty()))
+        .map_or(Value::Null, |tier| json!(tier))
+}
+
+// Plans the frugal plugin found for accounts whose sign-in names none, by account id; empty when missing or malformed.
+fn shared_plans(home: &Path) -> Value { read_json(&home.join(".frugal/plans.json"), json!({})) }
 
 pub fn ensure_onboarded(dir: &Path) -> Result<()> {
     let file = dir.join(".claude.json");
@@ -2067,5 +2091,47 @@ openrouter/meta/llama:free
         fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY":"k","tokens":null}"#).unwrap();
         assert_eq!(codex_plan(&dir), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn grok_plan_reads_settings_cache() {
+        let temp = TempDir::new();
+        let mut accounts = temp.accounts();
+        let home = temp.0.join("grok-profile");
+        let cache = home.join("settings_cache.json");
+        write_json(&accounts.frugal_file(), &json!({"accounts": [{"id": "grok", "kind": "grok", "home": home}]})).unwrap();
+        assert_eq!(grok_plan(&home), Value::Null);
+
+        write_json(&cache, &json!({"payload": r#"{"settings":{"subscription_tier_display":"Free","subscription_tier":"free"}}"#})).unwrap();
+        assert_eq!(grok_plan(&home), json!("Free"));
+        assert_eq!(accounts.snapshot(0.0)["others"][0]["plan"], json!("Free"));
+
+        write_json(&cache, &json!({"payload": r#"{"settings":{"subscription_tier_display":"SuperGrok"}}"#})).unwrap();
+        assert_eq!(accounts.snapshot(0.0)["others"][0]["plan"], json!("SuperGrok"));
+
+        write_json(&cache, &json!({"payload": r#"{"settings":{"subscription_tier":"supergrok"}}"#})).unwrap();
+        assert_eq!(grok_plan(&home), json!("supergrok"));
+        write_json(&cache, &json!({"payload": "invalid JSON"})).unwrap();
+        assert_eq!(grok_plan(&home), Value::Null);
+    }
+
+    #[test]
+    fn shared_plans_reach_antigravity_and_api_accounts() {
+        let temp = TempDir::new();
+        let mut accounts = temp.accounts();
+        let file = temp.0.join(".frugal/plans.json");
+        write_json(&accounts.frugal_file(), &json!({"accounts": [{"id": "gem", "kind": "api"}, {"id": "agy", "kind": "antigravity"}]})).unwrap();
+        assert_eq!(shared_plans(&temp.0), json!({}));
+        assert_eq!(accounts.snapshot(0.0)["others"][0]["plan"], Value::Null);
+
+        write_json(&file, &json!({"gem": {"tier": "free", "label": "Free tier", "source": "google-429", "checked": 1}, "agy": {"tier": "paid", "label": "Paid"}})).unwrap();
+        let plans = shared_plans(&temp.0);
+        assert_eq!((&plans["gem"]["label"], &plans["gem"]["tier"], &plans["gem"]["source"]), (&json!("Free tier"), &json!("free"), &json!("google-429")));
+        let others = accounts.snapshot(0.0)["others"].clone();
+        assert_eq!((&others[0]["plan"], &others[0]["planSource"], &others[1]["plan"]), (&json!("Free tier"), &json!("google-429"), &json!("Paid")));
+
+        fs::write(&file, "{broken").unwrap();
+        assert_eq!(shared_plans(&temp.0), json!({}));
+        assert_eq!(accounts.snapshot(0.0)["others"][0]["plan"], Value::Null);
     }
 }

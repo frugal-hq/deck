@@ -80,6 +80,7 @@
   "account.no-reading.signed-out": "Aucune lecture pour l'instant. Connectez-vous à ce compte pour obtenir une lecture.",
   "account.paid.label": "La facturation ou un forfait Google payant est actif",
   "account.primary": "Principal",
+  "account.plan.google-429": "Cette clé a atteint le quota de l’offre gratuite, elle est donc passée en gratuit.",
   "account.progress.label": "Progression de la configuration du compte",
   "account.read-ago": "Lu il y a {duration}",
   "account.remove.action": "Retirer le compte",

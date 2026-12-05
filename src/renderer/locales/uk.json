@@ -82,6 +82,7 @@
   "account.no-reading.signed-out": "Даних ще немає. Увійдіть до цього облікового запису, щоб отримати дані.",
   "account.paid.label": "Увімкнено оплату або платний тариф Google",
   "account.primary": "Основний",
+  "account.plan.google-429": "Цей ключ вичерпав квоту безкоштовного рівня, тому його переведено на безкоштовний.",
   "account.progress.label": "Перебіг налаштування облікового запису",
   "account.read-ago": "Зчитано {duration} тому",
   "account.remove.action": "Прибрати обліковий запис",

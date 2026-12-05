@@ -80,6 +80,7 @@
   "account.no-reading.signed-out": "Noch keine Messung. Melde dich bei diesem Konto an, um eine zu erhalten.",
   "account.paid.label": "Abrechnung oder ein bezahlter Google-Tarif ist aktiv",
   "account.primary": "Primär",
+  "account.plan.google-429": "Dieser Schlüssel hat das Kontingent der kostenlosen Stufe erreicht und wurde deshalb auf kostenlos umgestellt.",
   "account.progress.label": "Fortschritt der Kontoeinrichtung",
   "account.read-ago": "Vor {duration} gelesen",
   "account.remove.action": "Konto entfernen",

@@ -82,6 +82,7 @@
   "account.no-reading.signed-out": "Данных пока нет. Войдите в этот аккаунт, чтобы получить их.",
   "account.paid.label": "Включена оплата или платный тариф Google",
   "account.primary": "Основной",
+  "account.plan.google-429": "Этот ключ исчерпал квоту бесплатного уровня, поэтому переведён на бесплатный.",
   "account.progress.label": "Ход настройки аккаунта",
   "account.read-ago": "Получено {duration} назад",
   "account.remove.action": "Убрать аккаунт",

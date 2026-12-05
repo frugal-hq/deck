@@ -80,6 +80,7 @@
   "account.no-reading.signed-out": "Aún sin lectura. Inicia sesión en esta cuenta para obtener una lectura.",
   "account.paid.label": "La facturación o un plan de pago de Google está activo",
   "account.primary": "Principal",
+  "account.plan.google-429": "Esta clave alcanzó la cuota del nivel gratuito, así que se cambió a gratis.",
   "account.progress.label": "Progreso de configuración de la cuenta",
   "account.read-ago": "Leído hace {duration}",
   "account.remove.action": "Quitar cuenta",

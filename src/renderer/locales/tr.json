@@ -80,6 +80,7 @@
   "account.no-reading.signed-out": "Henüz okuma yok. Okuma almak için bu hesapta oturum açın.",
   "account.paid.label": "Faturalandırma veya ücretli bir Google planı açık",
   "account.primary": "Birincil",
+  "account.plan.google-429": "Bu anahtar ücretsiz katman kotasına ulaştığı için ücretsiz olarak değiştirildi.",
   "account.progress.label": "Hesap kurulum ilerlemesi",
   "account.read-ago": "{duration} önce okundu",
   "account.remove.action": "Hesabı kaldır",

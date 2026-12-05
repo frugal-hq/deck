@@ -79,6 +79,7 @@
   "account.no-reading.signed-out": "아직 측정값이 없습니다. 측정값을 가져오려면 이 계정에 로그인하십시오.",
   "account.paid.label": "결제 또는 Google 유료 요금제가 켜져 있음",
   "account.primary": "기본",
+  "account.plan.google-429": "이 키는 무료 등급 할당량에 도달하여 무료로 전환되었습니다.",
   "account.progress.label": "계정 설정 진행률",
   "account.read-ago": "{duration} 전에 확인",
   "account.remove.action": "계정 제거",

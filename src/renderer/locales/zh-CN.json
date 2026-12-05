@@ -79,6 +79,7 @@
   "account.no-reading.signed-out": "暂无读取。登录此账户以获取读取。",
   "account.paid.label": "已开启结算或 Google 付费方案",
   "account.primary": "主要",
+  "account.plan.google-429": "此密钥已达到免费层配额，因此已切换为免费。",
   "account.progress.label": "账户设置进度",
   "account.read-ago": "{duration} 前读取",
   "account.remove.action": "移除账户",

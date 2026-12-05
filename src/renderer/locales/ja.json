@@ -79,6 +79,7 @@
   "account.no-reading.signed-out": "まだ測定値がありません。このアカウントにサインインすると測定値が取得できます。",
   "account.paid.label": "課金または Google の有料プランが有効",
   "account.primary": "プライマリ",
+  "account.plan.google-429": "このキーは無料枠の上限に達したため、無料に切り替えられました。",
   "account.progress.label": "アカウント設定の進行状況",
   "account.read-ago": "{duration}前に読み取り",
   "account.remove.action": "アカウントを外す",

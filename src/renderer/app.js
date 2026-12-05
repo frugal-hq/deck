@@ -1056,6 +1056,7 @@ function accountRow(account, claude) {
   const sub = account.sameLogin?.length
     ? node('span', 'ent__sub is-warn', t('account.same-sign-in', { names: account.sameLogin.join(', ') }))
     : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(kind), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
+  if (account.plan && account.planSource === 'google-429') sub.dataset.tip = t('account.plan.google-429');
   const text = node('div', 'ent__text');
   text.append(name, sub);
   const [tone, label, stateTip] = accountStatus(account, supported, defaultGone);

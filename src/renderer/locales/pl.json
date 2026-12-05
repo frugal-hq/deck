@@ -82,6 +82,7 @@
   "account.no-reading.signed-out": "Brak odczytu. Zaloguj się na to konto, aby uzyskać odczyt.",
   "account.paid.label": "Rozliczenia lub płatny plan Google są włączone",
   "account.primary": "Główne",
+  "account.plan.google-429": "Ten klucz wyczerpał limit darmowego poziomu, więc został przełączony na darmowy.",
   "account.progress.label": "Postęp konfiguracji konta",
   "account.read-ago": "Odczyt sprzed {duration}",
   "account.remove.action": "Odłącz konto",
