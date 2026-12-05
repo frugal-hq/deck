@@ -8,6 +8,7 @@ import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage } from './i18n.mjs';
 import { initTooltips, tooltipPlacement } from './tips.mjs';
+import { createSummaries, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -187,7 +188,7 @@ function render() {
     drawChat(chat);
     chat.tab ??= $('tabs').appendChild(tabElement(chat));
     const [open, close] = chat.tab.children;
-    open.querySelector('.tab__label').textContent = chat.name;
+    open.querySelector('.tab__label').textContent = summaries.view('tabs', chat.name);
     open.dataset.tip = [chat.name, [chat.cwd, STATUS_LABEL[chat.status]].filter(Boolean).join(' \u00b7 ')].join('\n');
     open.setAttribute('aria-label', chat.name);
     if (chat.id === activeId) open.setAttribute('aria-current', 'true');
@@ -203,7 +204,7 @@ function render() {
   syncInfoPanel();
   const notice = chat?.error ?? (chat?.pluginRefresh ? t('update.restart.when-idle') : '');
   $('notice').hidden = !notice;
-  $('notice').textContent = notice;
+  bindSummary($('notice'), 'errors', notice);
   drawHandoff();
   $('mcp-servers').disabled = !chat;
   $('path').disabled = !chat;
@@ -212,6 +213,16 @@ function render() {
   drawMeters();
 }
 
+// Summaries: a summarized title keeps the original in its tip, a summarized detail gets a link to it.
+const summaries = createSummaries({
+  storage: localStorage,
+  lookup: (items) => window.__TAURI__.core.invoke('summary_lookup', { items }),
+  make: (text, mode) => window.__TAURI__.core.invoke('summary_make', { text, mode }),
+  onChange: () => drawSummaries(),
+});
+const shownInFull = new Set(); // The details the person opened with "Show original".
+const boundSummaries = new Map(); // Elements outside the redrawn lists.
+let summaryRedraw = 0;
 let accountState = { primary: null, accounts: [], others: [] };
 let accountsLoading = null;
 let accountsError = '';
@@ -309,7 +320,9 @@ function accountName(account, details) {
 }
 
 function report(result) {
-  if (result?.error) ask({ title: t('clean.col.account'), text: result.error, action: t('common.close'), run: () => {} });
+  if (!result?.error) return;
+  ask({ title: t('clean.col.account'), text: result.error, action: t('common.close'), run: () => {} });
+  bindSummary($('ask-text'), 'errors', result.error);
 }
 
 // Voice: the dock's mic records here, whisper.cpp transcribes in the main process, and the text lands at the cursor unsent.
@@ -323,9 +336,11 @@ const allowsMic = () => localStorage.getItem('allowMic') !== 'false';
 const allowsClipboard = () => localStorage.getItem('allowClipboard') !== 'false';
 const applyPermissions = () => deck.setPermissions(allowsMic(), allowsClipboard());
 applyPermissions();
-// tokens.css derives every accent shade from --accent-hue, so a new hue repaints the app at once; terminals keep their own copy.
+// tokens.css derives every accent shade from --accent-hue, --accent-l and --accent-c, so a new color repaints the app at once;
+// terminals keep their own copy. Each entry is [name, hue, lightness, chroma]; the hue is what is saved, so it must be unique.
 const ACCENTS = [
   [t('settings.appearance.accent.rose'), 12.5],
+  [t('settings.appearance.accent.deep-red'), 25, '70%', 0.18],
   [t('settings.appearance.accent.red'), 35],
   [t('settings.appearance.accent.orange'), 57.5],
   [t('settings.appearance.accent.yellow'), 80],
@@ -337,14 +352,21 @@ const ACCENTS = [
   [t('settings.appearance.accent.cyan'), 215],
   [t('settings.appearance.accent.sky'), 237.5],
   [t('settings.appearance.accent.blue'), 260],
+  [t('settings.appearance.accent.deep-indigo'), 270, '68%', 0.17],
   [t('settings.appearance.accent.indigo'), 282.5],
   [t('settings.appearance.accent.violet'), 305],
   [t('settings.appearance.accent.magenta'), 327.5],
+  [t('settings.appearance.accent.deep-magenta'), 335, '70%', 0.22],
   [t('settings.appearance.accent.pink'), 350],
+  [t('settings.appearance.accent.slate'), 250, '76%', 0.025],
 ];
-const accentHue = () => ACCENTS.find(([, hue]) => String(hue) === localStorage.getItem('accentHue'))?.[1] ?? 80;
+const savedAccent = () => ACCENTS.find(([, hue]) => String(hue) === localStorage.getItem('accentHue'));
+const accentHue = () => savedAccent()?.[1] ?? 80;
 const applyAccent = () => {
-  document.documentElement.style.setProperty('--accent-hue', accentHue());
+  const [, hue = 80, lightness = '82%', chroma = 0.15] = savedAccent() ?? [];
+  document.documentElement.style.setProperty('--accent-hue', hue);
+  document.documentElement.style.setProperty('--accent-l', lightness);
+  document.documentElement.style.setProperty('--accent-c', chroma);
   for (const chat of chats.values()) chat.term.options.theme = { ...chat.term.options.theme, selectionBackground: token('--color-accent-soft') };
 };
 applyAccent();
@@ -1666,6 +1688,17 @@ try {
 } catch {}
 let infoElapsedClock = 0;
 let infoAgentsClock = 0;
+let infoRefresh;
+// Settings > Chats > Refresh chat details, in ms. 'live' reads every second.
+const DETAILS_REFRESH = { live: 1000, 2: 2000, 5: 5000, 10: 10000, 30: 30000 };
+const detailsRefresh = () => {
+  const saved = localStorage.getItem('detailsRefresh');
+  return Object.hasOwn(DETAILS_REFRESH, saved) ? saved : '5';
+};
+function startInfoClock() {
+  clearInterval(infoAgentsClock);
+  infoAgentsClock = setInterval(infoRefresh, DETAILS_REFRESH[detailsRefresh()]);
+}
 let infoChatId = null;
 let infoGeneration = 0;
 
@@ -1710,7 +1743,11 @@ function drawInfo(chat) {
 ${t('chat.link.linked-tip')}` : t('chat.link.tip'), linkChat),
     sessionCount >= 2 && infoLink('topic', t('info.sessions'), String(sessionCount), t('info.sessions.tip'), showChatHistory),
   ].filter(Boolean);
-  $('info-details').replaceChildren(...rows.filter(([, , value]) => value != null && value !== '').flatMap((row) => infoRow(...row)), ...links.flat());
+  // The kept rows' buttons act on the chat they were built for.
+  const details = $('info-details');
+  if (details.owner !== chat) details.replaceChildren();
+  details.owner = chat;
+  patchChildren(details, [...rows.filter(([, , value]) => value != null && value !== '').flatMap((row) => infoRow(...row)), ...links.flat()]);
   const sessionId = $('info-session');
   if (sessionId) sessionId.dataset.tip = chat.id;
 }
@@ -1807,6 +1844,156 @@ let cardPinned = false;
 let cardTimer = 0;
 const rowControl = (row) => (row.matches('button') ? row : row.querySelector('button'));
 
+function summaryTitle(element, item, original) {
+  const shown = summaries.view(item, original);
+  element.textContent = shown;
+  if (shown !== original) element.dataset.tip = original;
+  else delete element.dataset.tip;
+}
+
+function originalButton(open, toggle) {
+  const button = node('button', 'fail__orig', t(open ? 'summary.show-summary' : 'summary.show-original'));
+  button.type = 'button';
+  button.dataset.tip = t(open ? 'summary.show-summary.tip' : 'summary.show-original.tip');
+  button.onclick = (event) => {
+    event.stopPropagation(); // The redraw detaches the button, which would read as a click outside the card.
+    toggle();
+  };
+  return button;
+}
+
+// The link inside the open card; its key names the box it opens.
+function originalLink(key) {
+  const button = originalButton(shownInFull.has(key), () => {
+    if (!shownInFull.delete(key)) shownInFull.add(key);
+    if (!cardRow) return;
+    drawCard();
+    placeCard();
+    card.querySelector(`[data-act="${CSS.escape(key)}"]`)?.focus();
+  });
+  button.dataset.act = key;
+  // Part of the markup, so a redraw never keeps a link bound to another box.
+  button.dataset.open = shownInFull.has(key);
+  return button;
+}
+
+function summaryBlock({ outItem, outKey, outLabel, out }) {
+  const short = summaries.view(outItem, out);
+  const block = cardBlock(outLabel, shownInFull.has(outKey) ? out : short);
+  if (short !== out) block.append(originalLink(outKey));
+  return block;
+}
+
+function bindSummary(element, item, original) {
+  const bound = boundSummaries.get(element);
+  const open = bound?.original === original && bound.open;
+  boundSummaries.set(element, { item, original, open });
+  drawBound(element);
+}
+
+function drawBound(element) {
+  const bound = boundSummaries.get(element);
+  // Something else wrote here since: the element is no longer ours.
+  if (bound.drawn !== undefined && element.textContent !== bound.drawn) return void boundSummaries.delete(element);
+  const short = summaries.view(bound.item, bound.original);
+  element.textContent = bound.open ? bound.original : short;
+  if (short !== bound.original) {
+    element.append(' ', originalButton(bound.open, () => {
+      bound.open = !bound.open;
+      drawBound(element);
+      element.querySelector('button')?.focus();
+    }));
+  }
+  bound.drawn = element.textContent;
+}
+
+// Summaries finish one by one; one redraw covers those that land together.
+function drawSummaries() {
+  clearTimeout(summaryRedraw);
+  summaryRedraw = setTimeout(() => {
+    for (const chat of chats.values()) {
+      const label = chat.tab?.querySelector('.tab__label');
+      if (label) label.textContent = summaries.view('tabs', chat.name);
+    }
+    // The Tasks list in Settings is drawn once, so its titles change in place.
+    for (const row of $('tasks-list').querySelectorAll('[data-card]')) summaryTitle(row.querySelector('.act__t'), ...row.summary);
+    drawSubagents(infoTasks, infoCommands);
+    drawCommands(infoCommands);
+    for (const element of [...boundSummaries.keys()]) drawBound(element);
+    if (cardRow?.isConnected) {
+      drawCard();
+      placeCard();
+    }
+  }, 50);
+}
+
+// The [item, text] pairs the open chats show now, for the token estimate.
+async function openChatTexts() {
+  const pairs = [];
+  await Promise.all([...chats.values()].map(async (chat) => {
+    pairs.push(['tabs', chat.name]);
+    if (chat.login) return;
+    const [tasks, commands] = await Promise.all([deck.subagents(chat.id, chat.cwd), deck.commands(chat.id, chat.cwd)]).catch(() => [[], []]);
+    for (const task of tasks.slice(-20)) {
+      const delegate = !/:agent-[^:]+\.jsonl$/.test(task.key) && task.kind !== 'run';
+      pairs.push([taskItem(task, delegate), task.check ? commandTitle(task.check) : task.description || task.name]);
+      for (const f of task.failures ?? []) pairs.push([f.cause === 'account' ? 'errors' : 'failures', f.reason]);
+      pairs.push(['results', task.result]);
+    }
+    for (const command of commands.slice(-20)) pairs.push([commandItem(command), command.description || commandTitle(command.command)]);
+  }));
+  return pairs;
+}
+
+function syncSummarySettings() {
+  const on = summaries.enabled();
+  $('settings-summaries').checked = on;
+  for (const [item] of SUMMARY_ITEMS) {
+    for (const radio of document.getElementsByName(`summary-${item}`)) {
+      radio.checked = radio.value === summaries.mode(item);
+      radio.disabled = !on;
+    }
+  }
+}
+
+function setSummaries(on) {
+  localStorage.setItem('summaries', on);
+  syncSummarySettings();
+  summaries.reset();
+}
+
+$('settings-summaries').onchange = async (event) => {
+  const toggle = event.target;
+  if (!toggle.checked) return setSummaries(false);
+  if (chats.size) {
+    toggle.disabled = true;
+    // A failed count still asks, with what the tabs alone would cost.
+    const count = await openChatTexts().then((pairs) => summaries.pending(pairs)).catch(() => chats.size);
+    toggle.disabled = false;
+    const tokens = (count * TOKENS_PER_TEXT).toLocaleString(currentLanguage());
+    if (count && !await askConfirm(t('summary.confirm.title'), tp('summary.confirm.text', chats.size, { tokens }), t('summary.confirm.action'))) {
+      toggle.checked = false;
+      return;
+    }
+  }
+  setSummaries(true);
+};
+for (const [item] of SUMMARY_ITEMS) {
+  for (const radio of document.getElementsByName(`summary-${item}`)) {
+    radio.onchange = () => {
+      localStorage.setItem(`summary.${item}`, radio.value);
+      summaries.reset();
+    };
+  }
+}
+syncSummarySettings();
+$('summary-example-original').onclick = (event) => {
+  const open = event.target.getAttribute('aria-pressed') !== 'true';
+  event.target.setAttribute('aria-pressed', open);
+  event.target.textContent = t(open ? 'summary.show-summary' : 'summary.show-original');
+  $('summary-example-text').textContent = t(open ? 'summary.example.original' : 'summary.example.short');
+};
+
 function cardBlock(label, text) {
   const block = node('div');
   block.append(node('div', 'card__label', label), node('pre', '', text));
@@ -1818,6 +2005,7 @@ function copyFromCard(text) {
     () => {
       button.textContent = t('info.card.copied');
       button.disabled = true;
+      delete button.parentElement.markup; // The next redraw brings the button back.
     },
     (error) => {
       deck.debugLog('ui', `copy failed: ${error}`);
@@ -1834,10 +2022,18 @@ function cardButton(act, label, run, tone) {
   return button;
 }
 
+// A refresh redraws the open card: unchanged parts stay as they are and every box keeps its scroll position.
 function drawCard() {
   const data = cardRow.card();
+  if (card.dataset.row !== cardRow.dataset.card) card.replaceChildren();
+  card.dataset.row = cardRow.dataset.card;
+  const top = card.scrollTop;
+  const label = (box) => box.previousSibling.textContent;
+  const scrolled = new Map([...card.querySelectorAll('pre')].map((box) => [label(box), box.scrollTop]));
   const head = node('div', 'card__head');
-  head.append(statusMark(data.state, data.status), node('strong', 'card__title', data.title));
+  const heading = node('strong', 'card__title', data.title);
+  if (data.item) summaryTitle(heading, data.item, data.title);
+  head.append(statusMark(data.state, data.status), heading);
   if (cardPinned) {
     const close = node('button', 'card__close');
     close.type = 'button';
@@ -1866,20 +2062,29 @@ function drawCard() {
     for (const [name, value] of data.rows) list.append(node('dt', '', name), node('dd', '', value));
     body.append(list);
   }
-  if (data.out) body.append(cardBlock(data.outLabel, data.out));
-  card.replaceChildren(head);
-  if (body.childElementCount) card.append(body);
+  if (data.out) body.append(data.outItem ? summaryBlock(data) : cardBlock(data.outLabel, data.out));
+  const parts = [head];
+  if (body.childElementCount) {
+    const shown = card.querySelector(':scope > .card__body');
+    if (shown) patchChildren(shown, [...body.childNodes]);
+    parts.push(shown ?? body);
+  }
   if (!cardPinned) {
     const foot = node('div', 'card__foot');
     const pin = icon('pin');
     pin.classList.add('icon--sm');
     foot.append(pin, data.hint ?? t('info.card.click'));
-    card.append(foot);
+    parts.push(foot);
   } else if (data.actions.length) {
     const bar = node('div', 'card__acts');
-    bar.append(...data.actions.map((action) => cardButton(...action)));
-    card.append(bar);
+    // A kept button runs the action of the row's current data.
+    bar.append(...data.actions.map(([act, text, , tone]) => cardButton(act, text,
+      (button) => cardRow.card().actions.find(([name]) => name === act)?.[2](button), tone)));
+    parts.push(bar);
   }
+  patchChildren(card, parts);
+  for (const box of card.querySelectorAll('pre')) box.scrollTop = scrolled.get(label(box)) ?? 0;
+  card.scrollTop = top;
 }
 
 // To the left of its row, or to the right when the window has no room there.
@@ -1923,22 +2128,52 @@ function closeCard(refocus = false) {
   releaseRow();
   cardRow = null;
   cardPinned = false;
+  card.dataset.row = ''; // The next card starts from the top.
   card.classList.remove('is-on', 'is-pinned');
   if (card.matches(':popover-open')) card.hidePopover();
   if (refocus && row) rowControl(row)?.focus();
 }
 
-// The lists are redrawn every few seconds: focus and the open card move to the new row.
+// Swaps in only the nodes that differ from what the parent shows, so the rest keep their scroll, focus and animations.
+// markup is a node as it was built, before hover or focus marked it.
+function patchChildren(parent, next) {
+  const markup = (child) => (child.markup ??= child.outerHTML ?? `#${child.textContent}`);
+  const cardRows = (child) => (child.matches?.('[data-card]') ? [child] : [...(child.querySelectorAll?.('[data-card]') ?? [])]);
+  const old = [...parent.childNodes];
+  const kept = next.map((child) => {
+    const built = markup(child); // Cached now, even when nothing shows yet.
+    const at = old.findIndex((entry) => markup(entry) === built);
+    if (at < 0) return child;
+    const [entry] = old.splice(at, 1);
+    // A kept row opens its card with the new data.
+    const fresh = cardRows(child);
+    cardRows(entry).forEach((row, index) => { row.card = fresh[index].card; });
+    return entry;
+  });
+  for (const child of old) child.remove();
+  kept.forEach((child, index) => {
+    if (parent.childNodes[index] !== child) parent.insertBefore(child, parent.childNodes[index] ?? null);
+  });
+}
+
+// The lists are refreshed every few seconds: focus and the open card follow their row.
 function replaceRows(list, items) {
   const focused = list.contains(document.activeElement) ? document.activeElement.closest('[data-card]')?.dataset.card : null;
   const act = card.contains(document.activeElement) ? document.activeElement.dataset.act : null;
-  list.replaceChildren(...items);
+  patchChildren(list, items);
   const find = (root, key) => [...root.querySelectorAll('[data-card]')].find((row) => row.dataset.card === key);
-  if (focused) {
+  if (focused && !list.contains(document.activeElement)) {
     const row = find(list, focused);
     if (row) rowControl(row)?.focus();
   }
-  if (!cardRow || cardRow.isConnected) return;
+  if (!cardRow) return;
+  if (cardRow.isConnected) {
+    if (!list.contains(cardRow)) return;
+    drawCard();
+    placeCard();
+    if (act && !card.contains(document.activeElement)) card.querySelector(`[data-act="${act}"]`)?.focus();
+    return;
+  }
   const row = find(document, cardRow.dataset.card);
   // A row may reappear in a list redrawn next, so only a row still gone after the whole redraw closes its card.
   if (!row) return queueMicrotask(() => cardRow && !cardRow.isConnected && closeCard());
@@ -1991,16 +2226,21 @@ function whyFailed(task) {
   if (!isFailed(task) && !tries.length) return '';
   if (!tries.length) return task.result ? '' : t('task.no-end');
   const details = node('span', '', !isFailed(task) ? t('task.why-retried') : checkFailed(task) ? t('task.why-check-failed') : t('task.why-failed'));
+  const full = `why:${task.key}`;
+  let summarized = false;
   for (const f of tries) {
+    const short = summaries.view(f.cause === 'account' ? 'errors' : 'failures', f.reason);
+    summarized ||= short !== f.reason;
     details.append('\n- ');
     const cause = taskCauseChip(f.cause);
     if (cause) details.append(cause, ' ');
     const account = accountLabel(f.account);
     details.append(t('task.failure-detail', {
       account: f.model ? t('task.account-model', { account, model: f.model }) : account,
-      duration: taskSpan(f.seconds), code: f.exit, reason: f.reason,
+      duration: taskSpan(f.seconds), code: f.exit, reason: shownInFull.has(full) ? f.reason : short,
     }));
   }
+  if (summarized) details.append('\n', originalLink(full));
   return details;
 }
 
@@ -2045,11 +2285,16 @@ function taskRow(task, twoLine = false) {
   } else {
     row = actRow(task.key, state, status, title, { end: [local ? t('info.local.label') : account, taskSpan(seconds)].filter(Boolean).join(' · ') });
   }
+  const item = taskItem(task, type === 'delegate');
+  row.summary = [item, title];
+  summaryTitle(row.querySelector('.act__t'), item, title);
   row.card = () => {
     const tokens = task.tokens && tp('task.tokens', task.tokens, { count: compact.format(task.tokens) });
     const chat = task.chat && currentIndex?.sessions?.find((s) => s.id === task.chat)?.title;
     return {
-      state, status, title, type: [type, typeLabel],
+      state, status, title, item, type: [type, typeLabel],
+      outItem: task.cause === 'account' && isFailed(task) ? 'errors' : 'results',
+      outKey: `out:${task.key}`,
       sub: [taskStatus(task), taskSpan(seconds)].filter(Boolean).join(' · '),
       bad: isFailed(task),
       why: whyFailed(task),
@@ -2091,15 +2336,15 @@ const inTasks = (command) => command.taskId && (command.shell === 'Agent' || com
 function activityMore(id, remaining, expanded, label = 'sidebar.show-more') {
   const more = $(`${id}-more`);
   more.hidden = remaining <= 0;
-  if (!more.hidden) more.textContent = expanded ? t('sidebar.show-less') : tp(label, remaining);
   const mark = icon('chevron-down');
   mark.classList.add('icon--sm');
-  more.append(mark);
+  if (!more.hidden) patchChildren(more, [document.createTextNode(expanded ? t('sidebar.show-less') : tp(label, remaining)), mark]);
   more.setAttribute('aria-expanded', String(expanded));
 }
 // A section's sum at the end of its title: what needs a look in bold, then the total.
 function sectionSum(id, strong, rest) {
-  $(`${id}-sum`).replaceChildren(...[strong && node('b', '', strong), strong && rest && ' · ', rest].filter(Boolean));
+  patchChildren($(`${id}-sum`), [strong && node('b', '', strong), strong && rest && ' · ', rest].filter(Boolean)
+    .map((part) => (typeof part === 'string' ? document.createTextNode(part) : part)));
 }
 
 // Keep running work and the latest 20 ended tasks, with five local rows until expanded.
@@ -2146,8 +2391,10 @@ function commandRow(command) {
     : command.background === true
       ? actRow(key, mark, status, title, { meta: [typeChip(...type), [state !== 'done' && status, time].filter(Boolean).join(' · ')] })
       : actRow(key, mark, status, title, { end: failed ? t('info.card.exit', { code: command.exit }) : time, bad: failed });
+  const item = commandItem(command);
+  summaryTitle(row.querySelector('.act__t'), item, title);
   row.card = () => ({
-    state: mark, status, title, type,
+    state: mark, status, title, item, type,
     sub: [status, time].filter(Boolean).join(' · '),
     bad: state === 'failed' || state === 'timeout',
     cmd: command.command,
@@ -2421,7 +2668,7 @@ function syncInfoPanel() {
     if (detail) detail.textContent = elapsed(chat);
   }, 1000);
   let polling = false;
-  const refresh = async () => {
+  infoRefresh = async () => {
     refreshProcs(chat, generation);
     if (polling) return;
     polling = true;
@@ -2440,8 +2687,8 @@ function syncInfoPanel() {
       polling = false;
     }
   };
-  refresh();
-  infoAgentsClock = setInterval(refresh, 3000);
+  infoRefresh();
+  startInfoClock();
 }
 
 $('info-toggle').onclick = () => {
@@ -3595,7 +3842,7 @@ async function runAccountAdd(run) {
     if (accountAdd !== run) return;
     run.busy = false;
     accountStep(run.step, 'failed');
-    $('account-error').textContent = error.message || String(error);
+    bindSummary($('account-error'), 'errors', error.message || String(error));
     $('account-cancel').disabled = false;
     $('account-cancel').textContent = t('common.close');
     $('account-submit').textContent = t('common.retry');
@@ -5329,7 +5576,7 @@ let undoAction = null;
 // status: a message with nothing to undo, so the bar shows no Undo button.
 function showUndo(text, undo = null, status = false) {
   undoAction = undo;
-  $('undo-text').textContent = text;
+  bindSummary($('undo-text'), 'notifications', text);
   $('undo-run').hidden = status;
   $('undo-bar').hidden = false;
   hideUndoLater();
@@ -5965,6 +6212,10 @@ let perfWrite;
 let perfRevision = 0;
 const perfRadios = [...settingsDialog.querySelectorAll('[name="perf-mode"]')];
 const perfInputs = [...settingsDialog.querySelectorAll('.read input')];
+const perfScopes = [...settingsDialog.querySelectorAll('[name="perf-scope"]')];
+const showPerfScope = () => {
+  for (const radio of perfScopes) radio.checked = radio.value === perf.scope;
+};
 let perfEditing = false;
 // The dial holds the presets; with none picked, the limits are the user's own.
 const perfMode = () => perfRadios.find((radio) => radio.checked)?.value ?? 'custom';
@@ -5973,7 +6224,15 @@ const perfValue = (field, value) => (field !== 'parallel' ? t('common.percent', 
 const budgetText = (budget) => perfFields().map(({ field }) => `${t(`settings.performance.${field}`)} ${perfValue(field, budget[field])}`).join(' · ');
 function machineText(machine) {
   const gpus = machine.gpus.map((gpu) => t('settings.performance.gpu-name', { name: gpu.name, vram: sizeText(gpu.vram_bytes, 1024) })).join(', ');
-  return t('settings.performance.machine', { cores: machine.cores, ram: sizeText(machine.ram_bytes, 1024), gpu: gpus || t('settings.performance.no-gpu') });
+  const ram = machine.ram_bytes ? sizeText(machine.ram_bytes, 1024) : null;
+  return [
+    machine.cpu,
+    machine.physical_cores
+      ? t('settings.performance.cores-threads', { cores: tp('settings.performance.cores', machine.physical_cores), threads: tp('settings.performance.threads', machine.cores) })
+      : tp('settings.performance.threads', machine.cores),
+    ram && (machine.ram_kind ? `${ram} ${machine.ram_kind}` : t('settings.performance.ram-size', { ram })),
+    gpus || t('settings.performance.no-gpu'),
+  ].filter(Boolean).join(' · ');
 }
 function drawPerf() {
   const mode = perfMode();
@@ -6000,6 +6259,7 @@ function showPerf() {
   const spec = machineText(perfMachine).split(' · ');
   $('perf-machine').replaceChildren(...spec.flatMap((part, index) => index ? [node('i'), part] : [part]));
   $('perf-idle').value = perf.idle_minutes;
+  showPerfScope();
   drawPerf();
 }
 async function loadPerf() {
@@ -6008,6 +6268,7 @@ async function loadPerf() {
   $('perf-body').hidden = true;
   $('perf-machine').hidden = true;
   $('perf-suggest').hidden = true;
+  $('perf-scope').hidden = true;
   $('perf-idle-row').hidden = true;
   $('perf-state').replaceChildren(emptyState(t('common.loading')));
   try {
@@ -6017,6 +6278,7 @@ async function loadPerf() {
     $('perf-body').hidden = false;
     $('perf-machine').hidden = false;
     $('perf-suggest').hidden = false;
+    $('perf-scope').hidden = false;
     $('perf-idle-row').hidden = false;
   } catch (error) {
     $('perf-state').replaceChildren(emptyState(t('settings.performance.error', { error }), loadPerf));
@@ -6093,6 +6355,16 @@ for (const input of perfInputs) {
     drawPerf();
   };
 }
+$('perf-scope').onchange = async ({ target }) => {
+  showStatus('perf-status', '');
+  try {
+    perf = await deck.perfSetScope(target.value);
+    showStatus('perf-status', t('common.saved'));
+  } catch (error) {
+    showStatus('perf-status', String(error), true);
+    showPerfScope();
+  }
+};
 $('perf-idle').onchange = async ({ target }) => {
   showStatus('perf-idle-status', '');
   try {
@@ -6217,6 +6489,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-ai-excerpts').checked = sendsExcerpts();
   $('settings-mic').checked = allowsMic();
   $('settings-clipboard').checked = allowsClipboard();
+  $('settings-details-refresh').value = detailsRefresh();
   $('settings-handoff-mode').value = handoffMode();
   $('settings-handoff-auto').checked = handoffAuto();
   $('settings-handoff-delay').value = handoffDelay();
@@ -7507,6 +7780,12 @@ $('settings-admin').onchange = async (event) => {
   if (!event.target.checked) localStorage.removeItem(BOTH_ACCEPTED);
   for (const chat of chats.values()) drawChat(chat);
 };
+$('settings-details-refresh').onchange = (event) => {
+  localStorage.setItem('detailsRefresh', event.target.value);
+  if (!infoChatId) return;
+  infoRefresh();
+  startInfoClock();
+};
 $('settings-roles').onchange = (event) => deck.setRoles(event.target.checked);
 for (const [id, key] of [['settings-mic', 'allowMic'], ['settings-clipboard', 'allowClipboard']]) {
   $(id).onchange = (event) => {
@@ -7514,11 +7793,13 @@ for (const [id, key] of [['settings-mic', 'allowMic'], ['settings-clipboard', 'a
     applyPermissions();
   };
 }
-for (const [name, hue] of ACCENTS) {
+for (const [name, hue, lightness = '82%', chroma = 0.15] of ACCENTS) {
   const swatch = Object.assign(document.createElement('input'), { type: 'radio', name: 'accent', value: hue });
   swatch.setAttribute('aria-label', name);
   swatch.dataset.tip = name;
   swatch.style.setProperty('--hue', hue);
+  swatch.style.setProperty('--l', lightness);
+  swatch.style.setProperty('--c', chroma);
   $('settings-accent').append(swatch);
 }
 $('settings-accent').onchange = (event) => {
@@ -8213,6 +8494,22 @@ function updateRetry(text, error) {
   return state;
 }
 
+function updateMenu(label, items) {
+  const button = node('button', 'btn btn--icon btn--ghost');
+  button.type = 'button';
+  button.append(icon('more'));
+  button.disabled = updatesBusy;
+  button.dataset.tip = t('settings.updates.menu.tip');
+  button.setAttribute('aria-label', t('settings.updates.menu.label', { label }));
+  button.setAttribute('aria-haspopup', 'menu');
+  button.ariaExpanded = 'false';
+  button.onclick = () => {
+    const { right, bottom } = button.getBoundingClientRect();
+    openMenu(right, bottom + 4, items(button), button);
+  };
+  return button;
+}
+
 // The Deck checks GitHub releases and this exe's build folder. Frugal checks the source Claude Code records.
 async function loadUpdates() {
   const deckList = $('update-deck-list');
@@ -8234,7 +8531,7 @@ async function loadUpdates() {
     deckList.append(updateRetry(t('update.check-error'), failure));
     return;
   }
-  const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest } = found;
+  const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest, folder, frugalFolder } = found;
   const install = t('update.install-tip');
   const versionRow = (label, number, hint) => {
     const row = node('div', 'row');
@@ -8257,11 +8554,6 @@ async function loadUpdates() {
       ? t(remote.url ? 'update.available' : 'update.github.no-installer', { version: remote.version })
       : error == null ? t('update.current') : '';
   const deckVersion = versionRow(t('update.deck.label'), version, deckHint);
-  const notes = node('button', 'btn btn--ghost', t('update.release-notes'));
-  notes.type = 'button';
-  notes.disabled = updatesBusy;
-  notes.onclick = () => deck.openLink(remote?.page ?? 'https://github.com/frugal-hq/deck/releases');
-  deckVersion.controls.append(notes);
   const sourceToInstall = fromBuilds ? available?.path : available?.url;
   if (sourceToInstall) {
     const restart = node('button', 'btn btn--accent', t('update.restart-and-update'));
@@ -8271,6 +8563,15 @@ async function loadUpdates() {
     restart.onclick = () => installUpdate(sourceToInstall, restart);
     deckVersion.controls.append(restart);
   }
+  deckVersion.controls.append(updateMenu(t('update.deck.label'), () => [
+    ...(folder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(folder) }] : []),
+    { label: t('settings.updates.menu.github'), run: () => deck.openLink('https://github.com/frugal-hq/deck') },
+    { label: t('update.release-notes'), run: () => deck.openLink(remote?.page ?? 'https://github.com/frugal-hq/deck/releases') },
+    { label: t('settings.updates.menu.copy-version'), run: () => navigator.clipboard.writeText(version).then(
+      () => { $('update-status').textContent = t('settings.debug.copied'); },
+      (failed) => { $('update-status').textContent = String(failed); },
+    ) },
+  ]));
   const rows = [deckVersion.row];
   if (!fromBuilds && error != null && !remote) rows.push(updateRetry(t('update.github.check-error'), error));
   if (buildFolder) {
@@ -8281,7 +8582,7 @@ async function loadUpdates() {
     rows.push(fromBuilds
       ? updateRow(t('update.source.local-builds'), t('update.source.use-github'), t('update.source.deck-github-tip'), use('github'), buildFolder)
       : updateRow(t('update.source.github'), t('update.source.use-builds'), t('update.source.builds-tip'), use('local'), 'frugal-hq/deck'));
-  } else rows.push(updateRow(t('update.source.github'), undefined, undefined, undefined, 'frugal-hq/deck'));
+  }
   rows.push(updateRow('', t('update.file.label'), t('update.file.tip'), (button) => installUpdate(null, button)));
   deckList.replaceChildren(...rows);
 
@@ -8295,7 +8596,11 @@ async function loadUpdates() {
   check.type = 'button';
   check.disabled = updatesBusy;
   check.onclick = loadUpdates;
-  pluginVersion.controls.append(check);
+  pluginVersion.controls.append(check, updateMenu(t('update.plugin.label'), (button) => [
+    ...(frugalFolder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(frugalFolder) }] : []),
+    { label: t('settings.updates.menu.github'), run: () => deck.openLink(`https://github.com/${frugalSource?.repo ?? 'frugal-hq/frugal'}`) },
+    ...(frugal ? [{ label: t('setup.reinstall.action'), run: () => reinstallFrugal(button) }] : []),
+  ]));
   const pluginRows = [pluginVersion.row];
   if (!frugal) pluginRows.push(updateRow('', t('common.install'), t('update.plugin.install-tip'), (button) => setFrugalSource(true, button)));
   else if (dirty) pluginRows.push(updateRow('', undefined, undefined, undefined, t('update.plugin.dirty-tip')));
@@ -8359,6 +8664,19 @@ async function restartChats(button) {
       ? tp('update.restart.done-idle', restarting.length)
       : tp('update.restart.done', restarting.length);
     $('update-plugin-restart').replaceChildren();
+  } finally {
+    lockUpdates(button, false);
+  }
+}
+async function reinstallFrugal(button) {
+  lockUpdates(button, true);
+  const status = $('update-plugin-status');
+  status.textContent = t('settings.updates.reinstalling');
+  try {
+    await deck.reinstallFrugal();
+    await frugalChanged(t('settings.updates.reinstalled'));
+  } catch (error) {
+    status.textContent = t('settings.updates.reinstall-error', { error });
   } finally {
     lockUpdates(button, false);
   }

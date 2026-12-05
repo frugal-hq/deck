@@ -144,7 +144,8 @@ pub async fn update_check(app: AppHandle, force: Option<bool>) -> Value {
         let latest = if github { cached } else { check() };
         let folder = Some(build_folder()).filter(|folder| folder.is_dir());
         json!({ "version": env!("CARGO_PKG_VERSION"), "local": local_build(), "remote": remote.as_ref().ok().cloned().flatten(), "error": remote.err(), "buildFolder": folder,
-                "frugal": frugal, "frugalSource": source, "frugalLatest": latest })
+                "frugal": frugal, "frugalSource": source, "frugalLatest": latest,
+                "folder": std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)), "frugalFolder": accounts::frugal_dir(&store) })
     })
     .await
     .unwrap_or_default()
@@ -168,6 +169,29 @@ pub async fn update_frugal(app: AppHandle) -> Result<String, String> {
         let output = String::from_utf8_lossy(&output);
         let last = output.lines().map(|line| line.trim_start_matches(|c: char| !c.is_alphanumeric())).filter(|line| !line.is_empty()).last().unwrap_or_default();
         Ok(last.split(" Restart").next().unwrap_or_default().trim_end_matches('.').to_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+// Uninstalls and installs frugal again from its source. The marketplace is refreshed first, so a source that cannot be
+// read leaves the installed copy in place.
+#[tauri::command]
+pub async fn update_frugal_reinstall(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (store, step) = claude_plugin(&app)?;
+        let source = frugal_source(&store);
+        if let Some(error) = source["path"].as_str().filter(|_| source["source"] == "directory").and_then(dirty) {
+            return Err(error);
+        }
+        crate::activity::check_plugins(&store);
+        let output = step(&["plugin", "marketplace", "update", "frugal"])
+            .and_then(|_| step(&["plugin", "uninstall", "frugal@frugal"]))
+            .and_then(|_| step(&["plugin", "install", "frugal@frugal"]));
+        crate::activity::check_plugins(&store);
+        output?;
+        relearn(&app);
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?

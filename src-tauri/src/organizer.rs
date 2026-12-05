@@ -184,11 +184,11 @@ pub fn clean_items(batch: &[Value], items: &Value, rename: bool) -> Vec<Value> {
     rows
 }
 
-struct Options {
-    claude: String,
-    env: Value,
-    model: String,
-    effort: String,
+pub(crate) struct Options {
+    pub(crate) claude: String,
+    pub(crate) env: Value,
+    pub(crate) model: String,
+    pub(crate) effort: String,
 }
 
 pub struct Run {
@@ -206,7 +206,7 @@ impl Default for Run {
     }
 }
 
-fn ask_claude(options: &Options, schema: &Value, system: &str, input: &str, run: &mut Run, timeout_ms: u64) -> Result<Value> {
+pub(crate) fn ask_claude(options: &Options, schema: &Value, system: &str, input: &str, run: &mut Run, timeout_ms: u64) -> Result<Value> {
     let args = vec![
         "-p", "--model", &options.model, "--effort", &options.effort, "--tools", "", "--strict-mcp-config", "--no-session-persistence",
         "--setting-sources", "", "--disable-slash-commands", "--output-format", "json", "--json-schema", &serde_json::to_string(schema)?,

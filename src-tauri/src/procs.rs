@@ -27,6 +27,15 @@ enum Mode {
     Custom,
 }
 
+// Settings > Performance: whether the limits are shared by all of Deck or given to each chat's process tree.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    #[default]
+    All,
+    Chat,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Budget {
     cpu: i64,
@@ -45,10 +54,11 @@ struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     custom: Option<Budget>,
     idle_minutes: u64,
+    scope: Scope,
 }
 
 impl Default for Config {
-    fn default() -> Self { Self { mode: Mode::default(), custom: None, idle_minutes: IDLE_DEFAULT } }
+    fn default() -> Self { Self { mode: Mode::default(), custom: None, idle_minutes: IDLE_DEFAULT, scope: Scope::default() } }
 }
 
 impl Config {
@@ -58,7 +68,8 @@ impl Config {
         let mode = serde_json::from_value(data["mode"].clone()).unwrap_or_default();
         let mode = if mode == Mode::Custom && custom.is_none() { Mode::Balanced } else { mode };
         let idle_minutes = data["idle_minutes"].as_u64().filter(|minutes| IDLE_MINUTES.contains(minutes)).unwrap_or(IDLE_DEFAULT);
-        Self { mode, custom, idle_minutes }
+        let scope = serde_json::from_value(data["scope"].clone()).unwrap_or_default();
+        Self { mode, custom, idle_minutes, scope }
     }
 
     fn budget(self) -> Budget {
@@ -128,6 +139,8 @@ pub(crate) struct Limits {
     light: bool,
     // D3DKMT_SCHEDULINGPRIORITYCLASS: 0 idle, 1 below normal, 2 normal.
     gpu_class: u8,
+    #[serde(default)]
+    per_chat: bool,
 }
 
 impl Limits {
@@ -144,7 +157,15 @@ fn gpu_class(gpu: i64) -> u8 {
 
 pub(crate) fn limits() -> Limits {
     let config = config();
-    Limits { cpu_rate: config.cpu_rate(platform::cores()), light: config.mode == Mode::Light, gpu_class: gpu_class(config.budget().gpu) }
+    Limits { cpu_rate: config.cpu_rate(platform::cores()), light: config.mode == Mode::Light, gpu_class: gpu_class(config.budget().gpu),
+        per_chat: config.scope == Scope::Chat }
+}
+
+// The CPU rate of (the parent job, each chat job). Only one level is capped: a nested job's rate is a share of its parent's.
+// Priority and GPU class are per process, and the Frugal plugin counts RAM and parallel commands per chat.
+#[cfg(any(windows, test))]
+fn cpu_caps(limits: Limits) -> (Option<u32>, Option<u32>) {
+    if limits.per_chat { (None, Some(limits.cpu_rate)) } else { (Some(limits.cpu_rate), None) }
 }
 
 fn refresh(host: &crate::elevated::Host) {
@@ -233,12 +254,21 @@ pub fn perf_get() -> Value {
         },
         "effective": config.effective(platform::cores(), platform::ram_bytes()),
         "idle_minutes": config.idle_minutes,
+        "scope": config.scope,
     })
 }
 
 #[tauri::command]
 pub fn perf_set(mode: String, custom: Option<Budget>, host: tauri::State<crate::elevated::Host>) -> Result<Value, String> {
-    save(|saved| Ok(Config { idle_minutes: saved.idle_minutes, ..validate(&mode, custom, saved.custom)? }))?;
+    save(|saved| Ok(Config { idle_minutes: saved.idle_minutes, scope: saved.scope, ..validate(&mode, custom, saved.custom)? }))?;
+    refresh(&host);
+    Ok(perf_get())
+}
+
+#[tauri::command]
+pub fn perf_set_scope(scope: String, host: tauri::State<crate::elevated::Host>) -> Result<Value, String> {
+    let scope: Scope = serde_json::from_value(json!(scope)).map_err(|_| crate::i18n::t("error.invalid-performance-mode", &[]))?;
+    save(|saved| Ok(Config { scope, ..saved }))?;
     refresh(&host);
     Ok(perf_get())
 }
@@ -278,7 +308,9 @@ fn save(change: impl FnOnce(Config) -> Result<Config, String>) -> Result<(), Str
 
 #[tauri::command]
 pub fn perf_machine() -> Value {
-    json!({ "cores": platform::cores(), "ram_bytes": platform::ram_bytes(), "gpus": platform::gpus() })
+    // "cores" counts logical processors; "physical_cores" is 0 and the names null when unknown.
+    json!({ "cpu": platform::cpu_name(), "physical_cores": platform::physical_cores(), "cores": platform::cores(),
+        "ram_bytes": platform::ram_bytes(), "ram_kind": platform::ram_kind(), "gpus": platform::gpus() })
 }
 
 // What "Suggest for this PC" sends: the machine, the names of the biggest running programs and installed games. No paths.
@@ -354,6 +386,50 @@ fn installed_games() -> Vec<String> {
 
 pub(crate) use platform::{apply_limits, Job};
 
+// The memory type and configured speed, such as "DDR5-6000", from Windows' raw SMBIOS table: an 8-byte header
+// whose last four bytes are the length, then structures of formatted bytes followed by strings ended by two NULs.
+// The first populated Memory Device (type 17) of a known type answers; None when none does.
+#[cfg(any(windows, test))]
+fn memory_kind(table: &[u8]) -> Option<String> {
+    let length = u32::from_le_bytes(table.get(4..8)?.try_into().ok()?) as usize;
+    let mut rest = table.get(8..)?;
+    rest = &rest[..length.min(rest.len())];
+    while rest.len() >= 4 && rest[0] != 127 {
+        let size = usize::from(rest[1]);
+        let Some(entry) = rest.get(..size).filter(|_| size >= 4) else { break };
+        let word = |at: usize| entry.get(at..at + 2).map_or(0, |b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+        let dword = |at: usize| entry.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) & 0x7fff_ffff);
+        // Size 0 is an empty slot.
+        if entry[0] == 17 && word(0x0c) != 0 {
+            let kind = entry.get(0x12).and_then(|kind| match kind {
+                0x12 => Some("DDR"), 0x13 => Some("DDR2"), 0x18 => Some("DDR3"), 0x1a => Some("DDR4"),
+                0x1b => Some("LPDDR"), 0x1c => Some("LPDDR2"), 0x1d => Some("LPDDR3"), 0x1e => Some("LPDDR4"),
+                0x22 => Some("DDR5"), 0x23 => Some("LPDDR5"), _ => None,
+            });
+            if let Some(kind) = kind {
+                // 0xFFFF sends the reader to the 32-bit field; the configured speed beats the rated one.
+                let speed = |short: usize, long: usize| match word(short) { 0xffff => dword(long), speed => speed };
+                let speed = Some(speed(0x20, 0x58)).filter(|&speed| speed != 0).unwrap_or_else(|| speed(0x15, 0x54));
+                return Some(if speed == 0 { kind.to_owned() } else { format!("{kind}-{speed}") });
+            }
+        }
+        let Some(end) = rest[size..].windows(2).position(|pair| pair == [0, 0]) else { break };
+        rest = &rest[size + end + 2..];
+    }
+    None
+}
+
+// The registry's processor name without trademark marks, the core count suffix or padding.
+#[cfg(any(windows, test))]
+fn cpu_label(name: &str) -> Option<String> {
+    let name = name.replace("(R)", "").replace("(TM)", "");
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    if words.last() == Some(&"Processor") && words.len() > 1 && words[words.len() - 2].ends_with("-Core") {
+        words.truncate(words.len() - 2);
+    }
+    Some(words.join(" ")).filter(|name| !name.is_empty())
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -361,7 +437,7 @@ mod platform {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::sync::{Once, OnceLock};
+    use std::sync::{Arc, Once, OnceLock, Weak};
     use std::time::Instant;
     use windows::core::{s, w, BOOL, GUID, HRESULT, Interface, PCWSTR, Type};
     use windows::Win32::Foundation::{FreeLibrary, ERROR_MORE_DATA, FILETIME, HANDLE, LUID, NTSTATUS, UNICODE_STRING};
@@ -371,7 +447,9 @@ mod platform {
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Performance::*;
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, GetSystemFirmwareTable, GlobalMemoryStatusEx, RelationProcessorCore, MEMORYSTATUSEX, RSMB,
+    };
     use windows::Win32::System::Threading::*;
 
     pub fn cores() -> u32 {
@@ -385,6 +463,41 @@ mod platform {
 
     fn wide_text(text: &[u16]) -> String {
         String::from_utf16_lossy(text.split(|&ch| ch == 0).next().unwrap_or_default())
+    }
+
+    pub fn cpu_name() -> Option<String> {
+        use windows::Win32::UI::Shell::{SHRegGetValueFromHKCUHKLM, SRRF_RT_REG_SZ};
+        let mut name = [0u16; 260];
+        let mut bytes = size_of_val(&name) as u32;
+        unsafe {
+            SHRegGetValueFromHKCUHKLM(w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"), w!("ProcessorNameString"),
+                SRRF_RT_REG_SZ as i32, None, Some(name.as_mut_ptr().cast()), Some(&mut bytes))
+        }.ok().ok()?;
+        cpu_label(&wide_text(&name))
+    }
+
+    // 0 when Windows cannot tell. Each record is one core and starts with its relationship and its size, both u32.
+    pub fn physical_cores() -> u32 {
+        let mut bytes = 0u32;
+        let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut bytes) };
+        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
+        if unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, Some(buffer.as_mut_ptr().cast()), &mut bytes) }.is_err() {
+            return 0;
+        }
+        let data: Vec<u8> = buffer.iter().flat_map(|word| word.to_le_bytes()).take(bytes as usize).collect();
+        let (mut at, mut cores) = (0, 0);
+        while let Some(size) = data.get(at + 4..at + 8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).filter(|&size| size > 0) {
+            at += size;
+            cores += 1;
+        }
+        cores
+    }
+
+    pub fn ram_kind() -> Option<String> {
+        let size = unsafe { GetSystemFirmwareTable(RSMB, 0, None) };
+        let mut table = vec![0u8; size as usize];
+        let read = unsafe { GetSystemFirmwareTable(RSMB, 0, Some(&mut table)) };
+        memory_kind(table.get(..read as usize)?)
     }
 
     fn dxcore_factory() -> Option<DXCore::IDXCoreAdapterFactory> {
@@ -454,6 +567,38 @@ mod platform {
         set_info(job, JobObjectExtendedLimitInformation, &info)
     }
 
+    // None lifts the cap. Only call it with None on a job that has one: Windows rejects lifting a cap never set.
+    fn set_cpu(job: &OwnedHandle, rate: Option<u32>) -> windows::core::Result<()> {
+        let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: rate.map_or_else(Default::default, |_| JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP),
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: rate.unwrap_or(0) },
+        };
+        set_info(job, JobObjectCpuRateControlInformation, &info)
+    }
+
+    // The limits in effect and each chat job with the CPU rate it has. A job joins under the same lock, so it misses no change.
+    struct ChatCaps {
+        limits: Option<Limits>,
+        jobs: Vec<(Weak<OwnedHandle>, Option<u32>)>,
+    }
+
+    static CHATS: Mutex<ChatCaps> = Mutex::new(ChatCaps { limits: None, jobs: Vec::new() });
+
+    impl ChatCaps {
+        fn cap(&mut self, rate: Option<u32>) {
+            self.jobs.retain_mut(|(job, applied)| {
+                let Some(job) = job.upgrade() else { return false };
+                if *applied != rate {
+                    match set_cpu(&job, rate) {
+                        Ok(()) => *applied = rate,
+                        Err(error) => log_once(&LIMIT_ERROR, "Could not update process job limits", &error),
+                    }
+                }
+                true
+            });
+        }
+    }
+
     fn create_job() -> windows::core::Result<OwnedHandle> {
         let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }?;
         // CreateJobObjectW returns a new, non-inheritable handle.
@@ -492,12 +637,10 @@ mod platform {
             if *applied == Some(limits) {
                 return Ok(());
             }
-            let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
-                ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: limits.cpu_rate },
-            };
             // Set both independently so an unsupported CPU cap does not disable ownership or priority.
-            let cpu_result = set_info(&self.job, JobObjectCpuRateControlInformation, &cpu);
+            let rate = cpu_caps(limits).0;
+            let capped = applied.is_some_and(|previous| cpu_caps(previous).0.is_some());
+            let cpu_result = if rate.is_some() || capped { set_cpu(&self.job, rate) } else { Ok(()) };
             let priority_result = if limits.light {
                 set_priority(&self.job, Some(BELOW_NORMAL_PRIORITY_CLASS))
             } else {
@@ -548,11 +691,21 @@ mod platform {
     }
 
     pub(crate) fn apply_limits(limits: Limits) {
+        let Ok(mut chats) = CHATS.lock() else { return };
+        chats.limits = Some(limits);
+        let each = cpu_caps(limits).1;
+        // Lift one level's cap before setting the other's.
+        if each.is_none() {
+            chats.cap(None);
+        }
         if let Some(parent) = parent() {
             if let Err(error) = parent.apply(limits) {
                 log_once(&LIMIT_ERROR, "Could not update process job limits", &error);
             }
             parent.sweep_gpu(limits.gpu_class);
+        }
+        if each.is_some() {
+            chats.cap(each);
         }
     }
 
@@ -576,7 +729,7 @@ mod platform {
     }
 
     pub struct Job {
-        handle: OwnedHandle,
+        handle: Arc<OwnedHandle>,
         root_pid: u32,
         cpu: CpuSample,
         gpu: Option<Option<GpuQuery>>,
@@ -590,7 +743,7 @@ mod platform {
         pub fn new() -> Option<Self> {
             let _ = parent();
             match create_job() {
-                Ok(handle) => Some(Self { handle, root_pid: 0, cpu: CpuSample::default(), gpu: None, idle_at: None, idle: HashMap::new() }),
+                Ok(handle) => Some(Self { handle: Arc::new(handle), root_pid: 0, cpu: CpuSample::default(), gpu: None, idle_at: None, idle: HashMap::new() }),
                 Err(error) => {
                     log_once(&ASSIGN_ERROR, "Could not create the chat process job", &error);
                     None
@@ -611,6 +764,11 @@ mod platform {
             match unsafe { AssignProcessToJobObject(raw(&self.handle), process) } {
                 Ok(()) => {
                     self.root_pid = unsafe { GetProcessId(process) };
+                    if let Ok(mut chats) = CHATS.lock() {
+                        let each = chats.limits.and_then(|limits| cpu_caps(limits).1);
+                        chats.jobs.push((Arc::downgrade(&self.handle), None));
+                        chats.cap(each);
+                    }
                     Some(self)
                 }
                 Err(error) => {
@@ -779,6 +937,23 @@ mod platform {
             }
             Ok(json!({"processes": processes, "totals": totals}))
         }
+    }
+
+    // Real jobs: Windows must accept the order apply_limits uses on a chat nested in the parent job.
+    #[cfg(test)]
+    #[test]
+    fn cpu_cap_moves_between_nested_jobs() {
+        let (parent, chat) = (create_job().unwrap(), create_job().unwrap());
+        let mut process = std::process::Command::new("cmd").args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        for job in [&parent, &chat] {
+            unsafe { AssignProcessToJobObject(raw(job), HANDLE(process.as_raw_handle())) }.unwrap();
+        }
+        for (job, rate) in [(&parent, Some(4000)), (&parent, None), (&chat, Some(4000)), (&chat, Some(1000)), (&chat, None), (&parent, Some(4000))] {
+            set_cpu(job, rate).unwrap();
+        }
+        process.kill().unwrap();
+        process.wait().unwrap();
     }
 
     fn job_pids(job: HANDLE) -> windows::core::Result<Vec<u32>> {
@@ -957,6 +1132,9 @@ mod platform {
 
     pub fn cores() -> u32 { std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32) }
     pub fn ram_bytes() -> u64 { 0 }
+    pub fn cpu_name() -> Option<String> { None }
+    pub fn physical_cores() -> u32 { 0 }
+    pub fn ram_kind() -> Option<String> { None }
     pub fn gpus() -> Vec<Value> { Vec::new() }
     pub fn steam_folder() -> Option<PathBuf> { None }
     pub fn top_programs(_: usize) -> Vec<String> { Vec::new() }
@@ -989,6 +1167,29 @@ mod tests {
             json!({"mode":"performance","cpu":87.5,"ram":75.0,"gpu":90,"parallel":0,"priority":"normal"}));
         assert!((performance.effective(16, 32 * GIB)["ram"].as_f64().unwrap() - 85.0).abs() < 1e-8);
         assert_eq!(performance.effective(4, GIB)["ram"], 0.0);
+    }
+
+    #[test]
+    fn scope_moves_the_cpu_cap_to_each_chat() {
+        let limits = Limits { cpu_rate: 4000, light: false, gpu_class: 1, per_chat: false };
+        assert_eq!(cpu_caps(limits), (Some(4000), None));
+        assert_eq!(cpu_caps(Limits { per_chat: true, ..limits }), (None, Some(4000)));
+        // A message without the field keeps the shared cap.
+        let old: Limits = serde_json::from_value(json!({"cpu_rate": 1, "light": true, "gpu_class": 0})).unwrap();
+        assert!(!old.per_chat);
+    }
+
+    #[test]
+    fn scope_loads_and_defaults_to_all() {
+        let dir = std::env::temp_dir().join(format!("frugal-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("performance.json");
+        for (text, scope) in [("{}", Scope::All), (r#"{"scope":"chat"}"#, Scope::Chat), (r#"{"scope":"all"}"#, Scope::All), (r#"{"scope":"each"}"#, Scope::All)] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(Config::load(&file).scope, scope, "{text}");
+        }
+        assert_eq!(serde_json::to_value(Config { scope: Scope::Chat, ..Config::default() }).unwrap()["scope"], "chat");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1063,6 +1264,54 @@ mod tests {
             assert_eq!(Config::load(&file).idle_minutes, minutes, "{text}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A raw SMBIOS table of (type, formatted length, fields at offsets) structures, each with one string.
+    fn smbios(entries: &[(u8, usize, &[(usize, &[u8])])]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for &(kind, length, fields) in entries {
+            let mut entry = vec![0u8; length];
+            (entry[0], entry[1]) = (kind, length as u8);
+            for &(at, bytes) in fields {
+                entry[at..at + bytes.len()].copy_from_slice(bytes);
+            }
+            data.extend(entry);
+            data.extend(b"DIMM 0\0\0");
+        }
+        let mut table = vec![0, 3, 5, 0];
+        table.extend((data.len() as u32).to_le_bytes());
+        table.extend(data);
+        table
+    }
+
+    #[test]
+    fn smbios_memory_type_and_speed() {
+        let empty: &[(usize, &[u8])] = &[(0x12, &[0x02])];
+        let ddr5: &[(usize, &[u8])] = &[(0x0c, &[0, 64]), (0x12, &[0x22]), (0x15, &6400u16.to_le_bytes()), (0x20, &6000u16.to_le_bytes())];
+        let table = smbios(&[(0, 24, &[]), (17, 0x5c, empty), (17, 0x5c, ddr5), (127, 4, &[])]);
+        assert_eq!(memory_kind(&table).as_deref(), Some("DDR5-6000"));
+        // An older, shorter structure has only the rated speed.
+        let ddr4: &[(usize, &[u8])] = &[(0x0c, &[0, 32]), (0x12, &[0x1a]), (0x15, &3200u16.to_le_bytes())];
+        assert_eq!(memory_kind(&smbios(&[(17, 0x1b, ddr4)])).as_deref(), Some("DDR4-3200"));
+        let extended: &[(usize, &[u8])] = &[(0x0c, &[0, 32]), (0x12, &[0x22]), (0x20, &[0xff, 0xff]), (0x58, &70_000u32.to_le_bytes())];
+        assert_eq!(memory_kind(&smbios(&[(17, 0x5c, extended)])).as_deref(), Some("DDR5-70000"));
+        let no_speed: &[(usize, &[u8])] = &[(0x0c, &[0, 32]), (0x12, &[0x23])];
+        assert_eq!(memory_kind(&smbios(&[(17, 0x1b, no_speed)])).as_deref(), Some("LPDDR5"));
+        let unknown: &[(usize, &[u8])] = &[(0x0c, &[0, 32]), (0x12, &[0x02]), (0x15, &3200u16.to_le_bytes())];
+        assert_eq!(memory_kind(&smbios(&[(17, 0x1b, unknown)])), None);
+        assert_eq!(memory_kind(&smbios(&[(17, 0x5c, empty)])), None);
+        // Truncated or malformed tables answer None instead of panicking.
+        for end in 0..table.len() {
+            let _ = memory_kind(&table[..end]);
+        }
+        assert_eq!(memory_kind(&[0, 3, 5, 0, 4, 0, 0, 0, 17, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn processor_names_are_trimmed() {
+        assert_eq!(cpu_label("AMD Ryzen 7 7800X3D 8-Core Processor           ").as_deref(), Some("AMD Ryzen 7 7800X3D"));
+        assert_eq!(cpu_label("13th Gen Intel(R) Core(TM) i7-13700K").as_deref(), Some("13th Gen Intel Core i7-13700K"));
+        assert_eq!(cpu_label("   "), None);
     }
 
     #[test]

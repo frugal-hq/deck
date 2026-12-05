@@ -21,6 +21,7 @@ mod rec_windows;
 mod recorder;
 mod snap;
 mod statusline;
+mod summary;
 mod tasks;
 mod transcript;
 mod update;
@@ -344,6 +345,7 @@ fn main() {
             chat::chat_process_kill,
             procs::perf_get,
             procs::perf_set,
+            procs::perf_set_scope,
             procs::perf_set_idle,
             procs::perf_machine,
             procs::perf_profile,
@@ -375,10 +377,13 @@ fn main() {
             organizer::joins_estimate,
             organizer::joins_run,
             statusline::chat_save_edit,
+            summary::summary_lookup,
+            summary::summary_make,
             update::update_check,
             update::update_pick,
             update::update_install,
             update::update_frugal,
+            update::update_frugal_reinstall,
             update::update_frugal_source
         ])
         .build(tauri::generate_context!())
