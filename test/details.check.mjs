@@ -1,7 +1,7 @@
 // The chat details card and its rows, run from app.js on a minimal DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSummaries, taskItem, commandItem } from '../src/renderer/summaries.mjs';
+import { createSummaries, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, taskItem, commandItem } from '../src/renderer/summaries.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r', '');
 const app = read('../src/renderer/app.js');
@@ -14,6 +14,7 @@ const source = (pattern) => {
 const fn = (name) => source(new RegExp(`^function ${name}\\([^\\n]*\\{\\n[\\s\\S]*?^}`, 'm'));
 const line = (name) => source(new RegExp(`^const ${name} = .*$`, 'm'));
 
+let wrapHeight = 20; // The drawn height of a block; the line height is 20.
 class Element {
   constructor(tag) {
     Object.assign(this, { tag, className: '', dataset: {}, attributes: {}, childNodes: [], parentNode: null, scrollTop: 0 });
@@ -24,6 +25,11 @@ class Element {
       toggle: (name, on) => { this.className = [...names().filter((entry) => entry !== name), ...(on ? [name] : [])].join(' '); },
     };
   }
+  // A box 200px wide and 8px a character.
+  get clientWidth() { return 200; }
+  get isConnected() { return true; }
+  getBoundingClientRect() { return { height: wrapHeight }; }
+  get scrollWidth() { return this.textContent.length * 8; }
   get textContent() { return this.childNodes.map((child) => child.textContent).join(''); }
   set textContent(value) { this.replaceChildren(String(value)); }
   get childElementCount() { return this.childNodes.filter((child) => child.tag !== '#text').length; }
@@ -52,6 +58,7 @@ class Element {
   matches(selector) {
     if (selector.startsWith('.')) return this.classList.contains(selector.slice(1));
     if (selector === '[data-card]') return 'card' in this.dataset;
+    if (selector === '[data-wrap]') return 'wrap' in this.dataset;
     return this.tag === selector;
   }
   querySelectorAll(selector) {
@@ -76,7 +83,7 @@ let broken = false;
 const errors = [];
 const summaries = createSummaries({
   storage: { getItem: (key) => stored.get(key) ?? null },
-  lookup: async (items) => items.map(({ text, mode }) => (mode === 'line' && text.length <= lineChars ? null : text.length <= 280 && mode === 'needed' ? null : false)),
+  lookup: async (items) => items.map(({ text, mode }) => (mode.startsWith('line') && text.length <= Number(mode.split(':')[1] ?? lineChars) ? null : text.length <= 280 && mode === 'needed' ? null : false)),
   make: async (text) => {
     asked.push(text);
     return broken ? { error: 'Not logged in' } : { text: `short ${text.slice(0, 6)}` };
@@ -85,8 +92,11 @@ const summaries = createSummaries({
 });
 
 const card = new Element('div');
+const made = []; // The elements drawn since the last scenario; fitTitles measures these.
 const stubs = {
-  document: { createElement: (tag) => new Element(tag) }, card, summaries, taskItem, commandItem,
+  document: { createElement: (tag) => (made[made.push(new Element(tag)) - 1]), querySelectorAll: () => made.filter((element) => element.dataset.fit !== undefined) },
+  setTimeout: () => 1, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, card, placeCard: () => {},
+  getComputedStyle: () => ({ lineHeight: '20px', fontSize: '14px' }), summaries, taskItem, commandItem,
   t: (key) => key, tp: (key) => key,
   statusMark: () => new Element('i'), icon: () => new Element('i'), typeChip: (type, label) => text(label),
   taskCauseChip: () => null, accountLabel: (id) => id, taskSpan: () => '', infoTime: () => '', copyFromCard: () => () => {},
@@ -94,12 +104,12 @@ const stubs = {
   compact: { format: String }, currentIndex: null, TASK_STATUS: {}, shownInFull: new Set(),
 };
 const code = [
-  ...['isLocal', 'taskAccount', 'commandTitle', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
-  ...['node', 'taskState', 'summaryTitle', 'originalButton', 'originalLink', 'summaryBlock', 'cardBlock', 'drawCard', 'patchChildren', 'whyFailed', 'actRow', 'taskRow'].map(fn),
-  'let cardRow = null; let cardPinned = true;',
-  'return { taskRow, open: (row) => { cardRow = row; drawCard(); }, refresh: (row) => { cardRow.card = row.card; drawCard(); } };',
+  ...['isLocal', 'taskAccount', 'fitKey', 'wrapped', 'fitted', 'titled', 'commandTitle', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
+  ...['node', 'taskState', 'summaryTitle', 'fitTitles', 'originalButton', 'originalLink', 'summaryBlock', 'cardBlock', 'drawCard', 'patchChildren', 'whyFailed', 'actRow', 'taskRow'].map(fn),
+  'let cardRow = null; let cardPinned = true; let fitTimer = 0;',
+  'return { fitTitles, taskRow, open: (row) => { cardRow = row; drawCard(); }, refresh: (row) => { cardRow.card = row.card; drawCard(); } };',
 ].join('\n');
-const { taskRow, open, refresh } = new Function(...Object.keys(stubs), code)(...Object.values(stubs));
+const { fitTitles, taskRow, open, refresh } = new Function(...Object.keys(stubs), code)(...Object.values(stubs));
 const idle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const why = () => card.querySelector('.card__why')?.textContent;
 const heading = () => card.querySelector('.card__title');
@@ -129,16 +139,37 @@ await idle();
 refresh(failed());
 assert.ok(why().includes('short the ch') && why().includes('summary.show-original'), why());
 
+// A reason under the size rule that wraps past NEEDED_LINES where it is drawn is summarized too.
+const wrapping = 'check failed: exit 1 '.repeat(8).trim();
+const wraps = () => taskRow({ key: 'chat:wrap', name: 'job', description: 'job', status: 'failed', failures: [{ reason: wrapping, account: 'a', exit: 1 }] }, true);
+asked.length = 0;
+open(wraps());
+fitTitles();
+await idle();
+assert.deepEqual(asked, []);
+wrapHeight = 20 * (NEEDED_LINES + 1);
+fitTitles();
+await idle();
+assert.deepEqual(asked, [wrapping]);
+refresh(wraps());
+assert.ok(why().includes('summary.show-original'), why());
+wrapHeight = 20;
+
 // A long title in a One line kind is queued and replaced in the list and the card; only the card's tip keeps the original.
 const title = 'Kuraka: fix 2 bugs in System > Updates Stalwart card, no commit';
 for (const [item, extra] of [['tasks', { key: 'chat:agent-1.jsonl' }], ['delegates', { key: 'chat:d', kind: 'edit' }], ['commands', { key: 'chat:r', kind: 'run' }]]) {
   asked.length = 0;
+  made.length = 0;
   const make = () => taskRow({ name: item, description: `${item} ${title}`, status: 'done', ...extra }, true);
   assert.equal(taskItem(extra, item === 'delegates'), item);
   const row = make();
   open(row);
   assert.ok(heading().classList.contains('is-line'));
   assert.equal(heading().dataset.tip, `${item} ${title}`);
+  // Nothing is asked until a title is measured; then only the overflowing ones, at the characters that fit.
+  await idle();
+  assert.deepEqual(asked, []);
+  fitTitles();
   await idle();
   assert.deepEqual(asked, [`${item} ${title}`]);
   const next = make();
@@ -166,8 +197,10 @@ for (const [name, key, value] of [['disabled', 'summaries', 'false'], ['kind off
 
 // A failed call keeps the original on one line and is logged.
 broken = true;
+made.length = 0;
 const unsigned = () => taskRow({ key: 'chat:x', name: 'x', description: `unsigned ${title}`, status: 'done', kind: 'edit' }, true);
 open(unsigned());
+fitTitles();
 await idle();
 refresh(unsigned());
 assert.equal(heading().textContent, `unsigned ${title}`);

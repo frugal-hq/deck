@@ -234,10 +234,12 @@ function render() {
   // Tabs persist between renders: rebuilding them would replay the fade-in on every state change.
   for (const chat of chats.values()) {
     chat.name = currentIndex?.sessions?.find((s) => s.id === chat.id)?.title ?? chat.name;
-    drawChat(chat);
+    if (chat.mic) drawMic(chat, chat.state === 'running' || chat.state === 'starting');
+    if (chat.id === activeId) drawInfo(chat);
     chat.tab ??= $('tabs').appendChild(tabElement(chat));
     const [open, close] = chat.tab.children;
-    open.querySelector('.tab__label').textContent = summaries.view('tabs', chat.name);
+    const label = open.querySelector('.tab__label');
+    summaryTitle(label, 'tabs', chat.name, 'tab');
     open.dataset.tip = [chat.name, [chat.cwd, STATUS_LABEL[chat.status]].filter(Boolean).join(' \u00b7 ')].join('\n');
     open.setAttribute('aria-label', chat.name);
     if (chat.id === activeId) open.setAttribute('aria-current', 'true');
@@ -1914,11 +1916,66 @@ let cardPinned = false;
 let cardTimer = 0;
 const rowControl = (row) => (row.matches('button') ? row : row.querySelector('button'));
 
-function summaryTitle(element, item, original) {
-  element.textContent = summaries.view(item, original);
+// A one-line title is measured where it is drawn; only one that overflows asks for a summary, sized to the characters that fit.
+const fitted = new Map(); // slot, item and text -> the characters last asked for
+const titled = new WeakMap();
+const wrapped = new Set(); // detail blocks measured wrapping past NEEDED_LINES, asked for as needed:wrapped
+let fitTimer = 0;
+let resizeTimer = 0;
+const fitKey = ({ slot, item, original }) => `${slot}\n${item}\n${original}`;
+
+function summaryTitle(element, item, original, slot = 'row') {
+  const info = { item, original, slot };
+  titled.set(element, info);
+  element.dataset.fit = '';
+  const text = summaries.view(item, original, fitted.get(fitKey(info)));
+  if (element.textContent !== text) element.textContent = text;
   // One line holds also while the summary is pending or after it failed.
   element.classList.toggle('is-line', summaries.oneLine(item));
+  fitTimer ||= setTimeout(fitTitles, 60);
 }
+
+function fitTitles() {
+  fitTimer = 0;
+  if (!summaries.enabled()) return;
+  for (const element of card.querySelectorAll('[data-wrap]')) {
+    const key = element.dataset.wrap;
+    if (wrapped.has(key)) continue;
+    const style = getComputedStyle(element);
+    const lines = visualLines(element.getBoundingClientRect().height, parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4);
+    if (lines <= NEEDED_LINES) continue;
+    wrapped.add(key);
+    if (cardRow?.isConnected) {
+      drawCard();
+      placeCard();
+    }
+  }
+  for (const element of document.querySelectorAll('[data-fit]')) {
+    const info = titled.get(element);
+    if (!info || !summaries.oneLine(info.item)) continue;
+    const full = element.textContent === info.original;
+    let chars = lineCapacity(element.clientWidth, element.scrollWidth, element.textContent.length);
+    if (chars === null) continue;
+    const key = fitKey(info);
+    const last = fitted.get(key);
+    if (last !== undefined) {
+      // The original waits for its summary, so only a narrower box asks again; a summary that still overflows asks for fewer.
+      if (full ? chars >= last : last <= LINE_MIN) continue;
+      if (!full) chars = Math.min(chars, last - 1);
+    }
+    fitted.set(key, chars);
+    element.textContent = summaries.view(info.item, info.original, chars);
+  }
+}
+
+// A drag of the details panel fires this for every pixel: wait for it to settle before asking.
+const refit = new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => (fitTimer ||= setTimeout(fitTitles, 0)), 250);
+});
+refit.observe($('info-panel'));
+refit.observe($('tabs'));
+refit.observe(card);
 
 function originalButton(open, toggle) {
   const button = node('button', 'fail__orig', t(open ? 'summary.show-summary' : 'summary.show-original'));
@@ -1982,7 +2039,7 @@ function drawSummaries() {
   summaryRedraw = setTimeout(() => {
     for (const chat of chats.values()) {
       const label = chat.tab?.querySelector('.tab__label');
-      if (label) label.textContent = summaries.view('tabs', chat.name);
+      if (label) summaryTitle(label, 'tabs', chat.name, 'tab');
     }
     // The Tasks list in Settings is drawn once, so its titles change in place.
     for (const row of $('tasks-list').querySelectorAll('[data-card]')) summaryTitle(row.querySelector('.act__t'), ...row.summary);
@@ -2105,7 +2162,7 @@ function drawCard() {
   const head = node('div', 'card__head');
   const heading = node('strong', 'card__title', data.title);
   if (data.item) {
-    summaryTitle(heading, data.item, data.title);
+    summaryTitle(heading, data.item, data.title, 'card');
     // The header is cut to one line; list rows get no tip, since this card is their full view.
     heading.dataset.tip = data.title;
   }
@@ -2129,6 +2186,7 @@ function drawCard() {
     const why = node('div', 'card__why');
     const text = node('span');
     text.append(data.why);
+    fitTimer ||= setTimeout(fitTitles, 60);
     why.append(statusMark('failed', t('info.failed.label')), text);
     body.append(why);
   }
@@ -2304,9 +2362,10 @@ function whyFailed(task) {
   if (!tries.length && !task.result) return t('task.no-end');
   const details = node('span', '', stopped ? t('task.why-stopped') : !isFailed(task) ? t('task.why-retried') : checkFailed(task) ? t('task.why-check-failed') : t('task.why-failed'));
   const full = `why:${task.key}`;
+  details.dataset.wrap = full;
   let summarized = false;
   const reasonText = (cause, text) => {
-    const short = summaries.view(cause === 'account' ? 'errors' : 'failures', text);
+    const short = summaries.view(cause === 'account' ? 'errors' : 'failures', text, wrapped.has(full));
     summarized ||= short !== text;
     return shownInFull.has(full) ? text : short;
   };

@@ -6,6 +6,20 @@ export const SUMMARY_ITEMS = [
 const DEFAULTS = Object.fromEntries(SUMMARY_ITEMS);
 const MODES = ['off', 'line', 'needed'];
 export const TOKENS_PER_TEXT = 700;
+// summary.rs clamps a one-line request to the same range.
+export const LINE_MIN = 12;
+export const LINE_MAX = 80;
+// A "needed" text may wrap to this many lines where it is drawn; summary.rs holds the same limit.
+export const NEEDED_LINES = 4;
+// The visual lines a drawn block takes, from its height and line height.
+export const visualLines = (height, lineHeight) => (height > 0 && lineHeight > 0 ? Math.round(height / lineHeight) : 0);
+
+// How many characters of a text fit its box: null when it fits, else its length scaled by the width it has, less a margin.
+// clientWidth is the box, textWidth the text laid out in full (scrollWidth, with the ellipsis off the count).
+export function lineCapacity(clientWidth, textWidth, length, margin = 2) {
+  if (!(clientWidth > 0) || !(textWidth > clientWidth) || !(length > 0)) return null;
+  return Math.min(LINE_MAX, Math.max(LINE_MIN, Math.floor((clientWidth / textWidth) * length) - margin));
+}
 // After this many failures in a row (signed out, at a limit) the queue waits for the next settings change.
 const MAX_FAILURES = 3;
 
@@ -14,13 +28,19 @@ export const taskItem = (task, delegate) => (task.kind === 'run' ? 'commands' : 
 // Shell commands stay commands in the background; an agent or MCP call left there is a task.
 export const commandItem = (command) => (command.shell === 'Monitor' ? 'monitors' : ['Agent', 'MCP'].includes(command.shell) ? 'tasks' : 'commands');
 
-// lookup answers each { text, mode } with null (it fits), its cached summary, or false; make answers { text } or { error }.
-export function createSummaries({ storage, lookup, make, onChange = () => {}, onError = () => {}, concurrency = 2 }) {
+// lookup answers each { text, mode } with null (it fits), its cached summary, or false; make answers { text } or { error, kind }.
+// kind 'too-long' is a reply over the limit after a retry: the text keeps its original and no failure counts.
+// A 'needed' item is asked as "needed:wrapped" when its block was measured wrapping past NEEDED_LINES; summary.rs then skips its own size rule.
+// A one-line mode is asked as "line:N", N the characters the title has room for; view gives a line item no summary until it has N.
+// progress() counts the work in the queue: done of total, and whether it is still moving. onProgress hears every change of it.
+export function createSummaries({ storage, lookup, make, onChange = () => {}, onError = () => {}, onProgress = () => {}, concurrency = 2 }) {
   const known = new Map();
   let asking = [];
   let queue = [];
   let running = 0;
   let failures = 0;
+  let total = 0;
+  let finished = 0;
   const enabled = () => storage.getItem('summaries') === 'true';
   const mode = (item) => {
     const stored = storage.getItem(`summary.${item}`);
@@ -42,6 +62,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       Promise.resolve()
         .then(() => make(entry.text, entry.mode))
         .then((result) => {
+          if (result?.kind === 'too-long') return void settle(entry, null);
           if (typeof result?.text !== 'string') throw new Error(result?.error);
           failures = 0;
           if (settle(entry, result.text)) onChange();
@@ -53,6 +74,9 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
         })
         .finally(() => {
           running--;
+          finished++;
+          if (!queue.length && !running) total = finished = 0;
+          onProgress();
           pump();
         });
     }
@@ -74,20 +98,27 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       if (answers[index] === false) {
         entry.state = 'wait';
         queue.push(entry);
+        total++;
       } else changed = settle(entry, answers[index]) || changed;
     });
     if (changed) onChange();
+    onProgress();
     pump();
   }
 
   return {
     enabled,
     mode,
+    progress: () => ({ done: finished, total, active: enabled() && failures < MAX_FAILURES && total > finished }),
     oneLine: (item) => enabled() && mode(item) === 'line',
     // What to show for a text now: its summary once there is one, else the text itself. Asks for what is missing.
-    view(item, text) {
-      const length = mode(item);
+    view(item, text, chars) {
+      let length = mode(item);
       if (!enabled() || length === 'off' || !text) return text;
+      if (length === 'line') {
+        if (!(chars > 0)) return text;
+        length = `line:${Math.round(chars)}`;
+      } else if (length === 'needed' && chars) length = 'needed:wrapped';
       const key = keyOf(text, length);
       let entry = known.get(key);
       if (!entry) {
@@ -113,8 +144,11 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       asking = [];
       queue = [];
       failures = 0;
+      total = running;
+      finished = 0;
       for (const [key, entry] of known) if (entry.state !== 'done' && entry.state !== 'busy') known.delete(key);
       onChange();
+      onProgress();
     },
   };
 }
