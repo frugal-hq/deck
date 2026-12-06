@@ -61,10 +61,16 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 
 .status--working, .status--waiting { color: var(--color-accent); }
 .status--replied { color: var(--color-ok); }
-.status--working .level { transform-box: fill-box; transform-origin: center; animation: level var(--dur-pulse) var(--ease-in-out) infinite alternate; }
-.status--working .level:nth-child(2) { animation-delay: calc(var(--dur-pulse) / -3); }
-.status--working .level:nth-child(3) { animation-delay: calc(var(--dur-pulse) / -1.5); }
-@keyframes level { from { scale: 1 0.4; } }
+.pulse { position: relative; display: inline-block; }
+.pulse > span { position: absolute; inset: 0; }
+.pulse > span > svg { display: block; width: 100%; height: 100%; }
+:root:not(.is-hidden) .is-animating { --status-motion: running; }
+.status--working.pulse > span, .st.is-running .pulse > span {
+  animation: level var(--dur-pulse) var(--ease-in-out) infinite alternate var(--status-motion, paused);
+}
+.pulse > span:nth-child(2) { animation-delay: calc(var(--dur-pulse) / -3); }
+.pulse > span:nth-child(3) { animation-delay: calc(var(--dur-pulse) / -1.5); }
+@keyframes level { from { transform: scaleY(0.4); } }
 .session__status { align-self: center; }
 
 /* Buttons */
@@ -81,7 +87,7 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .btn--ghost:disabled { background: none; }
 
 .btn[aria-busy="true"]:disabled { position: relative; background: transparent; color: transparent; cursor: progress; }
-.btn[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 2px solid var(--color-accent-soft); border-top-color: var(--color-accent); border-radius: 50%; animation: spin 700ms linear infinite; }
+.btn[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 2px solid var(--color-accent-soft); border-top-color: var(--color-accent); border-radius: 50%; animation: spin 700ms linear infinite var(--status-motion, paused); }
 @keyframes spin { to { rotate: 360deg; } }
 
 /* Sidebar */
@@ -186,13 +192,11 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .st.is-background { --st: var(--color-cool); }
 .st.is-live, .st.is-done, .st.is-retried { --st: var(--color-ok); }
 .st.is-failed, .st.is-timeout { --st: var(--color-bad); }
-.st.is-running .level { transform-box: fill-box; transform-origin: center; animation: level var(--dur-pulse) var(--ease-in-out) infinite alternate; }
-.st.is-running .level:nth-child(2) { animation-delay: calc(var(--dur-pulse) / -3); }
-.st.is-running .level:nth-child(3) { animation-delay: calc(var(--dur-pulse) / -1.5); }
-.st.is-retrying svg { animation: spin var(--dur-loop) var(--ease-linear) infinite; }
-.st.is-background svg { transform-origin: 50% 50%; animation: sway var(--dur-sway) var(--ease-in-out) infinite; }
+.st .pulse { width: 15px; height: 15px; }
+.st.is-retrying svg { animation: spin var(--dur-loop) var(--ease-linear) infinite var(--status-motion, paused); }
+.st.is-background svg { transform-origin: 50% 50%; animation: sway var(--dur-sway) var(--ease-in-out) infinite var(--status-motion, paused); }
 @keyframes sway { 50% { rotate: -16deg; scale: 0.92; } }
-.st.is-live path { stroke-dasharray: 0.62 0.38; animation: trace var(--dur-trace) var(--ease-linear) infinite; }
+.st.is-live path { stroke-dasharray: 0.62 0.38; animation: trace var(--dur-trace) var(--ease-linear) infinite var(--status-motion, paused); }
 @keyframes trace { to { stroke-dashoffset: -1; } }
 .st.is-failed svg { animation: shake var(--dur-once) var(--ease-out) 1 both; }
 @keyframes shake { 20% { translate: -1.5px 0; } 40% { translate: 1.5px 0; } 60% { translate: -1px 0; } 80% { translate: 1px 0; } }

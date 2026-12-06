@@ -50,21 +50,70 @@ function disclosure() {
   chevron.classList.add('disclosure');
   return chevron;
 }
+// Scale HTML layers so the working mark can animate on the compositor.
+function workingIcon() {
+  const pulse = document.createElement('span');
+  pulse.className = 'pulse';
+  const svg = inlineIcon('working');
+  for (const path of [...svg.children]) {
+    const level = document.createElement('span');
+    const bar = svg.cloneNode(false);
+    bar.append(path);
+    level.append(bar);
+    pulse.append(level);
+  }
+  return pulse;
+}
+
 function statusIcon(status) {
   if (!status) return icon('terminal');
-  const svg = inlineIcon(status);
-  svg.setAttribute('class', `icon status status--${status}`);
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', STATUS_LABEL[status]);
-  return svg;
+  const mark = status === 'working' ? workingIcon() : inlineIcon(status);
+  mark.classList.add('icon', 'status', `status--${status}`);
+  mark.setAttribute('role', 'img');
+  mark.setAttribute('aria-label', STATUS_LABEL[status]);
+  return mark;
 }
+
+// Intersection accounts for clipped tabs, collapsed sections and scrolled-out rows.
+const animatedStatus = '.status--working, .st:is(.is-running, .is-retrying, .is-background, .is-live), .btn[aria-busy="true"]';
+const statusVisibility = new IntersectionObserver((entries) => {
+  for (const { target, intersectionRatio } of entries) {
+    target.classList.toggle('is-animating', target.isConnected && intersectionRatio >= 0.001 && target.matches(animatedStatus));
+  }
+}, { threshold: 0.001 });
+function watchStatus(element) {
+  if (element.isConnected && element.matches(animatedStatus)) statusVisibility.observe(element);
+  else {
+    statusVisibility.unobserve(element);
+    element.classList.remove('is-animating');
+  }
+}
+function watchStatusTree(element) {
+  if (element.nodeType !== Node.ELEMENT_NODE) return;
+  if (element.matches(animatedStatus)) watchStatus(element);
+  if (element.firstElementChild) element.querySelectorAll(animatedStatus).forEach(watchStatus);
+}
+const statusChanges = new MutationObserver((records) => {
+  for (const record of records) {
+    if (record.type === 'attributes') watchStatus(record.target);
+    else {
+      record.removedNodes.forEach(watchStatusTree);
+      record.addedNodes.forEach(watchStatusTree);
+    }
+  }
+});
+function observeStatus(container) {
+  watchStatusTree(container);
+  statusChanges.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
+}
+document.querySelectorAll('#tabs, #groups, #info-panel, dialog, [popover]').forEach(observeStatus);
 
 const ROW_STATE = { working: 'is-running', waiting: 'is-waiting', replied: 'is-replied' };
 function setRowStatus(row, status) {
   row.classList.toggle('is-attention', Boolean(chats.get(row.dataset.session)?.attention));
   // A sidebar row always leads with an icon: the terminal at rest, the status mark otherwise.
   if (row.classList.contains('row')) {
-    row.querySelector(':scope > svg').replaceWith(statusIcon(status));
+    row.firstElementChild.replaceWith(statusIcon(status));
     for (const [name, state] of Object.entries(ROW_STATE)) row.classList.toggle(state, name === status);
     return;
   }
@@ -76,7 +125,7 @@ function setRowStatus(row, status) {
 }
 
 function drawStatus(chat) {
-  chat.tab?.querySelector('.tab__open > svg').replaceWith(statusIcon(chat.status));
+  chat.tab?.querySelector('.tab__open').firstElementChild.replaceWith(statusIcon(chat.status));
   for (const row of $('groups').querySelectorAll(`[data-session="${chat.id}"]`)) setRowStatus(row, chat.status);
   render();
 }
@@ -1620,9 +1669,13 @@ function drawMeters() {
 }
 
 function markActiveSession() {
-  for (const button of $('groups').querySelectorAll('[data-session]')) {
-    if (button.dataset.session === activeId) button.setAttribute('aria-current', 'true');
-    else button.removeAttribute('aria-current');
+  for (const button of $('groups').querySelectorAll('[data-session][aria-current]')) {
+    if (button.dataset.session !== activeId) button.removeAttribute('aria-current');
+  }
+  if (activeId) {
+    for (const button of $('groups').querySelectorAll(`[data-session="${CSS.escape(activeId)}"]:not([aria-current])`)) {
+      button.setAttribute('aria-current', 'true');
+    }
   }
 }
 
@@ -1647,6 +1700,7 @@ function activate(id) {
 }
 
 function syncSize(chat) {
+  if (document.hidden || chat.root.hidden) return;
   chat.fit.fit();
   if (chat.state === 'error' || (chat.term.cols === chat.cols && chat.term.rows === chat.rows)) return;
   chat.cols = chat.term.cols;
@@ -1696,8 +1750,23 @@ const detailsRefresh = () => {
   const saved = localStorage.getItem('detailsRefresh');
   return Object.hasOwn(DETAILS_REFRESH, saved) ? saved : '5';
 };
+function startInfoElapsed() {
+  clearInterval(infoElapsedClock);
+  if (document.hidden || !infoChatId || !$('info-chat').open) return;
+  const chat = chats.get(infoChatId);
+  const tick = () => {
+    const detail = $('info-elapsed');
+    const text = elapsed(chat);
+    if (detail && detail.textContent !== text) detail.textContent = text;
+  };
+  tick();
+  infoElapsedClock = setInterval(tick, 1000);
+}
+
 function startInfoClock() {
   clearInterval(infoAgentsClock);
+  if (document.hidden || !infoChatId) return;
+  infoRefresh();
   infoAgentsClock = setInterval(infoRefresh, DETAILS_REFRESH[detailsRefresh()]);
 }
 let infoChatId = null;
@@ -1711,11 +1780,10 @@ function elapsed(chat) {
 }
 
 function drawInfo(chat) {
-  if (!infoPanelOpen || !chat || chat.id !== activeId) return;
+  if (document.hidden || !infoPanelOpen || !chat || chat.id !== activeId || !$('info-chat').open) return;
   const account = [...accountState.accounts, ...accountState.others].find((entry) => entry.id === chat.account);
   const context = [chat.context != null ? t('common.percent', { percent: Math.round(chat.context) }) : '', chat.contextTokens != null && chat.contextSize != null ? t('usage.context.ratio', { used: compact.format(chat.contextTokens), total: compact.format(chat.contextSize) }) : ''].filter(Boolean).join(' \u00b7 ');
   const tokens = chat.inputTokens != null || chat.outputTokens != null ? t('info.tokens.in-out', { input: compact.format(chat.inputTokens ?? 0), output: compact.format(chat.outputTokens ?? 0) }) : '';
-  const title = chat.title?.replace(/^[^\p{L}\p{N}\s] /u, ''); // Without the spinner mark (isBusyTitle).
   const canSwitch = (chat.state === 'running' || chat.state === 'starting') && chat.account;
   const permissions = [chat.adminOn && t('badge.admin.label'), chat.bypassOn && t('info.permissions.bypass')].filter(Boolean).join(' \u00b7 ') || t('info.permissions.default');
   const permissionActions = [
@@ -1723,7 +1791,7 @@ function drawInfo(chat) {
     canSwitch && !chat.adminOn && !adminOn() && infoAction('lock', t('badge.admin.tip'), () => toggleAdmin(chat)),
   ].filter(Boolean);
   const rows = [
-    ['topic', t('info.task'), chat.name, null, [], [chat.name, title !== chat.name && title].filter(Boolean).join('\n')],
+    ['topic', t('info.task'), chat.name, 'info-title', [], infoTitleTip(chat)],
     ['activity', t('info.state'), STATE_LABEL[chat.state](chat)],
     ['terminal', t('info.session'), chat.id.split('-')[0], 'info-session'],
     ['user', t('clean.col.account'), account?.name ?? chat.account],
@@ -1820,9 +1888,9 @@ const TASK_RANK = { running: 0, retrying: 0, failed: 1, changed: 1, timeout: 1, 
 function statusMark(state, label) {
   const mark = node('span', `st is-${state}`);
   // Inlined, so CSS can move the parts: loops while work goes on, once for failed, timeout and changed, still when done.
-  const svg = inlineIcon(STATUS_MARK[state]);
-  svg.setAttribute('aria-hidden', 'true');
-  mark.append(svg);
+  const image = state === 'running' ? workingIcon() : inlineIcon(STATUS_MARK[state]);
+  image.setAttribute('aria-hidden', 'true');
+  mark.append(image);
   mark.setAttribute('role', 'img');
   mark.setAttribute('aria-label', label);
   return mark;
@@ -1839,6 +1907,7 @@ const listItem = (child) => {
 const card = node('div', 'card');
 card.popover = 'manual';
 document.body.append(card);
+observeStatus(card);
 const CARD_DELAY = 250;
 let cardRow = null;
 let cardPinned = false;
@@ -2375,7 +2444,9 @@ function drawSubagents(tasks, commands) {
   let localCount = 0;
   const visible = shown.filter((item) => !item.local || ++localCount <= LOCAL_SHOWN || infoLocalExpanded);
   $('info-subagents').hidden = !shown.length;
-  replaceRows($('info-tasks-list'), visible.map(({ task, command }) => listItem(task ? taskRow(task, true) : commandRow(command))));
+  if ($('info-subagents').open) {
+    replaceRows($('info-tasks-list'), visible.map(({ task, command }) => listItem(task ? taskRow(task, true) : commandRow(command))));
+  }
   const running = shown.filter((item) => item.running).length;
   sectionSum('info-tasks', running && t('info.sum.running', { count: running }), String(shown.length));
   activityMore('info-tasks', localCount - LOCAL_SHOWN, infoLocalExpanded);
@@ -2428,7 +2499,7 @@ function commandRow(command) {
 }
 function drawCommandSection(id, commands, expanded, label) {
   $(id).hidden = !commands.length;
-  replaceRows($(`${id}-list`), commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map((command) => listItem(commandRow(command))));
+  if ($(id).open) replaceRows($(`${id}-list`), commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map((command) => listItem(commandRow(command))));
   activityMore(id, commands.length - COMMANDS_SHOWN, expanded, label);
 }
 
@@ -2574,7 +2645,7 @@ $('info-procs-cancel').onclick = () => {
 
 let procsPolling;
 let procsFailed = false;
-const procsVisible = (generation) => generation === infoGeneration && !$('info-panel').hidden && $('info-procs').open;
+const procsVisible = (generation) => !document.hidden && generation === infoGeneration && !$('info-panel').hidden && $('info-procs').open;
 async function refreshProcs(chat, generation) {
   if (!procsVisible(generation) || procsPolling === generation) return;
   if (chat.state === 'exited' || chat.state === 'error') {
@@ -2644,6 +2715,12 @@ try {
 } catch { /* Storage blocked or the saved value is broken: keep the defaults. */ }
 for (const id of INFO_SECTIONS) {
   $(id).addEventListener('toggle', () => {
+    if (infoChatId && $(id).open && !document.hidden) {
+      if (id === 'info-chat') drawInfo(chats.get(infoChatId));
+      if (id === 'info-subagents') drawSubagents(infoTasks, infoCommands);
+      if (id === 'info-monitors' || id === 'info-commands') drawCommands(infoCommands);
+    }
+    if (id === 'info-chat') startInfoElapsed();
     try {
       localStorage.setItem('infoSections', JSON.stringify(Object.fromEntries(INFO_SECTIONS.map((section) => [section, $(section).open]))));
     } catch { /* Storage blocked: the state lasts this run only. */ }
@@ -2675,13 +2752,17 @@ function syncInfoPanel() {
   procsFailed = false;
   clearProcs();
   showStatus('info-procs-status', '');
-  if (!open) return;
-  infoElapsedClock = setInterval(() => {
-    const detail = $('info-elapsed');
-    if (detail) detail.textContent = elapsed(chat);
-  }, 1000);
+  if (!open) {
+    infoRefresh = undefined;
+    const details = $('info-details');
+    details.replaceChildren();
+    details.owner = null;
+    return;
+  }
   let polling = false;
+  let snapshot;
   infoRefresh = async () => {
+    if (document.hidden || generation !== infoGeneration) return;
     refreshProcs(chat, generation);
     if (polling) return;
     polling = true;
@@ -2700,7 +2781,7 @@ function syncInfoPanel() {
       polling = false;
     }
   };
-  infoRefresh();
+  startInfoElapsed();
   startInfoClock();
 }
 
@@ -3505,7 +3586,7 @@ const accountPicker = modelPicker($('account-models-field'));
 function accountStep(index, state) {
   const step = $('account-steps').children[index];
   step.dataset.state = state;
-  step.querySelector('svg')?.remove();
+  step.querySelector(':scope > .icon')?.remove();
   step.prepend(state === 'running' ? statusIcon('working') : icon(state === 'done' ? 'replied' : state === 'failed' ? 'x' : 'more'));
   step.setAttribute('aria-label', t('common.label-value', {
     label: t(step.dataset.i18n), value: t(`account.steps.state.${state}`),
@@ -3922,7 +4003,7 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   chats.set(id, chat);
   if (tab) {
     tab.chat = chat;
-    tab.querySelector('.tab__open > svg').replaceWith(statusIcon(null));
+    tab.querySelector('.tab__open').firstElementChild.replaceWith(statusIcon(null));
   }
   if (shell) showEarlier(chat);
   activate(id);
@@ -4092,7 +4173,7 @@ async function continueHandoff(chat) {
     if (chat.handoff) chat.handoff.starting = false;
     if (tab) {
       tab.chat = chat;
-      tab.querySelector('.tab__open > svg').replaceWith(statusIcon(chat.status));
+      tab.querySelector('.tab__open').firstElementChild.replaceWith(statusIcon(chat.status));
       chat.error = result.error;
       setTimeout(() => {
         if (chat.error !== result.error) return;
@@ -4200,7 +4281,8 @@ function answerTrustPrompt(chat) {
   chat.trustSent = key;
   chat.trustSentAt = Date.now();
   deck.input(chat.id, key);
-  setTimeout(() => answerTrustPrompt(chat), TRUST_RETRY_MS);
+  clearTimeout(chat.trustTimer);
+  chat.trustTimer = setTimeout(() => answerTrustPrompt(chat), TRUST_RETRY_MS);
 }
 
 // A shortcut is a combo like "Ctrl+Shift+K". The Settings > Shortcuts rows record it; the handlers below compare against it.
@@ -4394,6 +4476,8 @@ async function closeChat(id, force = false) {
   if (live && !force && confirmsClose() && !await askToClose(chat)) return;
   if (live) deck.kill(id);
   stopCountdown(chat);
+  clearTimeout(chat.settle);
+  clearTimeout(chat.trustTimer);
   chat.earlier?.observer.disconnect();
   chat.earlier?.resize.disconnect();
   chat.term.dispose();
@@ -4482,9 +4566,19 @@ function setStatus(chat, status) {
   drawStatus(chat);
 }
 
+function infoTitleTip(chat) {
+  return [chat.name, chat.title !== chat.name && chat.title].filter(Boolean).join('\n');
+}
+
 function onTitle(chat, title) {
-  chat.title = title;
-  drawInfo(chat);
+  const text = title.replace(/^[^\p{L}\p{N}\s] /u, '');
+  if (chat.title !== text) {
+    chat.title = text;
+    if (infoChatId === chat.id && !document.hidden && $('info-chat').open) {
+      const detail = $('info-title');
+      if (detail) detail.dataset.tip = infoTitleTip(chat);
+    }
+  }
   const busy = isBusyTitle(title);
   if (busy === chat.busy) return;
   chat.busy = busy;
@@ -4519,6 +4613,7 @@ window.addEventListener('focus', () => {
 
 function resetStatus(chat) {
   clearTimeout(chat.settle);
+  clearTimeout(chat.trustTimer);
   chat.busy = false;
   chat.editPanel?.remove();
   chat.editPanel = null;
@@ -4554,20 +4649,33 @@ stage.addEventListener('drop', (event) => {
 function columnResizer(resizer, panel, { min, max, base, variable, key, side }) {
   resizer.setAttribute('aria-valuemin', min);
   resizer.setAttribute('aria-valuemax', max);
-  const setWidth = (width) => {
+  const setWidth = (width, save = true) => {
     const clamped = Math.round(Math.min(max, Math.max(min, width)));
-    document.documentElement.style.setProperty(variable, `${clamped}px`);
-    resizer.setAttribute('aria-valuenow', clamped);
-    localStorage.setItem(key, clamped);
+    if (resizer.getAttribute('aria-valuenow') !== String(clamped)) {
+      document.documentElement.style.setProperty(variable, `${clamped}px`);
+      resizer.setAttribute('aria-valuenow', clamped);
+    }
+    if (save && localStorage.getItem(key) !== String(clamped)) localStorage.setItem(key, clamped);
   };
   const width = () => panel.getBoundingClientRect().width;
   resizer.onpointerdown = (event) => {
     if (event.button !== 0) return;
     resizer.setPointerCapture(event.pointerId);
-    const offset = event.clientX - side * width();
-    resizer.onpointermove = (move) => setWidth(side * (move.clientX - offset));
+    let next = width();
+    const offset = event.clientX - side * next;
+    let frame = 0;
+    resizer.onpointermove = (move) => {
+      next = side * (move.clientX - offset);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setWidth(next, false);
+      });
+    };
     resizer.onlostpointercapture = () => {
+      cancelAnimationFrame(frame);
       resizer.onpointermove = null;
+      setWidth(next);
     };
   };
   resizer.ondblclick = () => setWidth(base);
@@ -4659,10 +4767,22 @@ $('usage').addEventListener('toggle', (event) => {
   else if (!settingsDialog.open) chats.get(activeId)?.term.focus();
 });
 
-setInterval(() => {
-  const resets = document.querySelectorAll('#usage:popover-open [data-reset], #settings-dialog[open] [data-section="accounts"]:not([hidden]) [data-reset]');
-  for (const element of resets) element.textContent = resetLabel(Number(element.dataset.reset));
-}, 30000);
+let accountClock;
+function updateAccountClocks() {
+  const resets = document.querySelectorAll('#usage:popover-open [data-reset], #settings-dialog[open] section[data-section="accounts"]:not([hidden]) [data-reset]');
+  for (const element of resets) {
+    const text = resetLabel(Number(element.dataset.reset));
+    if (element.textContent !== text) element.textContent = text;
+  }
+}
+function syncAccountClock() {
+  clearInterval(accountClock);
+  if (document.hidden || !document.querySelector('#usage:popover-open, #settings-dialog[open] section[data-section="accounts"]:not([hidden])')) return;
+  updateAccountClocks();
+  accountClock = setInterval(updateAccountClocks, 30000);
+}
+$('usage').addEventListener('toggle', syncAccountClock);
+settingsDialog.addEventListener('toggle', syncAccountClock);
 
 let frame = 0;
 new ResizeObserver(() => {
@@ -4689,7 +4809,8 @@ function saveOpenChats() {
     const rank = (chat) => (tabs.includes(chat.tab) ? tabs.indexOf(chat.tab) : tabs.length);
     const open = [...chats.values()].filter((chat) => !chat.login).sort((a, b) => rank(a) - rank(b));
     const chains = Object.fromEntries(open.filter((chat) => chat.chain).map((chat) => [chat.id, chat.chain]));
-    localStorage.setItem('openChats', JSON.stringify({ ids: open.map((chat) => chat.id), chains, active: activeId }));
+    const saved = JSON.stringify({ ids: open.map((chat) => chat.id), chains, active: activeId });
+    if (localStorage.getItem('openChats') !== saved) localStorage.setItem('openChats', saved);
   } catch {}
 }
 
@@ -4925,9 +5046,23 @@ function ageText(at) {
   if (ms < 2 * DAY_MS) return t('sidebar.age.days', { count: 1 });
   return (ms < 7 * DAY_MS ? weekday : shortDate).format(at);
 }
-setInterval(() => {
-  for (const age of $('groups').querySelectorAll('[data-at]')) age.textContent = ageText(Number(age.dataset.at));
-}, 60000);
+let sidebarClock;
+function updateSidebarAges(root = $('groups')) {
+  for (const age of root.querySelectorAll('[data-at]')) {
+    if (age.closest('details:not([open])')) continue;
+    const text = ageText(Number(age.dataset.at));
+    if (age.textContent !== text) age.textContent = text;
+  }
+}
+function startSidebarClock() {
+  clearInterval(sidebarClock);
+  if (document.hidden) return;
+  updateSidebarAges();
+  sidebarClock = setInterval(updateSidebarAges, 60000);
+}
+$('groups').addEventListener('toggle', (event) => {
+  if (event.target.open && !document.hidden) updateSidebarAges(event.target);
+}, true);
 
 // side: a sidebar row, with a leading status icon and the chat's age at the end.
 function sessionButton(session, side = false) {
@@ -4941,7 +5076,7 @@ function sessionButton(session, side = false) {
     button.tipRich = sessionTip(currentIndex?.sessions?.find((s) => s.id === session.id) ?? session, sessions);
     button.dataset.tip = tipText(button.tipRich);
   };
-  refreshTip();
+  button.dataset.tip = session.title;
   button.addEventListener('pointerover', refreshTip);
   button.addEventListener('focusin', refreshTip);
   const title = document.createElement('span');
@@ -5343,7 +5478,7 @@ function renderSessions(index) {
   drawIndexStatus(index);
 
   // Transcripts change every second during a turn; rebuilding only when the list changes keeps focus and scroll.
-  const signature = `${sessionView}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${shortDate.format(new Date(s.lastAt))}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
+  const signature = `${sessionView}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${new Date(s.lastAt).toDateString()}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
   if (signature === drawnSignature) {
     updateExternalCount();
     return;
@@ -6018,11 +6153,17 @@ function drawSortProgress() {
   sortStatus(label ?? ([sorted, remaining].filter(Boolean).join(' · ') || t('sort.progress.first-batch')));
 }
 
+function syncSortClock() {
+  clearInterval(sortTicker);
+  if (!sortDialog.open || document.hidden) return;
+  drawSortProgress();
+  if (sortRun) sortTicker = setInterval(drawSortProgress, 1000);
+}
+sortDialog.addEventListener('toggle', syncSortClock);
+
 function trackSort(run) {
   sortRun = run && { started: Date.now(), expected: 0, done: 0, total: 0, ...run };
-  clearInterval(sortTicker);
-  sortTicker = sortRun && setInterval(drawSortProgress, 1000);
-  drawSortProgress();
+  syncSortClock();
 }
 
 function sortStatus(text, failed = false) {
@@ -6104,6 +6245,7 @@ function showSection(dialog, name) {
   if (dialog === settingsDialog) {
     $('settings-head-title').textContent = t(dialog.querySelector('.tab[aria-current]').dataset.i18n);
     dialog.querySelector('.body').scrollTop = 0;
+    syncAccountClock();
   }
   return name;
 }
@@ -7796,8 +7938,6 @@ $('settings-admin').onchange = async (event) => {
 };
 $('settings-details-refresh').onchange = (event) => {
   localStorage.setItem('detailsRefresh', event.target.value);
-  if (!infoChatId) return;
-  infoRefresh();
   startInfoClock();
 };
 $('settings-roles').onchange = (event) => deck.setRoles(event.target.checked);
@@ -8017,13 +8157,16 @@ function drawRecorder() {
   $('settings-recorder-keys').disabled = !recorderOn();
   // A recording can outlive every chat, so its button keeps the readout open.
   $('readout').hidden = !chats.get(activeId) && !on;
+  $('record-time').hidden = !on;
+  syncRecorderClock();
+}
+
+function syncRecorderClock() {
   clearInterval(recorderTimer);
-  const time = $('record-time');
-  time.hidden = !on;
-  if (!on) return;
-  const tick = () => { time.textContent = clock(recorder.ms + (recorder.paused ? 0 : Date.now() - recorder.at)).padStart(5, '0'); };
+  if (document.hidden || !recorder.recording) return;
+  const tick = () => { $('record-time').textContent = clock(recorder.ms + (recorder.paused ? 0 : Date.now() - recorder.at)).padStart(5, '0'); };
   tick();
-  recorderTimer = setInterval(tick, 1000);
+  if (!recorder.paused) recorderTimer = setInterval(tick, 1000);
 }
 
 function openRec(tab) {
@@ -8698,15 +8841,29 @@ function drawMaximizeButton(maximized) {
 drawMaximizeButton(false);
 deck.onMaximized(drawMaximizeButton);
 let sidebarUpdates = 0;
+let sidebarFrame = 0;
+let pendingSidebar;
+function queueSidebar(index) {
+  if (!currentIndex) return renderSessions(index);
+  pendingSidebar = { index, update: sidebarUpdates };
+  if (sidebarFrame) return;
+  sidebarFrame = requestAnimationFrame(() => {
+    sidebarFrame = 0;
+    const next = pendingSidebar;
+    pendingSidebar = undefined;
+    if (next.update === sidebarUpdates && next.index.days === Number(sidebarDays())) renderSessions(next.index);
+  });
+}
 function loadSidebar() {
   const update = ++sidebarUpdates;
   deck.getSessions(Number(sidebarDays())).then((index) => {
-    if (update === sidebarUpdates) renderSessions(index);
+    if (update === sidebarUpdates) queueSidebar(index);
   }).catch((error) => {
     if (update === sidebarUpdates) drawIndexStatus({ sessions: [], error: String(error) });
   });
 }
 deck.onSessionProgress((progress) => {
+  if (pendingSidebar?.index.indexing) pendingSidebar.index.progress = progress;
   if (!currentIndex?.indexing) return;
   currentIndex.progress = progress;
   drawIndexStatus(currentIndex);
@@ -8714,7 +8871,7 @@ deck.onSessionProgress((progress) => {
 deck.onSessions((index) => {
   if (index.days !== Number(sidebarDays())) return;
   sidebarUpdates++;
-  renderSessions(index);
+  queueSidebar(index);
 }).then(loadSidebar, loadSidebar);
 
 // One shared popover for every tip; a shortcut's action name shows the combo set in Settings.
