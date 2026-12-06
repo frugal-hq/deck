@@ -6,9 +6,10 @@ import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
-import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage } from './i18n.mjs';
+import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
 import { initTooltips, tooltipPlacement } from './tips.mjs';
-import { createSummaries, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
+import { createSummaries, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
+import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -264,12 +265,291 @@ function render() {
   drawMeters();
 }
 
+// Notifications: a stack in a corner of the Deck window. notifications.mjs holds the rules; this draws the stack and feeds it.
+const notifications = createNotifications({ storage: localStorage, onChange: () => drawNotifications() });
+const notifyStack = $('notify-stack');
+const notifyMore = node('button', 'btn toast__more');
+notifyMore.type = 'button';
+notifyMore.onclick = () => notifications.toggleExpanded();
+let notifyNodes = new Map();
+
+function notifyToast(item) {
+  const toast = node('div', 'toast');
+  const close = node('button', 'btn btn--icon btn--ghost toast__x');
+  close.type = 'button';
+  close.setAttribute('aria-label', t('notify.close'));
+  close.dataset.tip = t('notify.close');
+  close.append(icon('x'));
+  close.onclick = () => notifications.close(toast.item.id);
+  const bar = node('div', 'toast__bar');
+  bar.append(node('i'));
+  toast.parts = { meta: node('span', 'toast__meta'), close, bar, title: node('b', 'toast__title'), body: node('p', 'toast__body'), acts: node('div', 'toast__acts') };
+  const dot = node('span', 'toast__dot');
+  dot.setAttribute('aria-hidden', 'true');
+  toast.append(dot, toast.parts.title, toast.parts.meta, close, bar, toast.parts.body, toast.parts.acts);
+  return toast;
+}
+
+// Only what changed is redrawn, so a toast keeps its focus and does not play its entrance again.
+function fillToast(toast, item) {
+  toast.item = item;
+  const sig = JSON.stringify([item.tone, item.title, item.body, item.progress, item.actions.map((action) => action.label)]);
+  if (toast.sig === sig) return;
+  toast.sig = sig;
+  const { meta, close, bar, title, body, acts } = toast.parts;
+  toast.className = `toast toast--${item.tone}`;
+  title.textContent = item.title;
+  body.textContent = item.body;
+  body.hidden = !item.body;
+  meta.hidden = bar.hidden = !item.progress;
+  close.hidden = Boolean(item.progress);
+  if (item.progress) {
+    meta.textContent = `${item.progress.done} / ${item.progress.total}`;
+    bar.firstChild.style.setProperty('--p', item.progress.done / item.progress.total);
+  }
+  acts.replaceChildren(...item.actions.map((action, index) => {
+    const button = node('button', index ? 'btn toast__btn' : 'btn btn--accent toast__btn', action.label);
+    button.type = 'button';
+    button.onclick = () => {
+      const current = toast.item.actions[index];
+      if (!current.keep) notifications.close(toast.item.id);
+      current.run(button);
+    };
+    return button;
+  }));
+}
+
+function drawNotifications() {
+  const { items, more, collapsible } = notifications.view();
+  notifyStack.dataset.position = readNotifySettings(localStorage).position;
+  const shown = new Map();
+  for (const item of items) {
+    const toast = notifyNodes.get(item.id) ?? notifyToast(item);
+    fillToast(toast, item);
+    shown.set(item.id, toast);
+  }
+  notifyNodes = shown;
+  notifyMore.textContent = collapsible ? t('notify.fewer') : t('notify.more', { count: more });
+  notifyMore.setAttribute('aria-expanded', String(collapsible));
+  const list = [...(more || collapsible ? [notifyMore] : []), ...shown.values()];
+  for (const element of [...notifyStack.children]) if (!list.includes(element)) element.remove();
+  list.forEach((element, index) => {
+    if (notifyStack.children[index] !== element) notifyStack.insertBefore(element, notifyStack.children[index] ?? null);
+  });
+}
+
+// Time stops while the pointer or focus is on the stack and while the window is hidden.
+let notifyHeld = false;
+const syncNotifyPause = () => notifications.pause(notifyHeld || document.hidden);
+const holdNotify = (held) => (event) => {
+  if (held || !notifyStack.contains(event.relatedTarget)) notifyHeld = held;
+  syncNotifyPause();
+};
+notifyStack.addEventListener('pointerover', holdNotify(true));
+notifyStack.addEventListener('pointerout', holdNotify(false));
+notifyStack.addEventListener('focusin', holdNotify(true));
+notifyStack.addEventListener('focusout', holdNotify(false));
+
+// A system notification as well, when the window is minimized or not in front and the webview allows it.
+const systemNotices = () => typeof Notification !== 'undefined';
+function systemNotice(title, body, open) {
+  if (!readNotifySettings(localStorage).system || !systemNotices() || Notification.permission !== 'granted') return;
+  if (!document.hidden && document.hasFocus()) return;
+  try {
+    const popup = new Notification(title, { body });
+    popup.onclick = () => {
+      window.focus();
+      open?.();
+      popup.close();
+    };
+  } catch { /* The webview refused it: the in-app notice is still there. */ }
+}
+
+// An action is { label, run(button), keep }: its notice closes after it, unless keep is set.
+function notify(spec) {
+  const id = notifications.show(spec);
+  const [first] = spec.actions ?? [];
+  if (id !== null) systemNotice(spec.title, spec.body, first && !first.keep ? first.run : undefined);
+  return id;
+}
+
+// Kind 1: the summaries queue, one notice while it has work.
+function syncSummaryNotice() {
+  notifications.syncProgress(summaries.progress(), t('notify.summary.title'), t('notify.summary.body', { tokens: TOKENS_PER_TEXT.toLocaleString(currentLanguage()) }));
+}
+
+// Kind 2: where the chime plays. Looking at the chat, or the window coming back to it, closes the notice.
+function noticeChat(chat, status) {
+  notify({
+    key: `chat:${chat.id}:${status}`,
+    kind: 'chat',
+    tone: status === 'waiting' ? 'accent' : 'ok',
+    title: t(status === 'waiting' ? 'notify.chat.waiting' : 'notify.chat.done', { name: chat.name }),
+    body: chat.cwd ? folderName(chat.cwd) : '',
+    actions: [{ label: t('notify.chat.open'), run: () => activate(chat.id) }],
+  });
+}
+function closeChatNotices(id) {
+  notifications.closeKey(`chat:${id}:waiting`);
+  notifications.closeKey(`chat:${id}:replied`);
+}
+
+// Kind 3: failed tasks, delegates and commands in the chat whose details are open. The first read only learns what already failed.
+// A notice holds its builder, so a summary that arrives later replaces the reason it shows.
+const failureNotices = new Map();
+const commandKey = (command) => `${command.shell}:${command.taskId ?? ''}:${command.at}:${command.command}`;
+const failedTask = (task) => ['failed', 'timeout', 'changed'].includes(taskState(task));
+const failedCommand = (command) => command.status === 'failed' || command.status === 'timeout';
+function taskFailure(chat, task) {
+  const type = task.key.includes(':agent-') && task.key.endsWith('.jsonl') ? 'subagent' : task.kind === 'run' ? 'run' : 'delegate';
+  const title = task.check ? commandTitle(task.check) : task.description || task.name;
+  const reason = task.failures?.at(-1)?.reason || task.result || '';
+  return {
+    key: `failed:${chat.id}:${task.key}`,
+    kind: 'failed',
+    tone: 'bad',
+    title: t(`notify.failed.${type === 'run' ? 'command' : type === 'subagent' ? 'task' : 'delegate'}`, { title }),
+    body: reason ? summaries.view(task.cause === 'account' ? 'errors' : 'failures', reason) : t('notify.failed.no-reason'),
+    actions: [{ label: t('notify.failed.details'), run: () => showFailure(chat.id, task.key) }],
+  };
+}
+function commandFailure(chat, command) {
+  return {
+    key: `failed:${chat.id}:${commandKey(command)}`,
+    kind: 'failed',
+    tone: 'bad',
+    title: t('notify.failed.command', { title: command.description || commandTitle(command.command) }),
+    body: command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS.failed,
+    actions: [{ label: t('notify.failed.details'), run: () => showFailure(chat.id, commandKey(command)) }],
+  };
+}
+function noticeFailures(chat, tasks, commands) {
+  const found = [
+    ...tasks.filter(failedTask).map((task) => [task.key, () => taskFailure(chat, task)]),
+    ...commands.filter(failedCommand).map((command) => [commandKey(command), () => commandFailure(chat, command)]),
+  ];
+  const first = !chat.failSeen;
+  chat.failSeen ??= new Set();
+  for (const [key, build] of found) {
+    if (chat.failSeen.has(key)) continue;
+    chat.failSeen.add(key);
+    if (first) continue;
+    const spec = build();
+    failureNotices.set(spec.key, build);
+    notify(spec);
+  }
+}
+function refreshFailureNotices() {
+  for (const [key, build] of failureNotices) {
+    if (notifications.has(key)) notifications.show(build());
+    else failureNotices.delete(key);
+  }
+}
+// Opens the chat, its details panel and the row's card, waiting for the first read of a panel that was closed.
+async function showFailure(chatId, key) {
+  if (!chats.has(chatId)) return;
+  activate(chatId);
+  if (!infoPanelOpen) $('info-toggle').click();
+  for (const id of ['info-subagents', 'info-commands']) $(id).open = true;
+  const find = () => [...$('info-panel').querySelectorAll('[data-card]')].find((row) => row.dataset.card === key);
+  for (let tries = 0; tries < 10; tries++) {
+    infoLocalExpanded = infoCommandsExpanded = infoMonitorsExpanded = true;
+    drawSubagents(infoTasks, infoCommands);
+    drawCommands(infoCommands);
+    const row = find();
+    if (row) {
+      row.scrollIntoView({ block: 'nearest' });
+      return openCard(row, true);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+// Kind 4: an update to install, once per build or release.
+let noticedUpdate = '';
+function noticeUpdate(found) {
+  const source = found?.local?.path ?? found?.remote?.url;
+  const id = found?.local ? `local:${found.local.built}` : found?.remote?.version;
+  if (!source || id === noticedUpdate) return;
+  const shown = notify({
+    key: `update:${id}`,
+    kind: 'update',
+    tone: 'ok',
+    title: found.local ? t('notify.update.local') : t('notify.update.title', { version: found.remote.version }),
+    body: t('notify.update.body'),
+    actions: [{ label: t('update.restart-and-update'), keep: true, run: (button) => installUpdate(source, button) }],
+  });
+  if (shown !== null) noticedUpdate = id;
+}
+
+// Kind 5: the primary account changed, or an account reached a limit. The first read of the accounts only learns the state.
+const limitedAccounts = new Set();
+let accountsKnown = false;
+function noticeAccounts(before, after) {
+  const known = accountsKnown;
+  accountsKnown = true;
+  const nameOf = (id) => [...after.accounts, ...after.others].find((account) => account.id === id)?.name ?? id;
+  if (known && before.primary && after.primary && before.primary !== after.primary) {
+    notify({ key: `account:primary:${after.primary}`, kind: 'account', title: t('notify.account.switched', { name: nameOf(after.primary) }) });
+  }
+  const limited = new Map();
+  for (const account of after.accounts) {
+    for (const [label, limit] of accountLimits(account)) {
+      if (limit?.pct >= 100) limited.set(`${account.id}:${label}`, [account.name, [label, limit.resetsAt && resetLabel(limit.resetsAt)].filter(Boolean).join(' · ')]);
+    }
+  }
+  for (const account of after.others) {
+    if (account.exhaustedUntil && !['errors', 'config'].includes(account.benchReason)) limited.set(`${account.id}:bench`, [account.name, resetLabel(account.exhaustedUntil)]);
+  }
+  for (const [key, [name, body]] of limited) {
+    if (known && !limitedAccounts.has(key)) notify({ key: `account:limit:${key}`, kind: 'account', tone: 'bad', title: t('notify.account.limit', { name }), body });
+  }
+  limitedAccounts.clear();
+  for (const key of limited.keys()) limitedAccounts.add(key);
+}
+
+// Settings > Notifications.
+function syncNotifySettings() {
+  const settings = readNotifySettings(localStorage);
+  for (const button of document.querySelectorAll('.notify-pos [data-position]')) button.setAttribute('aria-pressed', String(button.dataset.position === settings.position));
+  $('settings-notify-duration').value = String(settings.duration);
+  $('settings-notify-max').value = String(settings.max);
+  for (const input of document.querySelectorAll('[data-notify-kind]')) input.checked = settings.kinds[input.dataset.notifyKind];
+  $('notify-system-row').hidden = !systemNotices();
+  $('settings-notify-system').checked = settings.system && systemNotices() && Notification.permission === 'granted';
+  $('notify-system-warn').hidden = true;
+}
+const setNotify = (name, value) => {
+  localStorage.setItem(`notify.${name}`, value);
+  syncNotifySettings();
+  notifications.apply();
+  syncSummaryNotice();
+};
+for (const button of document.querySelectorAll('.notify-pos [data-position]')) button.onclick = () => setNotify('position', button.dataset.position);
+$('settings-notify-duration').onchange = (event) => setNotify('duration', event.target.value);
+$('settings-notify-max').onchange = (event) => setNotify('max', event.target.value);
+for (const input of document.querySelectorAll('[data-notify-kind]')) input.onchange = () => setNotify(`kind.${input.dataset.notifyKind}`, input.checked);
+$('settings-notify-system').onchange = async (event) => {
+  const toggle = event.target;
+  if (toggle.checked && Notification.permission !== 'granted') {
+    const answer = await Notification.requestPermission().catch(() => 'denied');
+    if (answer !== 'granted') {
+      toggle.checked = false;
+      $('notify-system-warn').hidden = false;
+      return localStorage.setItem('notify.system', false);
+    }
+  }
+  $('notify-system-warn').hidden = true;
+  localStorage.setItem('notify.system', toggle.checked);
+};
+
 // Summaries: a summarized title keeps the original in its tip, a summarized detail gets a link to it.
 const summaries = createSummaries({
   storage: localStorage,
   lookup: (items) => window.__TAURI__.core.invoke('summary_lookup', { items }),
   make: (text, mode) => window.__TAURI__.core.invoke('summary_make', { text, mode }),
   onChange: () => drawSummaries(),
+  onProgress: syncSummaryNotice,
   onError: (error) => deck.debugLog('ui', `summary failed: ${error}`),
 });
 const shownInFull = new Set(); // The details the person opened with "Show original".
@@ -1683,17 +1963,20 @@ function markActiveSession() {
 
 function activate(id) {
   deck.debugLog('ui', `activate ${id}`);
-  // A hidden element forgets its scroll position, so a history chat keeps how far it was from the bottom.
-  for (const chat of chats.values()) {
-    if (chat.shell && !chat.root.hidden) chat.fromBottom = chat.shell.scrollHeight - chat.shell.scrollTop - chat.shell.clientHeight;
+  const previous = chats.get(activeId);
+  const chat = chats.get(id);
+  if (previous !== chat && previous) {
+    // A hidden history chat keeps how far it was from the bottom.
+    if (previous.shell) previous.fromBottom = fromEnd(previous.shell);
+    previous.root.hidden = true;
   }
+  if (chat) chat.root.hidden = false;
   activeId = id;
-  for (const chat of chats.values()) chat.root.hidden = chat.id !== id;
   render();
   markActiveSession();
-  const chat = chats.get(id);
   if (!chat) return syncTerminalButton();
   setAttention(chat, false);
+  closeChatNotices(chat.id);
   if (chat.status === 'replied') setStatus(chat, null);
   if (chat.shell) chat.shell.scrollTop = chat.shell.scrollHeight - chat.shell.clientHeight - (chat.fromBottom ?? 0);
   syncTerminalButton();
@@ -2045,6 +2328,7 @@ function drawSummaries() {
     for (const row of $('tasks-list').querySelectorAll('[data-card]')) summaryTitle(row.querySelector('.act__t'), ...row.summary);
     drawSubagents(infoTasks, infoCommands);
     drawCommands(infoCommands);
+    refreshFailureNotices();
     for (const element of [...boundSummaries.keys()]) drawBound(element);
     if (cardRow?.isConnected) {
       drawCard();
@@ -2527,7 +2811,7 @@ function commandRow(command) {
     : CHIP_TYPE[command.shell] ? [CHIP_TYPE[command.shell], t(`info.task.type.${command.shell.toLowerCase()}`)]
     : ['proc', command.shell];
   const mark = monitor && state === 'running' ? 'live' : state;
-  const key = `${command.shell}:${command.taskId ?? ''}:${command.at}:${command.command}`;
+  const key = commandKey(command);
   const failed = state === 'failed' && command.exit != null;
   const row = monitor
     ? actRow(key, mark, status, title, { meta: [command.event || status], end: isRunningCommand(command) ? t('sidebar.age.now') : time })
@@ -2827,12 +3111,17 @@ function syncInfoPanel() {
     polling = true;
     try {
       const [agents, commands] = await Promise.all([deck.subagents(chat.id, chat.cwd), deck.commands(chat.id, chat.cwd)]);
-      if (generation === infoGeneration) {
+      if (!document.hidden && generation === infoGeneration) {
+        const next = JSON.stringify([agents, commands]);
+        if (next === snapshot) return;
+        snapshot = next;
         drawSubagents(agents, commands);
         drawCommands(commands);
+        noticeFailures(chat, agents, commands);
       }
     } catch {
-      if (generation === infoGeneration) {
+      if (!document.hidden && generation === infoGeneration) {
+        snapshot = undefined;
         drawSubagents([], []);
         drawCommands([]);
       }
@@ -4621,6 +4910,7 @@ function setStatus(chat, status) {
   if ((status === 'waiting' || status === 'replied') && wasWorking && !seen(chat)) {
     setAttention(chat, true);
     chime();
+    noticeChat(chat, status);
   }
   drawStatus(chat);
 }
@@ -4667,6 +4957,7 @@ deck.onTurnEnd((id) => {
 window.addEventListener('focus', () => {
   const chat = chats.get(activeId);
   if (chat) setAttention(chat, false);
+  if (chat) closeChatNotices(chat.id);
   if (chat?.status === 'replied') setStatus(chat, null);
 });
 
@@ -4788,6 +5079,7 @@ deck.onRestarting((id) => {
 });
 
 function setAccounts(state) {
+  noticeAccounts(accountState, state);
   accountState = state;
   drawMeters();
   drawInfo(chats.get(activeId));
@@ -6689,6 +6981,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   clearSettingsFilter();
   section = showSettingsSection(section);
   $('settings-confirm-close').checked = confirmsClose();
+  syncNotifySettings();
   $('settings-always-trust').checked = alwaysTrusts();
   $('settings-bypass').checked = bypassOn();
   $('settings-admin').checked = adminOn();
@@ -8639,6 +8932,7 @@ let updatesBusy = false;
 function checkUpdates(force = false) {
   return updateCheck ??= deck.checkUpdates(force).then((found) => {
     $('update-badge').hidden = !(found?.local || found?.remote || found?.frugalLatest?.newer);
+    noticeUpdate(found);
     return found;
   }, (error) => {
     $('update-badge').hidden = true;
@@ -8884,9 +9178,30 @@ async function updateFrugal(button) {
   }
 }
 // Builds and plugin releases land while the Deck stays open: check each minute and on focus; the backend caches GitHub's answers.
-pollUpdates();
-setInterval(pollUpdates, 60 * 1000);
-window.addEventListener('focus', pollUpdates);
+let updatesClock;
+function startUpdatesClock() {
+  clearInterval(updatesClock);
+  if (document.hidden) return;
+  pollUpdates();
+  updatesClock = setInterval(pollUpdates, 60 * 1000);
+}
+window.addEventListener('focus', () => { if (!document.hidden) pollUpdates(); });
+function syncVisibility() {
+  document.documentElement.classList.toggle('is-hidden', document.hidden);
+  syncNotifyPause();
+  startSidebarClock();
+  syncAccountClock();
+  drawInfo(chats.get(activeId));
+  startInfoElapsed();
+  startInfoClock();
+  syncSortClock();
+  syncRecorderClock();
+  startUpdatesClock();
+  const chat = chats.get(activeId);
+  if (chat && !document.hidden) syncSize(chat);
+}
+document.addEventListener('visibilitychange', syncVisibility);
+syncVisibility();
 render();
 for (const button of document.querySelectorAll('[data-window-action]')) {
   button.onclick = () => deck.windowAction(button.dataset.windowAction);

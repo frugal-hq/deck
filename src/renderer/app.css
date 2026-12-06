@@ -830,6 +830,37 @@ body { transition: opacity var(--dur-short) var(--ease-out); }
 }
 #undo-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; color: var(--color-ink); font-size: var(--text-sm); }
 #sort-dialog { width: min(var(--dialog-sm), 92vw); overflow-y: auto; }
+
+/* Notifications: a stack in a corner of the window. The newest sits at the corner edge: bottom corners grow upward, top corners downward. */
+.notify { --toast-shift: var(--space-xs); position: fixed; z-index: var(--z-toast); display: flex; flex-direction: column; gap: var(--space-xs); width: min(400px, calc(100vw - 2 * var(--space-md))); pointer-events: none; }
+.notify[data-position^="bottom"] { bottom: var(--space-md); }
+.notify[data-position^="top"] { --toast-shift: calc(-1 * var(--space-xs)); top: calc(var(--size-chrome) + var(--space-md)); flex-direction: column-reverse; }
+.notify[data-position$="right"] { right: var(--space-md); }
+.notify[data-position$="left"] { left: calc(var(--side-w) + var(--space-md)); }
+.toast { --tone: var(--color-accent); display: grid; grid-template-columns: var(--icon) minmax(0, 1fr) auto auto; gap: var(--space-3xs) 10px; padding: var(--space-xs) 10px var(--space-xs) var(--space-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper-2); box-shadow: var(--shadow-card); font-size: var(--text-sm); pointer-events: auto; animation: toast-in var(--dur-short) var(--ease-out) both; }
+.toast--ok { --tone: var(--color-ok); }
+.toast--bad { --tone: var(--color-bad); }
+@keyframes toast-in { from { opacity: 0; translate: 0 var(--toast-shift); } }
+.toast__dot { width: var(--space-xs); height: var(--space-xs); margin-top: 7px; border-radius: 50%; background: var(--tone); }
+.toast__title { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.toast__meta { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.toast__body { grid-column: 2 / -1; margin: 0; overflow: hidden; color: var(--color-muted); font-size: 0.8125rem; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.btn.toast__x { grid-column: 4; grid-row: 1; width: var(--size-control-xs); min-height: var(--size-control-xs); height: var(--size-control-xs); margin-block: calc(-1 * var(--space-3xs)); margin-inline-end: calc(-1 * var(--space-3xs)); padding: 0; }
+.btn.toast__x .icon { width: var(--icon-sm); height: var(--icon-sm); }
+.toast__bar { grid-column: 2 / -1; height: var(--size-bar-sm); margin-top: var(--space-2xs); overflow: hidden; border-radius: var(--radius-xs); background: var(--color-control); }
+.toast__bar i { display: block; height: 100%; border-radius: var(--radius-xs); background: var(--color-accent); transform: scaleX(var(--p, 0)); transform-origin: left; transition: transform var(--dur-once) var(--ease-out); }
+.toast__acts { grid-column: 2 / -1; display: flex; gap: var(--space-xs); margin-top: var(--space-2xs); }
+.toast__acts:empty { display: none; }
+.btn.toast__btn { min-height: var(--size-control-xs); padding-inline: 10px; font-size: 0.8125rem; }
+.btn.toast__more { align-self: flex-end; min-height: var(--size-control-xs); padding-inline: 10px; border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); box-shadow: var(--shadow-float); color: var(--color-muted); font-size: var(--text-xs); pointer-events: auto; }
+.btn.toast__more:hover:not(:disabled) { color: var(--color-ink); }
+/* Nothing runs while the window is hidden. */
+:root.is-hidden .toast { animation: none; }
+:root.is-hidden .toast__bar i { transition: none; }
+.notify-pos { display: grid; grid-template-columns: repeat(2, var(--size-control-sm)); gap: var(--space-2xs); }
+.notify-pos button { height: 20px; padding: 0; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-xs); background: var(--color-control); cursor: pointer; transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
+.notify-pos button:hover { border-color: var(--color-rule-2); }
+.notify-pos button[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent); }
 /* A status with nothing to undo shows in full. */
 .undo-bar:has(#undo-run[hidden]) #undo-text { max-width: none; white-space: normal; }
 /* Deck Rec: the toolbar button; its window is rec.html with rec.css. */
