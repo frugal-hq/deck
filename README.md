@@ -12,7 +12,7 @@
 
 Open-source desktop client that wraps the official Claude Code CLI. It runs the real terminal and adds what the CLI lacks: session history, attachments, voice, several accounts, usage limits, and automatic handoff with [Frugal](https://github.com/frugal-hq/frugal).
 
-![Frugal Deck with demo sessions grouped by folder](docs/screenshots/sidebar.png)
+![Frugal Deck: demo sessions grouped by folder, and an earlier session shown as a chat above the terminal](docs/screenshots/main.png)
 
 ## Features
 
@@ -26,14 +26,34 @@ Open-source desktop client that wraps the official Claude Code CLI. It runs the 
 | **Voice and attachments** | Attach files and folders to the prompt. Dictate with a local whisper.cpp model or with Anthropic's voice mode. Optional screen recorder that sends key frames and speech to a chat |
 | **MCP and plugins** | MCP servers per folder, workspace, group, or all chats, with one sign-in shared by your accounts. Plugins and the Frugal plugin managed in Deck |
 | **Settings and languages** | Permissions, accent color, performance limits for what chats start, privacy, debug log. 18 locale files covering 14 languages, picked from your system language |
-| **Installer and updates** | Styled setup and uninstaller, updates for Deck and for the Frugal plugin |
+| **Chat details** | A side panel per chat with its state, account, model, context and tokens, plus its tasks, delegates, commands and monitors. Failed items show why they failed |
+| **Summaries** | Optional, with a small model: long titles shortened to fit their row on one line, failure reasons and results cut to the cause, and a one-line description per task or command. Cached, and the original stays one click away |
+| **Notifications** | A stack in a corner of the window for summary progress, chats that finished or wait for you, failures and updates. Settings > Notifications sets the corner, how long they stay, how many show at once and which kinds appear |
+| **Installer and updates** | Styled setup and uninstaller. Settings > Updates shows Deck and the Frugal plugin with when they were last checked. Updates come from GitHub releases; on the computer that builds Deck, each new local build shows up too |
 
-<details>
-<summary>Settings screenshot</summary>
+## Screenshots
 
-![Settings, Chats section, with the handoff options](docs/screenshots/settings.png)
+All captured from the release build with demo sessions.
 
-</details>
+**Chat details.** Tasks, delegates and commands of the open chat; a failed delegate shows why it failed.
+
+![Chat details panel with tasks and commands, and the card of a failed delegate with its failure reason](docs/screenshots/details.png)
+
+**Notifications.** Summary progress, a chat that finished, and a failed delegate, in the corner of the window.
+
+![Notification stack in the bottom-right corner: summary progress, a finished chat and a failed delegate](docs/screenshots/notifications.png)
+
+**Search.** Finds chats by title and message; Ask AI searches by description.
+
+![Chat search with a match and the Ask AI options](docs/screenshots/search.png)
+
+**Settings > Chats.** Handoff behavior and which texts get summarized.
+
+![Settings, Chats section, with the handoff and summary options](docs/screenshots/settings-chats.png)
+
+**Settings > Notifications.** Corner, duration, how many at once, and which kinds.
+
+![Settings, Notifications section](docs/screenshots/settings-notifications.png)
 
 Releases do not carry a downloadable installer yet, so build it from source (below).
 
