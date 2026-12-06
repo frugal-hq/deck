@@ -1207,6 +1207,8 @@
   "summary.item.monitors": "İzleyiciler",
   "summary.item.delegates": "Temsilciler ve incelemeler",
   "summary.item.tabs": "Sohbet sekmeleri",
+  "summary.item.descriptions": "Açıklamalar",
+  "summary.item.descriptions.tip": "Her görevin, komutun veya izleyicinin ne hakkında olduğunu, ayrıntı kartında başlığının altında tek satırda gösterir",
   "summary.item.failures": "Başarısızlık nedenleri",
   "summary.item.failures.tip": "“Neden başarısız oldu” ve “Denetim neden başarısız oldu” kutuları",
   "summary.item.results": "Sonuçlar",

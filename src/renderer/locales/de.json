@@ -1207,6 +1207,8 @@
   "summary.item.monitors": "Überwachungen",
   "summary.item.delegates": "Delegierte und Prüfungen",
   "summary.item.tabs": "Chat-Tabs",
+  "summary.item.descriptions": "Beschreibungen",
+  "summary.item.descriptions.tip": "Eine Zeile dazu, worum es bei jeder Aufgabe, jedem Befehl oder Monitor geht, unter dem Titel in der Detailkarte",
   "summary.item.failures": "Fehlerursachen",
   "summary.item.failures.tip": "Die Felder „Ursache des Fehlschlags“ und „Ursache der fehlgeschlagenen Prüfung“",
   "summary.item.results": "Ergebnisse",

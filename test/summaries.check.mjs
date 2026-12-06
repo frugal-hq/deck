@@ -126,6 +126,22 @@ assert.equal(taskItem({ kind: 'run' }, false), 'commands');
 assert.equal(commandItem({ shell: 'Bash' }), 'commands');
 assert.equal(taskItem({}, true), 'delegates');
 assert.equal(taskItem({}, false), 'tasks');
+// Descriptions are off by default, take only off or line, and are asked as about:N.
+assert.equal(summaries.mode('descriptions'), 'off');
+assert.equal(summaries.view('descriptions', long[2], 20), long[2]);
+stored.set('summary.descriptions', 'needed');
+assert.equal(summaries.mode('descriptions'), 'off');
+stored.set('summary.descriptions', 'line');
+assert.equal(summaries.mode('descriptions'), 'line');
+assert.ok(summaries.oneLine('descriptions'));
+calls = 0;
+assert.equal(summaries.view('descriptions', long[2], 24), long[2]);
+await idle();
+assert.equal(calls, 1);
+assert.ok(cache.has(`about:24 ${long[2]}`));
+assert.equal(summaries.view('descriptions', long[2], 24), 'short 3');
+assert.equal(await summaries.pending([['descriptions', long[3]], ['descriptions', 'short']]), 1);
+stored.delete('summary.descriptions');
 // progress() counts the queue: done of total while it has work, nothing once it is empty, and not active when it cannot run.
 const ticks = [];
 const counted = createSummaries({ storage, lookup, make, onProgress: () => ticks.push(counted.progress()) });

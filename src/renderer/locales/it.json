@@ -1208,6 +1208,8 @@
   "summary.item.monitors": "Monitor",
   "summary.item.delegates": "Delegati e revisioni",
   "summary.item.tabs": "Schede delle chat",
+  "summary.item.descriptions": "Descrizioni",
+  "summary.item.descriptions.tip": "Una riga su cosa riguarda ogni attività, comando o monitor, sotto il titolo nella scheda dei dettagli",
   "summary.item.failures": "Motivi degli errori",
   "summary.item.failures.tip": "I riquadri con il motivo per cui l’attività o la verifica non è riuscita",
   "summary.item.results": "Risultati",

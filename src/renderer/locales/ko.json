@@ -1171,6 +1171,8 @@
   "summary.item.monitors": "모니터",
   "summary.item.delegates": "위임 및 검토",
   "summary.item.tabs": "채팅 탭",
+  "summary.item.descriptions": "설명",
+  "summary.item.descriptions.tip": "각 작업, 명령, 모니터가 무엇에 관한 것인지 한 줄로, 세부 정보 카드의 제목 아래에 표시합니다",
   "summary.item.failures": "실패 원인",
   "summary.item.failures.tip": "'실패 원인' 및 '검사 실패 원인' 상자",
   "summary.item.results": "결과",

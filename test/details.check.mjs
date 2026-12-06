@@ -1,7 +1,7 @@
 // The chat details card and its rows, run from app.js on a minimal DOM.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSummaries, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, taskItem, commandItem } from '../src/renderer/summaries.mjs';
+import { createSummaries, lineCapacity, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, taskItem, commandItem } from '../src/renderer/summaries.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r', '');
 const app = read('../src/renderer/app.js');
@@ -25,8 +25,8 @@ class Element {
       toggle: (name, on) => { this.className = [...names().filter((entry) => entry !== name), ...(on ? [name] : [])].join(' '); },
     };
   }
-  // A box 200px wide and 8px a character.
-  get clientWidth() { return 200; }
+  // A box 200px wide unless set, and 8px a character.
+  get clientWidth() { return this.width ?? 200; }
   get isConnected() { return true; }
   getBoundingClientRect() { return { height: wrapHeight }; }
   get scrollWidth() { return this.textContent.length * 8; }
@@ -79,13 +79,15 @@ function text(value) { return new Text(value); }
 
 const stored = new Map([['summaries', 'true'], ['summary.tasks', 'line']]);
 const asked = [];
+const modes = [];
 let broken = false;
 const errors = [];
 const summaries = createSummaries({
   storage: { getItem: (key) => stored.get(key) ?? null },
   lookup: async (items) => items.map(({ text, mode }) => (mode.startsWith('line') && text.length <= Number(mode.split(':')[1] ?? lineChars) ? null : text.length <= 280 && mode === 'needed' ? null : false)),
-  make: async (text) => {
+  make: async (text, mode) => {
     asked.push(text);
+    modes.push(mode);
     return broken ? { error: 'Not logged in' } : { text: `short ${text.slice(0, 6)}` };
   },
   onError: (error) => errors.push(error),
@@ -95,7 +97,7 @@ const card = new Element('div');
 const made = []; // The elements drawn since the last scenario; fitTitles measures these.
 const stubs = {
   document: { createElement: (tag) => (made[made.push(new Element(tag)) - 1]), querySelectorAll: () => made.filter((element) => element.dataset.fit !== undefined) },
-  setTimeout: () => 1, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, card, placeCard: () => {},
+  setTimeout: () => 1, lineCapacity, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, card, placeCard: () => {},
   getComputedStyle: () => ({ lineHeight: '20px', fontSize: '14px' }), summaries, taskItem, commandItem,
   t: (key) => key, tp: (key) => key,
   statusMark: () => new Element('i'), icon: () => new Element('i'), typeChip: (type, label) => text(label),
@@ -104,7 +106,7 @@ const stubs = {
   compact: { format: String }, currentIndex: null, TASK_STATUS: {}, shownInFull: new Set(),
 };
 const code = [
-  ...['isLocal', 'taskAccount', 'fitKey', 'wrapped', 'fitted', 'titled', 'commandTitle', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
+  ...['isLocal', 'taskAccount', 'fitKey', 'quietAbout', 'wrapped', 'fitted', 'titled', 'commandTitle', 'activityTitle', 'activityAbout', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
   ...['node', 'taskState', 'summaryTitle', 'fitTitles', 'originalButton', 'originalLink', 'summaryBlock', 'cardBlock', 'drawCard', 'patchChildren', 'whyFailed', 'actRow', 'taskRow'].map(fn),
   'let cardRow = null; let cardPinned = true; let fitTimer = 0;',
   'return { fitTitles, taskRow, open: (row) => { cardRow = row; drawCard(); }, refresh: (row) => { cardRow.card = row.card; drawCard(); } };',
@@ -194,6 +196,54 @@ for (const [name, key, value] of [['disabled', 'summaries', 'false'], ['kind off
   assert.equal(heading().dataset.tip, `${name} ${title}`);
   stored.set(key, before ?? (key === 'summaries' ? 'true' : 'line'));
 }
+
+// The row and the card heading summarize the same text, the task's description and never its result, in one request:
+// the wider heading shows the row's summary, so both say the same thing.
+const brief = 'README: real release screenshots for the deck, replacing the old mockups in the hero section';
+const outcome = 'No file tools; README not edited';
+asked.length = 0;
+modes.length = 0;
+made.length = 0;
+const briefed = () => taskRow({ key: 'chat:readme', name: 'readme', description: brief, status: 'done', kind: 'edit', result: outcome }, true);
+const listed = briefed();
+listed.querySelector('.act__t').width = 120;
+open(listed);
+heading().width = 320;
+fitTitles();
+await idle();
+assert.deepEqual(asked, [brief]);
+assert.equal(modes.length, 1);
+const relisted = briefed();
+refresh(relisted);
+assert.equal(heading().textContent, relisted.querySelector('.act__t').textContent);
+assert.equal(heading().textContent, `short ${brief.slice(0, 6)}`);
+assert.equal(heading().dataset.tip, brief);
+// Every place that names a task, delegate, command or monitor takes its title from the one helper.
+assert.equal(app.split('activityTitle(').length - 1, 6, 'activityTitle call sites');
+for (const stray of ['task.description || task.name', 'command.description || commandTitle']) assert.equal(app.split(stray).length - 1, 0, stray);
+
+// With descriptions on, every item gets one, also when its title and its source fit, fitted to the line it has.
+stored.set('summary.descriptions', 'line');
+asked.length = 0;
+modes.length = 0;
+made.length = 0;
+const plain = () => taskRow({ key: 'chat:plain', name: 'plain', description: 'Fix the README', status: 'done', kind: 'edit' }, true);
+open(plain());
+const about = () => card.querySelector('.card__about');
+assert.ok(about().classList.contains('is-quiet'));
+fitTitles();
+await idle();
+assert.deepEqual(asked, ['Fix the README']);
+assert.equal(modes[0], `about:${lineRoom(200, 'Fix the README'.length * 8, 'Fix the README'.length)}`);
+refresh(plain());
+assert.equal(about().textContent, 'short Fix th');
+assert.ok(!about().classList.contains('is-quiet'));
+assert.equal(heading().textContent, 'Fix the README');
+// Measured again, a description that fits asks nothing more; it is cached for the next draw.
+fitTitles();
+await idle();
+assert.equal(asked.length, 1);
+stored.delete('summary.descriptions');
 
 // A failed call keeps the original on one line and is logged.
 broken = true;

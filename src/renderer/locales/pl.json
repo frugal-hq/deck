@@ -1279,6 +1279,8 @@
   "summary.item.monitors": "Monitory",
   "summary.item.delegates": "Delegaci i recenzje",
   "summary.item.tabs": "Karty czatów",
+  "summary.item.descriptions": "Opisy",
+  "summary.item.descriptions.tip": "Jedna linia o tym, czego dotyczy każde zadanie, polecenie lub monitor, pod tytułem na karcie szczegółów",
   "summary.item.failures": "Przyczyny niepowodzeń",
   "summary.item.failures.tip": "Pola z przyczyną niepowodzenia zadania i sprawdzania",
   "summary.item.results": "Wyniki",

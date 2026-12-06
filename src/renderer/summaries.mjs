@@ -1,10 +1,16 @@
 // Settings > Chats > Summaries: which texts get one, and the queue that asks for them. summary.rs makes and caches them.
 export const SUMMARY_ITEMS = [
   ['tasks', 'line'], ['commands', 'line'], ['monitors', 'line'], ['delegates', 'line'], ['tabs', 'line'],
+  // A line on what a task, command or monitor is about, under its title in the details card, for every item. Off by default: it costs tokens.
+  ['descriptions', 'off'],
   ['failures', 'needed'], ['results', 'needed'], ['errors', 'needed'], ['notifications', 'needed'],
 ];
 const DEFAULTS = Object.fromEntries(SUMMARY_ITEMS);
 const MODES = ['off', 'line', 'needed'];
+// Items that take only some of the modes.
+const CHOICES = { descriptions: ['off', 'line'] };
+// A description is asked as "about:N", for what the text is about rather than its shortened wording.
+const lineMode = (item) => (item === 'descriptions' ? 'about' : 'line');
 export const TOKENS_PER_TEXT = 700;
 // summary.rs clamps a one-line request to the same range.
 export const LINE_MIN = 12;
@@ -17,7 +23,11 @@ export const visualLines = (height, lineHeight) => (height > 0 && lineHeight > 0
 // How many characters of a text fit its box: null when it fits, else its length scaled by the width it has, less a margin.
 // clientWidth is the box, textWidth the text laid out in full (scrollWidth, with the ellipsis off the count).
 export function lineCapacity(clientWidth, textWidth, length, margin = 2) {
-  if (!(clientWidth > 0) || !(textWidth > clientWidth) || !(length > 0)) return null;
+  return textWidth > clientWidth ? lineRoom(clientWidth, textWidth, length, margin) : null;
+}
+// The characters one line of the box holds, whether or not the text fits it: null when nothing is measured.
+export function lineRoom(clientWidth, textWidth, length, margin = 2) {
+  if (!(clientWidth > 0) || !(textWidth > 0) || !(length > 0)) return null;
   return Math.min(LINE_MAX, Math.max(LINE_MIN, Math.floor((clientWidth / textWidth) * length) - margin));
 }
 // After this many failures in a row (signed out, at a limit) the queue waits for the next settings change.
@@ -31,7 +41,7 @@ export const commandItem = (command) => (command.shell === 'Monitor' ? 'monitors
 // lookup answers each { text, mode } with null (it fits), its cached summary, or false; make answers { text } or { error, kind }.
 // kind 'too-long' is a reply over the limit after a retry: the text keeps its original and no failure counts.
 // A 'needed' item is asked as "needed:wrapped" when its block was measured wrapping past NEEDED_LINES; summary.rs then skips its own size rule.
-// A one-line mode is asked as "line:N", N the characters the title has room for; view gives a line item no summary until it has N.
+// A one-line mode is asked as "line:N" ("about:N" for descriptions), N the characters the title has room for; view gives a line item no summary until it has N.
 // progress() counts the work in the queue: done of total, and whether it is still moving. onProgress hears every change of it.
 export function createSummaries({ storage, lookup, make, onChange = () => {}, onError = () => {}, onProgress = () => {}, concurrency = 2 }) {
   const known = new Map();
@@ -44,7 +54,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
   const enabled = () => storage.getItem('summaries') === 'true';
   const mode = (item) => {
     const stored = storage.getItem(`summary.${item}`);
-    return MODES.includes(stored) ? stored : DEFAULTS[item];
+    return (CHOICES[item] ?? MODES).includes(stored) ? stored : DEFAULTS[item];
   };
   const keyOf = (text, length) => `${length}\n${text}`;
   const settle = (entry, summary) => {
@@ -117,7 +127,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       if (!enabled() || length === 'off' || !text) return text;
       if (length === 'line') {
         if (!(chars > 0)) return text;
-        length = `line:${Math.round(chars)}`;
+        length = `${lineMode(item)}:${Math.round(chars)}`;
       } else if (length === 'needed' && chars) length = 'needed:wrapped';
       const key = keyOf(text, length);
       let entry = known.get(key);
@@ -133,7 +143,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
     async pending(pairs) {
       const wanted = new Map();
       for (const [item, text] of pairs) {
-        const length = mode(item);
+        const length = mode(item) === 'line' ? lineMode(item) : mode(item);
         if (text && length !== 'off') wanted.set(keyOf(text, length), { text, mode: length });
       }
       if (!wanted.size) return 0;

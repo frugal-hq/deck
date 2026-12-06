@@ -1279,6 +1279,8 @@
   "summary.item.monitors": "Мониторы",
   "summary.item.delegates": "Делегаты и ревью",
   "summary.item.tabs": "Вкладки чатов",
+  "summary.item.descriptions": "Описания",
+  "summary.item.descriptions.tip": "Строка о том, чему посвящена каждая задача, команда или монитор, под заголовком в карточке деталей",
   "summary.item.failures": "Причины сбоев",
   "summary.item.failures.tip": "Поля с причиной сбоя задачи и причиной непройденной проверки",
   "summary.item.results": "Результаты",

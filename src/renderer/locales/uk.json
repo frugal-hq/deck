@@ -1279,6 +1279,8 @@
   "summary.item.monitors": "Монітори",
   "summary.item.delegates": "Делегати та рев’ю",
   "summary.item.tabs": "Вкладки чатів",
+  "summary.item.descriptions": "Описи",
+  "summary.item.descriptions.tip": "Рядок про те, чого стосується кожне завдання, команда чи монітор, під заголовком у картці деталей",
   "summary.item.failures": "Причини збоїв",
   "summary.item.failures.tip": "Поля з причиною збою завдання та невдалої перевірки",
   "summary.item.results": "Результати",

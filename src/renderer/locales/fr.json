@@ -1208,6 +1208,8 @@
   "summary.item.monitors": "Moniteurs",
   "summary.item.delegates": "Délégués et revues",
   "summary.item.tabs": "Onglets de chat",
+  "summary.item.descriptions": "Descriptions",
+  "summary.item.descriptions.tip": "Une ligne sur l'objet de chaque tâche, commande ou moniteur, sous son titre dans la carte de détails",
   "summary.item.failures": "Raisons des échecs",
   "summary.item.failures.tip": "Les boîtes « Pourquoi ça a échoué » et « Pourquoi la vérification a échoué »",
   "summary.item.results": "Résultats",

@@ -8,7 +8,7 @@ import { trustPromptKey } from './trust.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
 import { initTooltips, tooltipPlacement } from './tips.mjs';
-import { createSummaries, lineCapacity, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
+import { createSummaries, lineCapacity, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
 
 await loadLocale();
@@ -402,7 +402,7 @@ const failedTask = (task) => ['failed', 'timeout', 'changed'].includes(taskState
 const failedCommand = (command) => command.status === 'failed' || command.status === 'timeout';
 function taskFailure(chat, task) {
   const type = task.key.includes(':agent-') && task.key.endsWith('.jsonl') ? 'subagent' : task.kind === 'run' ? 'run' : 'delegate';
-  const title = task.check ? commandTitle(task.check) : task.description || task.name;
+  const title = activityTitle(task);
   const reason = task.failures?.at(-1)?.reason || task.result || '';
   return {
     key: `failed:${chat.id}:${task.key}`,
@@ -418,7 +418,7 @@ function commandFailure(chat, command) {
     key: `failed:${chat.id}:${commandKey(command)}`,
     kind: 'failed',
     tone: 'bad',
-    title: t('notify.failed.command', { title: command.description || commandTitle(command.command) }),
+    title: t('notify.failed.command', { title: activityTitle(command) }),
     body: command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS.failed,
     actions: [{ label: t('notify.failed.details'), run: () => showFailure(chat.id, commandKey(command)) }],
   };
@@ -2151,6 +2151,11 @@ const taskAccount = (task) => (task.account ? accountLabel(task.account) : task.
 const taskSpan = (seconds) => (seconds == null ? '' : seconds < 60 ? tp('time.seconds', seconds) : spanText(seconds * 1000));
 // A run job's command names it, without the cd, export and set steps around it.
 const commandTitle = (check) => check.split(/;|&&/).map((part) => part.trim()).filter((part) => part && !/^(set|export|cd|taskkill)\b|^\w+=/.test(part)).join(' && ') || check;
+// The one title a task, delegate, command or monitor shows: list row, card heading, its tip, notices and the token estimate.
+// From what the item was asked to do, never its result, so every place summarizes the same text.
+const activityTitle = (entry) => ('shell' in entry ? entry.description || commandTitle(entry.command) : entry.check ? commandTitle(entry.check) : entry.description || entry.name);
+// The text its description says what it is about.
+const activityAbout = (entry) => ('shell' in entry ? entry.command || entry.description : entry.check || entry.description || entry.name);
 
 const isFailed = (task) => task.status === 'failed' || task.status === 'not delegated';
 // An edit whose check failed with no error, or the same way twice: the check or the brief was wrong, the changes stay in the tree.
@@ -2200,12 +2205,16 @@ let cardTimer = 0;
 const rowControl = (row) => (row.matches('button') ? row : row.querySelector('button'));
 
 // A one-line title is measured where it is drawn; only one that overflows asks for a summary, sized to the characters that fit.
+// A description is asked for every item, sized to the line it has, whether or not its source fits.
 const fitted = new Map(); // slot, item and text -> the characters last asked for
 const titled = new WeakMap();
 const wrapped = new Set(); // detail blocks measured wrapping past NEEDED_LINES, asked for as needed:wrapped
 let fitTimer = 0;
 let resizeTimer = 0;
 const fitKey = ({ slot, item, original }) => `${slot}\n${item}\n${original}`;
+// A description shows only once summarized: until then its source is on screen already, as the title or the command.
+// Kept in place with no height, so its overflow is still measured and asks for one.
+const quietAbout = (element, item, original) => element.classList.toggle('is-quiet', item === 'descriptions' && element.textContent === original);
 
 function summaryTitle(element, item, original, slot = 'row') {
   const info = { item, original, slot };
@@ -2213,6 +2222,7 @@ function summaryTitle(element, item, original, slot = 'row') {
   element.dataset.fit = '';
   const text = summaries.view(item, original, fitted.get(fitKey(info)));
   if (element.textContent !== text) element.textContent = text;
+  quietAbout(element, item, original);
   // One line holds also while the summary is pending or after it failed.
   element.classList.toggle('is-line', summaries.oneLine(item));
   fitTimer ||= setTimeout(fitTitles, 60);
@@ -2238,6 +2248,7 @@ function fitTitles() {
     if (!info || !summaries.oneLine(info.item)) continue;
     const full = element.textContent === info.original;
     let chars = lineCapacity(element.clientWidth, element.scrollWidth, element.textContent.length);
+    if (chars === null && info.item === 'descriptions' && full) chars = lineRoom(element.clientWidth, element.scrollWidth, element.textContent.length);
     if (chars === null) continue;
     const key = fitKey(info);
     const last = fitted.get(key);
@@ -2248,6 +2259,7 @@ function fitTitles() {
     }
     fitted.set(key, chars);
     element.textContent = summaries.view(info.item, info.original, chars);
+    quietAbout(element, info.item, info.original);
   }
 }
 
@@ -2346,14 +2358,18 @@ async function openChatTexts() {
     const [tasks, commands] = await Promise.all([deck.subagents(chat.id, chat.cwd), deck.commands(chat.id, chat.cwd)]).catch(() => [[], []]);
     for (const task of tasks.slice(-20)) {
       const delegate = !/:agent-[^:]+\.jsonl$/.test(task.key) && task.kind !== 'run';
-      pairs.push([taskItem(task, delegate), task.check ? commandTitle(task.check) : task.description || task.name]);
+      pairs.push([taskItem(task, delegate), activityTitle(task)]);
+      pairs.push(['descriptions', activityAbout(task)]);
       for (const f of task.failures ?? []) pairs.push([f.cause === 'account' ? 'errors' : 'failures', f.reason]);
       if (!task.failures?.length && task.result && ['failed', 'not delegated', 'cancelled', 'interrupted'].includes(task.status)) {
         pairs.push([task.cause === 'account' ? 'errors' : 'failures', task.result]);
       }
       pairs.push(['results', task.result]);
     }
-    for (const command of commands.slice(-20)) pairs.push([commandItem(command), command.description || commandTitle(command.command)]);
+    for (const command of commands.slice(-20)) {
+      pairs.push([commandItem(command), activityTitle(command)]);
+      pairs.push(['descriptions', activityAbout(command)]);
+    }
   }));
   return pairs;
 }
@@ -2445,10 +2461,17 @@ function drawCard() {
   const scrolled = new Map([...card.querySelectorAll('pre')].map((box) => [label(box), box.scrollTop]));
   const head = node('div', 'card__head');
   const heading = node('strong', 'card__title', data.title);
+  // A muted line on what the item is about, under its title; it fits one line like the title does.
+  let about = null;
+  if (data.item && data.about && summaries.oneLine('descriptions')) {
+    about = node('span', 'card__about');
+    summaryTitle(about, 'descriptions', data.about, 'about');
+  }
   if (data.item) {
-    summaryTitle(heading, data.item, data.title, 'card');
+    // The row's slot: the heading shows the row's summary, from one request, so both say the same; a narrower box asks both for fewer.
+    summaryTitle(heading, data.item, data.title);
     // The header is cut to one line; list rows get no tip, since this card is their full view.
-    heading.dataset.tip = data.title;
+    heading.dataset.tip = [data.title, about && !about.classList.contains('is-quiet') && about.textContent].filter(Boolean).join('\n');
   }
   head.append(statusMark(data.state, data.status), heading);
   if (cardPinned) {
@@ -2462,6 +2485,7 @@ function drawCard() {
     close.onclick = () => closeCard(true);
     head.append(close);
   }
+  if (about) head.append(about);
   const sub = node('span', 'card__sub');
   sub.append(typeChip(...data.type), node('span', data.bad ? 'is-bad' : '', data.sub));
   head.append(sub);
@@ -2696,7 +2720,7 @@ function taskRow(task, twoLine = false) {
   const state = taskState(task);
   const status = stateLabel(state, task);
   const account = taskAccount(task);
-  const title = task.check ? commandTitle(task.check) : task.description || task.name;
+  const title = activityTitle(task);
   const seconds = task.running && task.updatedAt ? Math.round((Date.now() - task.updatedAt) / 1000) : task.seconds;
   const cost = task.cost != null && t('common.cost-usd', { amount: task.cost.toFixed(2) });
   // A run job is a command frugal ran on this computer, with no model or account: its own chip, not Delegate plus Local.
@@ -2723,6 +2747,7 @@ function taskRow(task, twoLine = false) {
       sub: [taskStatus(task), taskSpan(seconds)].filter(Boolean).join(' · '),
       bad: isFailed(task),
       why: whyFailed(task),
+      about: activityAbout(task),
       cmd: task.check,
       rows: [
         [t('info.task'), !task.check && task.description !== title && task.description],
@@ -2805,7 +2830,7 @@ function commandRow(command) {
   const status = state === 'failed' && command.exit != null ? t('info.status.exit', { code: command.exit }) : TASK_STATUS[state];
   const at = Date.parse(command.at);
   const time = infoTime(at);
-  const title = command.description || commandTitle(command.command);
+  const title = activityTitle(command);
   const monitor = command.shell === 'Monitor';
   const type = monitor ? ['monitor', t('info.task.type.monitor')]
     : CHIP_TYPE[command.shell] ? [CHIP_TYPE[command.shell], t(`info.task.type.${command.shell.toLowerCase()}`)]
@@ -2824,6 +2849,7 @@ function commandRow(command) {
     state: mark, status, title, item, type,
     sub: [status, time].filter(Boolean).join(' · '),
     bad: state === 'failed' || state === 'timeout',
+    about: activityAbout(command),
     cmd: command.command,
     rows: [
       [t('info.commands.event'), command.event],
