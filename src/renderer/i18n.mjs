@@ -41,6 +41,15 @@ export function currentLanguage() {
   return language;
 }
 
+// How long ago something was, as a phrase in the language: "now", "2 minutes ago", "3 hours ago".
+export function ago(ms, locale) {
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return format.format(0, 'second');
+  if (minutes < 60) return format.format(-minutes, 'minute');
+  return minutes < 1440 ? format.format(-Math.floor(minutes / 60), 'hour') : format.format(-Math.floor(minutes / 1440), 'day');
+}
+
 function interpolate(message, vars) {
   return message.replace(/\{([^{}]+)\}/g, (placeholder, name) =>
     Object.hasOwn(vars, name) ? String(vars[name]) : placeholder);

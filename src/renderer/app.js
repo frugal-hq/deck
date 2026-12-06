@@ -5719,7 +5719,7 @@ function openMenu(x, y, items, source) {
   // A menu inside a modal must be its descendant to receive focus and clicks.
   const parent = source?.closest('dialog') ?? document.body;
   if (menu.parentElement !== parent) parent.append(menu);
-  menu.replaceChildren(...items.map(({ label, run, danger, checked, icon: glyph, separator, depth }) => {
+  menu.replaceChildren(...items.map(({ label, run, danger, checked, icon: glyph, separator, depth, tip }) => {
     if (separator) return Object.assign(node('div', 'menu__separator'), { role: 'separator' });
     const item = document.createElement('button');
     item.type = 'button';
@@ -5728,6 +5728,7 @@ function openMenu(x, y, items, source) {
     if (checked !== undefined) item.ariaChecked = String(checked);
     item.toggleAttribute('data-danger', Boolean(danger));
     item.textContent = label;
+    if (tip) item.dataset.tip = tip;
     if (glyph) item.prepend(icon(glyph));
     if (depth) item.style.setProperty('--menu-depth', depth);
     item.onclick = () => {
@@ -8470,27 +8471,31 @@ async function installUpdate(source, button) {
   }
 }
 
-function updateRow(text, action, tip, run, detail, primary = false) {
+function updateButton(label, run, { tip, style } = {}) {
+  const button = node('button', style ? `btn ${style}` : 'btn', label);
+  button.type = 'button';
+  button.disabled = updatesBusy;
+  if (tip) button.dataset.tip = tip;
+  button.onclick = () => run(button);
+  return button;
+}
+
+// A version, or a notice, as one Settings row: text left, controls right.
+function updateRow(label, number, hint, { tone, detail } = {}) {
   const row = node('div', 'row');
-  const label = node('div', 'row__main');
-  if (text) label.append(node('span', null, text));
-  if (detail) {
-    const line = node('p', 'settings__hint row__meta row__meta--path', detail);
-    line.dataset.tip = detail;
-    label.append(line);
+  const text = node('div', 'row__text');
+  const title = node('span', 'row__label', label);
+  if (number) title.append(' ', node('span', 'ver', number));
+  text.append(title);
+  if (hint) {
+    const line = node('p', 'row__hint');
+    line.append(tone ? node('span', `dot dot--${tone}`, hint) : hint);
+    text.append(line);
   }
-  row.append(label);
-  if (run) {
-    const controls = node('div', 'row__controls');
-    const button = node('button', primary ? 'btn btn--accent' : 'btn', action);
-    button.type = 'button';
-    button.disabled = updatesBusy;
-    button.dataset.tip = tip;
-    button.onclick = () => run(button);
-    controls.append(button);
-    row.append(controls);
-  }
-  return row;
+  if (detail) text.append(node('p', 'row__hint row__meta', String(detail)));
+  const controls = node('div', 'row__ctl');
+  row.append(text, controls);
+  return { row, controls };
 }
 
 function updateRetry(text, error) {
@@ -8499,32 +8504,27 @@ function updateRetry(text, error) {
   message.setAttribute('role', 'status');
   state.append(message);
   if (error) state.append(node('p', 'settings__hint row__meta', error));
-  const retry = node('button', 'btn', t('common.retry'));
-  retry.type = 'button';
-  retry.disabled = updatesBusy;
-  retry.onclick = loadUpdates;
-  state.append(retry);
+  state.append(updateButton(t('common.retry'), () => loadUpdates(true)));
   return state;
 }
 
+// The menu ends at its button's right edge, and opens above it when it would leave the window.
 function updateMenu(label, items) {
-  const button = node('button', 'btn btn--icon btn--ghost');
-  button.type = 'button';
+  const button = updateButton('', () => {
+    const anchor = button.getBoundingClientRect();
+    openMenu(anchor.right, anchor.bottom + 4, items(button), button);
+    menu.style.left = `${Math.max(8, anchor.right - menu.offsetWidth)}px`;
+    if (anchor.bottom + 4 + menu.offsetHeight > innerHeight - 8) menu.style.top = `${anchor.top - menu.offsetHeight - 4}px`;
+  }, { tip: t('settings.updates.menu.tip'), style: 'btn--icon btn--ghost' });
   button.append(icon('more'));
-  button.disabled = updatesBusy;
-  button.dataset.tip = t('settings.updates.menu.tip');
   button.setAttribute('aria-label', t('settings.updates.menu.label', { label }));
   button.setAttribute('aria-haspopup', 'menu');
   button.ariaExpanded = 'false';
-  button.onclick = () => {
-    const { right, bottom } = button.getBoundingClientRect();
-    openMenu(right, bottom + 4, items(button), button);
-  };
   return button;
 }
 
 // The Deck checks GitHub releases and this exe's build folder. Frugal checks the source Claude Code records.
-async function loadUpdates() {
+async function loadUpdates(force = false) {
   const deckList = $('update-deck-list');
   const pluginList = $('update-plugin-list');
   const status = $('update-status');
@@ -8535,96 +8535,65 @@ async function loadUpdates() {
   try {
     // An update can finish while a background check still holds the previous version.
     if (updatesBusy) await updateCheck?.catch(() => {});
-    found = await checkUpdates(true);
+    found = await checkUpdates(force);
   } catch (error) {
     failure = error?.message ?? error;
   }
   status.textContent = '';
   if (!found?.version) {
-    deckList.append(updateRetry(t('update.check-error'), failure));
+    deckList.replaceChildren(updateRetry(t('update.check-error'), failure));
     return;
   }
-  const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest, folder, frugalFolder } = found;
-  const install = t('update.install-tip');
-  const versionRow = (label, number, hint) => {
-    const row = node('div', 'row');
-    const text = node('div', 'row__text');
-    const title = node('span', 'row__label', label);
-    if (number) title.append(' ', node('span', 'ver', number));
-    text.append(title);
-    if (hint) text.append(node('p', 'row__hint', hint));
-    const controls = node('div', 'row__ctl');
-    row.append(text, controls);
-    return { row, controls };
-  };
-  const fromBuilds = Boolean(buildFolder) && localStorage.getItem('deckUpdateSource') !== 'github';
-  // The Deck gets the primary action when both have an update to install.
-  const deckNewer = fromBuilds ? Boolean(local) : Boolean(remote?.url);
-  const available = fromBuilds ? local : remote;
-  const deckHint = fromBuilds
-    ? local ? t('update.local.build', { date: new Date(local.built).toLocaleString() }) : t('update.local.no-build')
-    : remote
-      ? t(remote.url ? 'update.available' : 'update.github.no-installer', { version: remote.version })
-      : error == null ? t('update.current') : '';
-  const deckVersion = versionRow(t('update.deck.label'), version, deckHint);
-  const sourceToInstall = fromBuilds ? available?.path : available?.url;
+  const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest, folder, frugalFolder, checkedAge } = found;
+  const releases = 'https://github.com/frugal-hq/deck/releases';
+  // A local build always shows, as it is the newest thing on a computer that builds the Deck; everyone else has no build folder and gets GitHub releases.
+  const sourceToInstall = local?.path ?? remote?.url;
+  const failed = !local && error != null && !remote;
+  const deckHint = local ? t('update.local.build', { date: new Date(local.built).toLocaleString() })
+    : remote ? t(remote.url ? 'update.ready' : 'update.github.no-installer', { version: remote.version })
+      : failed ? t('update.github.check-error') : t('update.current');
+  const deckRow = updateRow(t('update.deck.label'), version, deckHint, { tone: sourceToInstall ? 'ok' : failed ? 'bad' : null, detail: failed ? error : null });
+  if (sourceToInstall || remote?.page) deckRow.controls.append(updateButton(t('settings.updates.whats-new'), () => deck.openLink(remote?.page ?? releases), { style: 'btn--ghost' }));
   if (sourceToInstall) {
-    const restart = node('button', 'btn btn--accent', t('update.restart-and-update'));
-    restart.type = 'button';
-    restart.disabled = updatesBusy;
-    restart.dataset.tip = install;
-    restart.onclick = () => installUpdate(sourceToInstall, restart);
-    deckVersion.controls.append(restart);
+    deckRow.controls.append(updateButton(t('update.restart-and-update'), (button) => installUpdate(sourceToInstall, button), { tip: t('update.install-tip'), style: 'btn--accent' }));
+  } else {
+    deckRow.controls.append(updateButton(failed ? t('common.retry') : t('update.check-now'), () => loadUpdates(true)));
   }
-  deckVersion.controls.append(updateMenu(t('update.deck.label'), () => [
-    ...(folder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(folder) }] : []),
+  deckRow.controls.append(updateMenu(t('update.deck.label'), (button) => [
+    ...(buildFolder ? [{ label: t('recordings.reveal'), tip: buildFolder, run: () => deck.openLink(buildFolder) }] : folder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(folder) }] : []),
     { label: t('settings.updates.menu.github'), run: () => deck.openLink('https://github.com/frugal-hq/deck') },
-    { label: t('update.release-notes'), run: () => deck.openLink(remote?.page ?? 'https://github.com/frugal-hq/deck/releases') },
+    { label: t('settings.updates.menu.history'), run: () => deck.openLink(releases) },
     { label: t('settings.updates.menu.copy-version'), run: () => navigator.clipboard.writeText(version).then(
       () => { $('update-status').textContent = t('settings.debug.copied'); },
-      (failed) => { $('update-status').textContent = String(failed); },
+      (reason) => { $('update-status').textContent = String(reason); },
     ) },
+    { separator: true },
+    { label: t('update.file.label'), tip: t('update.file.tip'), run: () => installUpdate(null, button) },
   ]));
-  const rows = [deckVersion.row];
-  if (!fromBuilds && error != null && !remote) rows.push(updateRetry(t('update.github.check-error'), error));
-  if (buildFolder) {
-    const use = (source) => () => {
-      localStorage.setItem('deckUpdateSource', source);
-      loadUpdates();
-    };
-    rows.push(fromBuilds
-      ? updateRow(t('update.source.local-builds'), t('update.source.use-github'), t('update.source.deck-github-tip'), use('github'), buildFolder)
-      : updateRow(t('update.source.github'), t('update.source.use-builds'), t('update.source.builds-tip'), use('local'), 'frugal-hq/deck'));
-  }
-  rows.push(updateRow('', t('update.file.label'), t('update.file.tip'), (button) => installUpdate(null, button)));
-  deckList.replaceChildren(...rows);
+  deckList.replaceChildren(deckRow.row);
 
   const { version: latest, newer, dirty } = frugalLatest ?? {};
   const pluginHint = !frugal ? t('update.plugin.not-installed')
     : dirty ? t('update.plugin.dirty')
-      : newer ? t('update.available', { version: latest })
-        : latest ? t('update.current') : '';
-  const pluginVersion = versionRow(t('update.plugin.label'), frugal, pluginHint);
-  const check = node('button', 'btn', t('update.check-now'));
-  check.type = 'button';
-  check.disabled = updatesBusy;
-  check.onclick = loadUpdates;
-  pluginVersion.controls.append(check, updateMenu(t('update.plugin.label'), (button) => [
-    ...(frugalFolder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(frugalFolder) }] : []),
-    { label: t('settings.updates.menu.github'), run: () => deck.openLink(`https://github.com/${frugalSource?.repo ?? 'frugal-hq/frugal'}`) },
-    ...(frugal ? [{ label: t('setup.reinstall.action'), run: () => reinstallFrugal(button) }] : []),
-  ]));
-  const pluginRows = [pluginVersion.row];
-  if (!frugal) pluginRows.push(updateRow('', t('common.install'), t('update.plugin.install-tip'), (button) => setFrugalSource(true, button)));
-  else if (dirty) pluginRows.push(updateRow('', undefined, undefined, undefined, t('update.plugin.dirty-tip')));
-  else if (newer) pluginRows.push(updateRow('', t('update.plugin.update'), t('update.plugin.update-tip'), updateFrugal, undefined, !deckNewer));
-  else if (!latest) pluginRows.push(updateRetry(t('update.plugin.unknown-version')));
+      : newer ? t('update.ready', { version: latest })
+        : latest ? t('update.checked', { when: ago(checkedAge ?? 0, currentLanguage()) })
+          : t('update.plugin.unknown-version');
+  const plugin = updateRow(t('update.plugin.label'), frugal, pluginHint, { tone: frugal && newer && !dirty ? 'ok' : null, detail: frugal && dirty ? t('update.plugin.dirty-tip') : null });
+  // The Deck gets the primary action when both have an update to install.
+  if (!frugal) plugin.controls.append(updateButton(t('common.install'), (button) => setFrugalSource(true, button), { tip: t('update.plugin.install-tip') }));
+  else if (newer && !dirty) plugin.controls.append(updateButton(t('update.plugin.update'), updateFrugal, { tip: t('update.plugin.update-tip'), style: sourceToInstall ? '' : 'btn--accent' }));
   const fromFolder = frugalSource?.source === 'directory';
   const source = fromFolder ? frugalSource.path : frugalSource?.repo ?? frugalSource?.url;
   const kind = fromFolder ? t('update.source.folder') : frugalSource?.repo ? 'GitHub' : source ? t('update.source.other-kind') : t('update.source.unknown');
-  const sourceTip = fromFolder ? t('update.source.plugin-github-tip') : t('update.source.folder-tip');
-  pluginRows.push(updateRow(t('update.source.label', { kind }), fromFolder ? t('update.source.use-github') : t('update.source.use-folder'), sourceTip, (button) => setFrugalSource(fromFolder, button), source));
-  pluginList.replaceChildren(...pluginRows);
+  const sourceTip = [fromFolder ? t('update.source.plugin-github-tip') : t('update.source.folder-tip'), t('update.source.label', { kind }), source].filter(Boolean).join('\n');
+  plugin.controls.append(updateButton(t('update.check-now'), () => loadUpdates(true)), updateMenu(t('update.plugin.label'), (button) => [
+    ...(frugalFolder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(frugalFolder) }] : []),
+    { label: t('settings.updates.menu.github'), run: () => deck.openLink(`https://github.com/${frugalSource?.repo ?? 'frugal-hq/frugal'}`) },
+    ...(frugal ? [{ label: t('setup.reinstall.action'), run: () => reinstallFrugal(button) }] : []),
+    { separator: true },
+    { label: fromFolder ? t('update.source.use-github') : t('update.source.use-folder'), tip: sourceTip, run: () => setFrugalSource(fromFolder, button) },
+  ]));
+  pluginList.replaceChildren(plugin.row);
 }
 
 async function setFrugalSource(github, button) {
@@ -8649,7 +8618,10 @@ async function frugalChanged(text) {
   $('update-plugin-status').textContent = open.length ? t('update.plugin.load-on-restart', { text }) : t('update.plugin.load-on-start', { text });
   const restart = $('update-plugin-restart');
   restart.replaceChildren();
-  if (open.length) restart.append(updateRow(tp('update.restart.previous', open.length), t('update.restart.action'), t('update.restart.tip'), restartChats));
+  if (!open.length) return;
+  const notice = updateRow(tp('update.restart.previous', open.length));
+  notice.controls.append(updateButton(t('update.restart.action'), restartChats, { tip: t('update.restart.tip') }));
+  restart.append(notice.row);
 }
 async function restartChats(button) {
   lockUpdates(button, true);

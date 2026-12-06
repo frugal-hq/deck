@@ -1197,6 +1197,7 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 #settings-dialog :is(.section, .main__head) .btn:disabled { opacity: 0.6; cursor: not-allowed; }
 #settings-dialog .console:empty::before { content: attr(data-empty); color: var(--color-muted); }
 #settings-dialog #settings-updates .group__rows > div + div { border-block-start: var(--rule-hair) solid var(--color-rule); }
+#settings-dialog #settings-updates p[role="status"]:not(:empty) { padding-block-end: var(--space-sm); }
 #settings-dialog #perf-status, #settings-dialog #update-plugin-status { font-size: var(--text-xs); }
 #settings-dialog #perf-suggest-row:not(:has(> :not([hidden]))), #perf-state:empty { display: none; }
 @media (max-width: 46rem) {
@@ -1337,6 +1338,7 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 /* Tools, and actions in a group title. */
 #settings-dialog .settings__title--tool { display: flex; align-items: center; gap: var(--space-xs); color: var(--color-ink); font-weight: 500; }
 .tile { display: grid; place-items: center; width: var(--size-control-xs); height: var(--size-control-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); }
+.tile--off { background: var(--color-control); color: var(--color-muted); }
 #settings-dialog .settings__title--act { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
 .settings__title--act .btn { min-height: var(--size-control-xs); }
 /* The models dialog (.mdl): what the account delegates to, with Remove and Undo, and one to add. */

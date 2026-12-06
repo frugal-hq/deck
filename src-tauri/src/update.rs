@@ -35,9 +35,15 @@ fn newer(tag: &str, current: &str) -> bool {
     parts(tag) > parts(current)
 }
 
-// Where cargo tauri build puts the installer, on the computer this exe was built on.
+// Where cargo tauri build puts the installer, on the computer this exe was built on. build.rs records the folder of each build in
+// the Deck's data folder, so a repo that moved since this exe was built still shows its new installers; the compiled-in folder is the fallback.
+// End users never run build.rs, so they have no record and no folder, and only get GitHub releases.
 fn build_folder() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bundle/nsis")
+    crate::recorder::deck_file("build-folder.txt")
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map(|text| PathBuf::from(text.trim()))
+        .filter(|folder| folder.is_dir())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bundle/nsis"))
 }
 
 // The installer copies the exe with its build time, and the bundle step follows it by seconds, so a later build is newer.
@@ -130,10 +136,14 @@ pub async fn update_check(app: AppHandle, force: Option<bool>) -> Value {
         // A folder source is read locally each time, so its uncommitted changes show at once; a new frugal or source refetches.
         let github = source["source"] == "github";
         let key = json!([source, frugal]);
+        let mut age = Duration::ZERO;
         let (remote, cached) = {
             let mut cache = REMOTE.lock().unwrap();
             match cache.as_ref().filter(|(at, k, _)| force != Some(true) && at.elapsed() < REMOTE_TTL && *k == key) {
-                Some((_, _, remote)) => remote.clone(),
+                Some((at, _, remote)) => {
+                    age = at.elapsed();
+                    remote.clone()
+                }
                 None => {
                     let remote = (latest_release(), if github { check() } else { Value::Null });
                     *cache = Some((Instant::now(), key, remote.clone()));
@@ -142,9 +152,11 @@ pub async fn update_check(app: AppHandle, force: Option<bool>) -> Value {
             }
         };
         let latest = if github { cached } else { check() };
+        // A folder source was just read.
+        let checked_age = if github { age.as_millis() as u64 } else { 0 };
         let folder = Some(build_folder()).filter(|folder| folder.is_dir());
         json!({ "version": env!("CARGO_PKG_VERSION"), "local": local_build(), "remote": remote.as_ref().ok().cloned().flatten(), "error": remote.err(), "buildFolder": folder,
-                "frugal": frugal, "frugalSource": source, "frugalLatest": latest,
+                "frugal": frugal, "frugalSource": source, "frugalLatest": latest, "checkedAge": checked_age,
                 "folder": std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)), "frugalFolder": accounts::frugal_dir(&store) })
     })
     .await

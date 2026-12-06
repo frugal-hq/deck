@@ -56,7 +56,19 @@ fn check_syntax(file: &Path, text: &str) {
 {}", file.display(), String::from_utf8_lossy(&out.stderr));
 }
 
+// Records where this build's installer will land, in the Deck's data folder (the same one the app reads), so the Deck offers it as an update even after the repo moves.
+fn record_build_folder() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let (Some(home), Some(manifest)) = (std::env::var_os("USERPROFILE"), std::env::var_os("CARGO_MANIFEST_DIR")) else { return };
+    let folder = Path::new(&manifest).join("target/release/bundle/nsis");
+    let dir = Path::new(&home).join(".frugal-deck");
+    if fs::create_dir_all(&dir).is_ok() {
+        let _ = fs::write(dir.join("build-folder.txt"), folder.to_string_lossy().as_bytes());
+    }
+}
+
 fn main() {
+    record_build_folder();
     let dist = Path::new("dist");
     let _ = fs::remove_dir_all(dist);
     for item in FRONTEND {

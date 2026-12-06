@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chain, currentLanguage, loadLocale, pickLanguage, t, tp } from '../src/renderer/i18n.mjs';
+import { ago, chain, currentLanguage, loadLocale, pickLanguage, t, tp } from '../src/renderer/i18n.mjs';
 
 assert.equal(pickLanguage('fr', ['es-PE']), 'fr');
 assert.equal(pickLanguage('unknown', ['es-AR']), 'es');
@@ -8,6 +8,14 @@ assert.equal(pickLanguage(null, ['pt']), 'pt-BR');
 assert.equal(pickLanguage(null, ['zh-TW']), 'zh-CN');
 assert.equal(pickLanguage(null, ['unknown']), 'en');
 assert.equal(pickLanguage('fr', ['es-PE'], ['en', 'es']), 'es');
+
+assert.equal(ago(0, 'en'), 'now');
+assert.equal(ago(30_000, 'en'), 'now');
+assert.equal(ago(2 * 60_000 + 5_000, 'en'), '2 minutes ago');
+assert.equal(ago(3 * 3_600_000, 'en'), '3 hours ago');
+assert.equal(ago(2 * 86_400_000, 'en'), '2 days ago');
+assert.equal(ago(-5, 'en'), 'now');
+assert.equal(ago(2 * 3_600_000, 'es'), 'hace 2 horas');
 
 assert.deepEqual(chain('es-PE'), ['es-PE', 'es', 'en']);
 assert.deepEqual(chain('en'), ['en']);
