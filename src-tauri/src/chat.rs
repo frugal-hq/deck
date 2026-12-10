@@ -445,10 +445,15 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
         let (auto_on, auto_delegates): (Vec<_>, Vec<_>) = accounts::array(&settings["mcpAuto"]).iter().filter_map(Value::as_str).filter(|name| !accounts::is_frugal(name)).map(str::to_owned)
             .partition(|name| picked.as_ref().is_some_and(|picked| picked.contains(name)));
         crate::mcp::share_tokens(&accounts);
-        let (allowed, denied, mcp, delegate_only) = accounts.chat_mcp(account["id"].as_str().unwrap_or_default(), &folder, topic, &workspaces, (&auto_on, &auto_delegates))?;
-        let plugin_dirs = chat_plugin_dirs(&accounts, account, &settings["pluginStates"], picked.as_deref());
+        let (mut allowed, mut denied, mut mcp, delegate_only) = accounts.chat_mcp(account["id"].as_str().unwrap_or_default(), &folder, topic, &workspaces, (&auto_on, &auto_delegates))?;
+        // The chat's own rules go on top of the scopes', for every session of its handoff chain; a handoff that leaves them behind starts without.
+        let diff = if chain_rules { crate::rules::chain_diff(&settings, &crate::rules::chain_root(&index, &settings, place)) } else { json!({}) };
+        let own = accounts::read_json(&accounts.claude_json(account), json!({}));
+        crate::rules::apply_mcp(&settings, &accounts.deck_servers(), &own, account["id"].as_str().unwrap_or_default(), &diff, &delegate_only, &mut allowed, &mut denied, &mut mcp);
+        let plugin_states = crate::rules::apply_plugins(crate::plugins::scoped_states(&settings, topic, &workspaces), &diff);
+        let plugin_dirs = chat_plugin_dirs(&accounts, account, &plugin_states, picked.as_deref());
         let store_settings = accounts::read_json(&accounts.store_dir().join("settings.json"), json!({}));
-        let enabled = crate::plugins::chat_enabled_plugins(&settings["pluginStates"], picked.as_deref(), &store_settings, &accounts::read_json(&dir.join("settings.json"), json!({})));
+        let enabled = crate::plugins::chat_enabled_plugins(&plugin_states, picked.as_deref(), &store_settings, &accounts::read_json(&dir.join("settings.json"), json!({})));
         Ok((allowed, denied, mcp, delegate_only, topic.map(str::to_owned), workspaces.first().map(|w| w.to_string()), plugin_dirs, enabled))
     })();
     let (allowed, denied, deck_mcp, delegate_only, deck_group, deck_workspace, plugin_dirs, enabled_plugins) = match prepared {

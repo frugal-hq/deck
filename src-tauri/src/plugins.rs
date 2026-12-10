@@ -172,7 +172,48 @@ pub fn plugins_set(accounts: State<'_, Mutex<Accounts>>, states: Value) -> Resul
     accounts.save(&settings).map_err(|e| e.to_string())
 }
 
-fn valid_id(id: &str) -> bool {
+// A workspace or group can turn a plugin on or off against the global states: pluginsOn and pluginsOff hold the ids, keyed like the MCP scopes.
+fn scope_key(scope: &Value) -> Result<String> {
+    ["workspace", "group"].into_iter().find_map(|kind| {
+        let name = scope[kind].as_str().filter(|name| !name.is_empty() && name.encode_utf16().count() <= 200)?;
+        Some(format!("{kind}:{}", name.to_lowercase()))
+    }).ok_or_else(|| crate::i18n::t("error.invalid-scope", &[]).into())
+}
+
+#[tauri::command]
+pub fn plugins_scope_list(accounts: State<'_, Mutex<Accounts>>, scope: Value) -> Result<Value> {
+    let key = scope_key(&scope)?;
+    let settings = accounts.lock().unwrap().load();
+    let ids = |field: &str| if settings[field][key.as_str()].is_array() { settings[field][key.as_str()].clone() } else { json!([]) };
+    Ok(json!({ "on": ids("pluginsOn"), "off": ids("pluginsOff") }))
+}
+
+#[tauri::command]
+pub fn plugins_scope_set(accounts: State<'_, Mutex<Accounts>>, scope: Value, off: Value, on: Value) -> Result<()> {
+    let key = scope_key(&scope)?;
+    let valid = |ids: &Value| ids.as_array().is_some_and(|ids| ids.len() <= 200 && ids.iter().all(|id| id.as_str().is_some_and(|id| id != FRUGAL && valid_id(id))));
+    if !valid(&off) || !valid(&on) { return Err(crate::i18n::t("error.invalid-list", &[]).into()); }
+    let accounts = accounts.lock().unwrap();
+    let mut settings = accounts.load();
+    for (field, ids) in [("pluginsOff", &off), ("pluginsOn", &on)] {
+        let map = object(object(&mut settings).entry(field).or_insert_with(|| json!({})));
+        if array(ids).is_empty() { map.remove(&key); } else { map.insert(key.clone(), ids.clone()); }
+    }
+    accounts.save(&settings).map_err(|e| e.to_string())
+}
+
+// The global states with the chat's workspaces and group applied: an on-list clears a plugin's state, an off-list sets it off, and off wins.
+pub fn scoped_states(settings: &Value, topic: Option<&str>, workspaces: &[String]) -> Value {
+    let mut states = filter_states(&settings["pluginStates"]);
+    let keys: Vec<String> = workspaces.iter().map(|name| format!("workspace:{}", name.to_lowercase())).chain(topic.map(|name| format!("group:{}", name.to_lowercase()))).collect();
+    let ids = |field: &str| keys.iter().flat_map(|key| array(&settings[field][key.as_str()]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let map = states.as_object_mut().unwrap();
+    for id in ids("pluginsOn") { map.remove(&id); }
+    for id in ids("pluginsOff") { map.insert(id, json!("off")); }
+    states
+}
+
+pub fn valid_id(id: &str) -> bool {
     let parts: Vec<_> = id.split('@').collect();
     parts.len() == 2 && parts.iter().all(|part| !part.is_empty() && part.len() <= 200 && part.starts_with(|c: char| c.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
 }
@@ -347,6 +388,22 @@ mod tests {
         let account = json!({"enabledPlugins": {"b@m": true, "x@builtin": true, "s@m": true, "frugal@frugal": true}});
         let store = json!({"enabledPlugins": {"s@m": true}});
         assert_eq!(chat_enabled_plugins(&states, None, &store, &account), json!({"a@m": false, "b@m": true, "x@builtin": false, "s@m": true}));
+    }
+
+    #[test]
+    fn scoped_states_apply_workspace_and_group_lists() {
+        let settings = json!({
+            "pluginStates": {"a@m": "off", "b@m": "auto"},
+            "pluginsOn": {"workspace:app": ["a@m", "b@m"], "group:api": ["c@m"]},
+            "pluginsOff": {"group:api": ["b@m", "d@m"], "workspace:other": ["c@m"]}
+        });
+        assert_eq!(scoped_states(&settings, None, &[]), json!({"a@m": "off", "b@m": "auto"}));
+        assert_eq!(scoped_states(&settings, None, &["App".into()]), json!({}));
+        assert_eq!(scoped_states(&settings, Some("API"), &["App".into()]), json!({"b@m": "off", "d@m": "off"}));
+        assert_eq!(scoped_states(&settings, Some("api"), &[]), json!({"a@m": "off", "b@m": "off", "d@m": "off"}));
+        assert_eq!(scope_key(&json!({"workspace": "App"})).unwrap(), "workspace:app");
+        assert_eq!(scope_key(&json!({"group": "Api"})).unwrap(), "group:api");
+        assert!(scope_key(&json!({"folder": "C:/a"})).is_err());
     }
 
     #[test]

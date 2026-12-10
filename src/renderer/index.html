@@ -484,13 +484,11 @@
         <button class="tab" type="button" data-section="chats" data-i18n="settings.chats.title"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Chats</button>
         <button class="tab" type="button" data-section="notifications" data-i18n="settings.notifications.title"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>Notifications</button>
         <button class="tab" type="button" data-section="tools" data-i18n="settings.tools.title"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg>Tools<span class="badge" data-i18n="settings.tools.new">New</span></button>
-        <button class="tab" type="button" data-section="voice" data-i18n="settings.voice.title"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>Voice</button>
         <button class="tab" type="button" data-section="shortcuts" data-i18n="settings.shortcuts.title"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg>Shortcuts</button>
       </div>
       <div class="nav__group">
         <button class="tab" type="button" data-section="accounts" data-i18n="settings.accounts.title"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Accounts</button>
-        <button class="tab" type="button" data-section="mcp" data-i18n="mcp.title"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>MCP servers</button>
-        <button class="tab" type="button" data-section="plugins" data-i18n="plugins.title"><svg class="icon" aria-hidden="true"><use href="#i-puzzle"/></svg>Plugins</button>
+        <button class="tab" type="button" data-section="extensions" data-i18n="extensions.title"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Extensions</button>
       </div>
       <div class="nav__group">
         <button class="tab" type="button" data-section="system" data-i18n="settings.system.title"><svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg>System</button>
@@ -592,17 +590,16 @@
           </div>
         </div>
       </section>
-      <section class="section" data-section="mcp" hidden>
-        <div id="mcp-seg" class="seg seg--tabs" role="radiogroup" aria-label="MCP sections" data-i18n-aria-label="mcp.nav.label">
-          <label><input type="radio" name="mcp-view" value="servers" checked><span data-i18n="mcp.servers.title">Servers</span> <span class="n"></span></label>
-          <label><input type="radio" name="mcp-view" value="failing"><span data-i18n="mcp.failing.title">Not connected</span> <span class="n"></span></label>
-          <label><input type="radio" name="mcp-view" value="removed"><span data-i18n="mcp.removed.title">Removed</span> <span class="n"></span></label>
-          <label><input type="radio" name="mcp-view" value="recommend"><span data-i18n="mcp.recommend.title">Recommend</span></label>
-          <label><input type="radio" name="mcp-view" value="add"><span data-i18n="common.add">Add</span></label>
+      <section class="section" data-section="extensions" aria-label="Extensions" data-i18n-aria-label="extensions.title" hidden>
+        <div class="section__controls">
+          <div id="ext-kind" class="seg" role="radiogroup" aria-label="Extension type" data-i18n-aria-label="extensions.kind.label">
+            <label><input type="radio" name="ext-kind" value="mcp" checked><span data-i18n="mcp.title">MCP servers</span></label>
+            <label><input type="radio" name="ext-kind" value="plugins"><span data-i18n="plugins.title">Plugins</span></label>
+          </div>
+          <select id="ext-scope" aria-label="Scope of the changes" data-i18n-aria-label="extensions.scope.label"><button><selectedcontent></selectedcontent></button></select>
         </div>
-        <div id="settings-mcp"></div>
-      </section>
-      <section class="section" data-section="plugins" hidden>
+        <div id="ext-mcp"><div id="settings-mcp"></div></div>
+        <div id="ext-plugins" hidden>
         <p class="lead" data-i18n="plugins.installed.hint">On follows the Deck store's plugin settings. Auto lets frugal pick per folder. Changes apply to chats started or restarted from now on.</p>
         <div class="group" data-group="plugins-installed">
           <h3 class="group__title group__title--act"><span data-i18n="plugins.installed.title">Installed</span><button id="plugins-clean" class="btn btn--ghost" type="button" data-tip="Find plugins and MCP servers in every account, bring them into the Deck store and remove old copies, with a backup" data-i18n-tip="common.import-clean.tip" data-i18n="common.import-clean.label">Import and clean…</button></h3>
@@ -636,6 +633,32 @@
           </div>
         </div>
         <p id="plugins-error" class="status" role="status"></p>
+        </div>
+        <div id="ext-scoped" hidden>
+          <div id="ext-state" hidden></div>
+          <div class="group" id="ext-inheritance">
+            <details class="group__rows inherited" id="ext-inherited">
+              <summary><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron"/></svg><span id="ext-inherit-summary"></span></summary>
+              <div id="ext-inherited-list"></div>
+            </details>
+          </div>
+          <div class="group" id="ext-changes">
+            <h3 class="group__title group__title--act catalog-title"><span id="ext-changes-title"></span><button class="btn btn--ghost" type="button" id="ext-add" popovertarget="ext-picker" aria-controls="ext-picker" aria-expanded="false"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="extensions.add">Add…</span></button></h3>
+            <div class="group__rows" id="ext-overrides"></div>
+            <div class="empty" id="ext-overrides-empty" hidden><strong></strong><p class="row__hint" data-i18n="extensions.empty.hint">Add an extension from the catalog or choose Change here on an inherited one.</p></div>
+          </div>
+          <div class="group" id="ext-chains">
+            <details class="group__rows inherited" id="ext-chains-details">
+              <summary><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron"/></svg><span id="ext-chains-summary"></span></summary>
+              <div id="ext-chains-list"></div>
+            </details>
+          </div>
+          <p class="tools-status" id="ext-status" role="status" hidden></p>
+          <div class="menu catalog-pop" id="ext-picker" popover="auto" aria-label="Add from the catalog" data-i18n-aria-label="extensions.picker.label" role="region">
+            <label class="search catalog-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" placeholder="Filter the catalog" aria-label="Filter the catalog" data-i18n-placeholder="extensions.picker.filter" data-i18n-aria-label="extensions.picker.filter" autocomplete="off"></label>
+            <div class="pop-list catalog-list" aria-live="polite"></div>
+          </div>
+        </div>
       </section>
       <section class="section" data-section="system" aria-label="System" data-i18n-aria-label="settings.system.title" hidden>
         <div class="group" data-group="privacy"><h3 class="group__title" data-i18n="settings.privacy.title">Privacy</h3><div class="group__rows"><div class="row" data-tip="Matching message text helps the model pick the right chat" data-i18n-tip="settings.privacy.ai-excerpts.tip"><div class="row__text"><label class="row__label" for="settings-ai-excerpts" data-i18n="settings.privacy.ai-excerpts.label">Send message excerpts with Ask AI</label><p class="row__hint" data-i18n="settings.privacy.ai-excerpts.hint">Ask AI (Ctrl+Shift+K) also sends Anthropic up to 200 characters of a matching message from each of up to 40 chats.</p></div><div class="row__ctl"><input id="settings-ai-excerpts" class="switch" type="checkbox" role="switch"></div><p class="row__warn"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-alert"/></svg><span data-i18n="settings.privacy.ai-excerpts.warn">Parts of your conversations leave this computer.</span></p></div>
@@ -729,12 +752,13 @@
     <div class="settings__pane">
       <div id="mcp-body" class="mcp__body">
         <div class="panel" data-panel="servers">
+          <h3 class="group__title group__title--act catalog-title ext-only"><span data-i18n="extensions.catalog.title">Catalog</span><button id="mcp-add-open" class="btn btn--accent" type="button"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="extensions.add-server">Add server…</span></button></h3>
           <p id="mcp-note" class="lead"></p>
           <div id="mcp-list" class="panel"></div>
         </div>
-        <div class="panel" data-panel="failing" hidden><div class="group"><div id="mcp-failing" class="group__rows"></div></div></div>
-        <div class="panel" data-panel="removed" hidden><div class="group"><div id="mcp-removed" class="group__rows"></div></div></div>
-        <div class="panel" data-panel="recommend" hidden><div class="group"><div class="group__rows"><div class="area">
+        <div class="panel" data-panel="failing" hidden><div class="group"><h3 class="group__title ext-only" data-i18n="mcp.failing.title">Not connected</h3><div id="mcp-failing" class="group__rows"></div></div></div>
+        <div class="panel" data-panel="removed" hidden><div class="group"><h3 class="group__title ext-only" data-i18n="mcp.removed.title">Removed</h3><div id="mcp-removed" class="group__rows"></div></div></div>
+        <div class="panel" data-panel="recommend" hidden><div class="group"><h3 class="group__title ext-only" data-i18n="mcp.recommend.title">Recommend</h3><div class="group__rows"><div class="area">
           <label class="row__label" for="mcp-task" data-i18n="common.task.label">What will you work on?</label>
           <textarea id="mcp-task" maxlength="2000" placeholder="Fix the login page, write the release notes" data-i18n-placeholder="common.task.placeholder"></textarea>
           <div class="area__foot">
@@ -759,6 +783,7 @@
             <select id="mcp-new-transport" aria-label="Type" data-i18n-aria-label="mcp.add.type.label"><button><selectedcontent></selectedcontent></button><option value="http" data-i18n="mcp.add.type.http">Remote (HTTP)</option><option value="sse" data-i18n="mcp.add.type.sse">Remote (SSE)</option><option value="stdio" data-i18n="mcp.add.type.stdio">Local command (stdio)</option></select>
           </div>
           <input id="mcp-new-target" class="line" type="text" maxlength="2000" autocomplete="off" spellcheck="false">
+          <p id="mcp-add-status" class="row__hint" role="status" hidden></p>
           <div class="area__foot"><button id="mcp-new-add" class="btn btn--accent" type="button" disabled data-i18n="mcp.add.title">Add server</button></div>
         </div></div></div></div>
       </div>
@@ -769,6 +794,10 @@
     </div>
     <button class="btn btn--icon settings__close" type="button" id="mcp-close" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
+</dialog>
+<dialog id="mcp-add-dialog" class="mdl" closedby="any" aria-labelledby="mcp-add-title">
+  <div class="mdl__head"><div><h3 id="mcp-add-title" data-i18n="mcp.add.title">Add server</h3><p data-i18n="extensions.add-server.hint">It joins the catalog of All chats.</p></div><button id="mcp-add-close" class="btn btn--icon btn--ghost" type="button" aria-label="Close" data-i18n-aria-label="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="mcp-add-slot"></div>
 </dialog>
 <dialog id="mcp-access-dialog" class="mdl access" closedby="any" aria-labelledby="mcp-access-title">
   <form method="dialog">

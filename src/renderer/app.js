@@ -5911,7 +5911,7 @@ function workspaceMenu(name) {
   const folder = spaceFolder(name);
   if (folder) fetchMcp({ workspace: name, folder }, 30_000);
   return [
-    ...(folder ? [{ label: t('mcp.title'), icon: 'plug', run: () => openMcpDialog({ workspace: name, folder }) }] : []),
+    ...(folder ? [{ label: t('mcp.title'), icon: 'plug', run: () => openExtensions('mcp', { type: 'workspace', name, folder }) }] : []),
     { label: t('account.rename.menu'), icon: 'edit', run: () => ask({
       title: t('organize.rename.title', { name }),
       text: t('organize.workspace.rename-text'),
@@ -5944,7 +5944,7 @@ function groupMenu(key, label, byTopic) {
   const listScope = byTopic ? { group: key, folder } : { folder };
   // `claude mcp list` takes seconds per account: listing while the menu is open lets the dialog show it sooner.
   if (folder) fetchMcp(listScope, 30_000);
-  const mcp = { label: t('mcp.title'), icon: 'plug', run: () => openMcpDialog(listScope) };
+  const mcp = { label: t('mcp.title'), icon: 'plug', run: () => (byTopic ? openExtensions('mcp', { type: 'group', name: key, folder }) : openMcpDialog(listScope)) };
   if (!byTopic) return [move, mcp];
   const workspace = currentIndex.workspaces?.[key];
   const otherGroups = () => groupNames.filter((name) => name !== key).map((value) => ({ name: groupLabel(value), value }));
@@ -6980,7 +6980,7 @@ for (const dialog of document.querySelectorAll('dialog.settings')) {
   };
 }
 // Tabs merged into one section each; also maps tabs saved before the merge.
-const SETTINGS_MOVED = { appearance: 'general', permissions: 'general', handoff: 'chats', recorder: 'tools', privacy: 'system', performance: 'system', updates: 'system', activity: 'debug' };
+const SETTINGS_MOVED = { mcp: 'extensions', plugins: 'extensions', voice: 'tools', appearance: 'general', permissions: 'general', handoff: 'chats', recorder: 'tools', privacy: 'system', performance: 'system', updates: 'system', activity: 'debug' };
 function loadSection(name) {
   if (name === 'accounts' && settingsDialog.open) {
     loadAccounts(true);
@@ -7061,10 +7061,9 @@ $('settings-search-clear').onclick = () => {
   clearSettingsSearch();
   settingsSearch.focus();
 };
-// MCP servers, Plugins and Delegate tasks load when their section shows in the open dialog.
+// Extensions and Delegate tasks load when their section shows in the open dialog.
 function loadSettingsPanel(name) {
-  if (name === 'mcp') openMcpDialog({ global: true });
-  if (name === 'plugins') openPlugins();
+  if (name === 'extensions') loadExtensions();
   if (name === 'debug') openTasks();
 }
 
@@ -7936,7 +7935,6 @@ function removedRow(entry) {
     if (mcpShown?.removed) mcpShown.removed = mcpShown.removed.filter((each) => each !== entry);
     if (mcpShown && !restored) mcpRemember(mcpScope, mcpShown);
     row.remove();
-    countMcp();
   };
   restore.onclick = async () => {
     restore.disabled = forget.disabled = true;
@@ -8056,7 +8054,6 @@ function drawMcp(result) {
     $(tab).hidden = !count;
     $(tab).querySelector('.settings__count').textContent = count;
   }
-  countMcp();
   $('mcp-new-add').disabled = false;
   showMcpSection(mcpPanel);
   const names = [...rows.map((row) => row.name), ...deckServers.map(([name]) => name)].map((name) => name.toLowerCase());
@@ -8079,33 +8076,33 @@ function drawMcpSuggestions(servers) {
   $('mcp-add-section').hidden = !servers.length;
 }
 
-// Global servers show in Settings > MCP servers, one panel per segmented tab; a folder, group or workspace borrows the same panels in its own dialog.
+// Global servers show in Settings > Extensions, the panels stacked as groups; a folder borrows the same panels in its own dialog, one at a time.
 const mcpBody = $('mcp-body');
 const mcpFooter = $('mcp-dialog').querySelector('.settings__footer');
+const mcpAddPanel = mcpBody.querySelector('[data-panel="add"]');
 const mcpOpen = () => (mcpScope?.global ? settingsDialog : $('mcp-dialog')).open;
-// In Settings the segmented tabs pick the panel; a search shows them all, so it can match any.
 let mcpPanel = 'servers';
 const mcpEmpty = { failing: true, removed: true };
-const mcpViews = [...$('mcp-seg').querySelectorAll('input')];
+// In Settings, Add opens its own dialog and the empty groups stay hidden.
 function showMcpSection(name) {
   const global = Boolean(mcpScope?.global);
-  mcpPanel = !global && mcpEmpty[name] ? 'servers' : name;
-  const searching = global && Boolean(settingsSearch.value.trim());
-  for (const panel of mcpBody.children) panel.hidden = searching ? Boolean(mcpEmpty[panel.dataset.panel]) : panel.dataset.panel !== mcpPanel;
-  for (const radio of mcpViews) radio.checked = radio.value === mcpPanel;
+  mcpPanel = global ? (name === 'add' ? name : 'servers') : mcpEmpty[name] ? 'servers' : name;
+  for (const panel of mcpBody.children) panel.hidden = global ? Boolean(mcpEmpty[panel.dataset.panel]) : panel.dataset.panel !== mcpPanel;
+  if (global && (mcpPanel === 'add') !== $('mcp-add-dialog').open) {
+    if (mcpPanel === 'add') $('mcp-add-dialog').showModal();
+    else $('mcp-add-dialog').close();
+  }
   for (const tab of $('mcp-dialog').querySelectorAll('.settings__tab')) {
     if (tab.dataset.section === mcpPanel) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
-  $('mcp-seg').hidden = searching;
 }
-$('mcp-seg').onchange = ({ target }) => showMcpSection(target.value);
-function countMcp() {
-  for (const radio of mcpViews.slice(0, 3)) {
-    const entries = $(radio.value === 'servers' ? 'mcp-list' : `mcp-${radio.value}`).querySelectorAll('.ent');
-    radio.parentElement.querySelector('.n').textContent = mcpShown ? entries.length : '';
-  }
-}
+$('mcp-add-open').onclick = () => {
+  showMcpSection('add');
+  $('mcp-new-name').focus();
+};
+$('mcp-add-close').onclick = () => $('mcp-add-dialog').close();
+$('mcp-add-dialog').onclose = () => { if (mcpScope?.global && mcpPanel === 'add') mcpPanel = 'servers'; };
 
 async function openMcpDialog(scope) {
   await mcpSaving; // Queued saves read the rows shown now.
@@ -8114,6 +8111,10 @@ async function openMcpDialog(scope) {
 
   $('mcp-folder').textContent = $('mcp-folder').dataset.tip = scope.global ? t('mcp.scope.all') : scope.workspace ?? groupLabel(scope.group) ?? scope.folder;
   (scope.global ? $('settings-mcp') : $('mcp-dialog').querySelector('.settings__pane')).append(mcpBody, mcpFooter);
+  if (scope.global) {
+    $('mcp-add-slot').append(mcpAddPanel);
+    mcpAddPanel.hidden = false;
+  } else mcpBody.append(mcpAddPanel);
   mcpAccess.clear();
   showMcpSection('servers');
   const signIn = t('mcp.scope.sign-in');
@@ -8138,7 +8139,6 @@ async function openMcpDialog(scope) {
     $('mcp-tab-failing').hidden = $('mcp-tab-removed').hidden = true;
     mcpEmpty.failing = mcpEmpty.removed = true;
     $('mcp-list').replaceChildren(emptyState(t('common.loading')));
-    countMcp();
   }
   if (!scope.global) $('mcp-dialog').showModal();
   const saving = mcpSaving;
@@ -8160,6 +8160,7 @@ function showMcpForm(server, open = true) {
   $('mcp-new-transport').value = server.transport;
   $('mcp-new-target').value = server.target;
   syncMcpTarget();
+  showStatus('mcp-add-status', '');
   if (!open) return;
   showMcpSection('add');
   (server.name ? $('mcp-new-add') : $('mcp-new-name')).focus();
@@ -8212,9 +8213,8 @@ $('mcp-new-add').onclick = async () => {
   const server = { name: $('mcp-new-name').value.trim(), transport: $('mcp-new-transport').value, target: $('mcp-new-target').value.trim() };
   const result = await deck.mcpAdd(server).catch((error) => ({ error: String(error) }));
   if (mcpScope !== scope) return;
-  const message = $('mcp-error');
-  message.hidden = false;
-  if (result?.error) { message.textContent = result.error; return; }
+  if (result?.error) return showStatus($('mcp-add-dialog').open ? 'mcp-add-status' : 'mcp-error', result.error, true);
+  $('mcp-error').hidden = false;
   mcpCache.clear();
   showMcpForm({ name: '', transport: 'http', target: '' }, false);
   const section = $('mcp-deck')?.querySelector('.group__rows');
@@ -8222,7 +8222,6 @@ $('mcp-new-add').onclick = async () => {
   for (const input of mcpBody.querySelectorAll(`input[data-name="${CSS.escape(server.name)}"]`)) input.closest('.ent').remove();
   const row = mcpRow(deckRow(server.name, server.transport === 'stdio' ? { type: 'stdio', command: server.target } : { type: server.transport, url: server.target }, true));
   section?.append(row);
-  countMcp();
   showMcpSection('servers');
   $('mcp-suggest').querySelector(`[data-name="${CSS.escape(server.name)}"]`)?.remove();
   // On here at once; a failed save leaves it in the Deck, unchecked.
@@ -8631,17 +8630,584 @@ for (const prefix of ['mcp', 'plugins']) {
   };
 }
 
-$('mcp-servers').onclick = () => {
+// The chat popover: the MCP servers or plugins on in the open chat. Its switches write the chat's own rules, a diff on top of the rules it inherits
+// that every session of its handoff chain launches with.
+const rulesPop = $('chat-pop');
+const rulesContent = $('chat-content');
+const rulesPicker = $('chat-picker');
+const rulesAdd = $('chat-add');
+const rulesChip = $('scope-chip');
+const rulesBack = $('chat-back');
+const rulesSearch = rulesPicker.querySelector('input');
+const rulesIsOpen = () => rulesPop.matches(':popover-open');
+// What the popover shows: { chat, kind, status: 'loading' | 'error' | 'ready', root, diff, items, inherited, health, saveError }.
+let rulesView = null;
+let rulesTrigger = null;
+let rulesVisit = 0;
+// Saves queue on one promise, so quick changes land in order.
+let rulesSaving = Promise.resolve();
+
+// A floating surface above or below its button, kept inside the window.
+function popPosition(pop, trigger, above = false) {
+  if (!trigger || !pop.matches(':popover-open')) return;
+  const box = trigger.getBoundingClientRect();
+  const gap = 4;
+  const edge = 8;
+  const top = above || box.bottom + gap + pop.offsetHeight > innerHeight - edge ? box.top - gap - pop.offsetHeight : box.bottom + gap;
+  pop.style.top = `${Math.max(edge, top)}px`;
+  pop.style.left = `${Math.max(edge, Math.min(box.right - pop.offsetWidth, innerWidth - pop.offsetWidth - edge))}px`;
+}
+addEventListener('resize', () => popPosition(rulesPop, rulesTrigger, true));
+
+// A chat's group and workspace: the index's once it is listed, else the ones it started with. A handoff not listed yet is placed by the session it came from.
+function chatPlace(chat) {
+  const placed = chatsById.get(currentIndex?.sessions.find((s) => s.id === (chat.linkFrom ?? chat.id))?.chatId);
+  return { group: chat.group || placed?.topic || null, space: placed?.space ?? chat.pendingSpace ?? null };
+}
+// Where the rules a chat inherits come from: its group, else its workspace, else All chats.
+const rulesSource = ({ group, space }) => (group ? { type: 'group', name: groupLabel(group) } : space ? { type: 'workspace', name: space } : { type: 'all', name: '' });
+// The scope MCP listings run in: the same one the chat's launch reads, the most specific.
+const chatMcpScope = (chat, { group, space }) => (group ? { group, folder: chat.cwd } : space ? { workspace: space, folder: chat.cwd } : { folder: chat.cwd });
+// Sessions that start a fresh rules chain though they stay linked to their parent.
+const rulesRoots = new Set();
+deck.chainRulesRoots().then((ids) => ids.forEach((id) => rulesRoots.add(id)), () => {});
+const chainRoot = (chat) => rulesRoot((id) => currentIndex?.sessions.find((s) => s.id === id)?.parentId, rulesRoots, chat.linkFrom ?? chat.id);
+const chatsOfChain = (root) => [...chats.values()].filter((chat) => chainRoot(chat) === root);
+
+function mcpHealth(result) {
+  const health = new Map();
+  for (const [name, config] of Object.entries(result.deck ?? {})) {
+    const remote = config.type !== 'stdio';
+    if (remote && (result.needsAuth ?? []).includes(name)) health.set(name, { tone: 'warn', label: t('mcp.status.needs-sign-in'), row: { name, deck: true, signInOn: [] } });
+    else health.set(name, { tone: 'ok', label: t(!remote ? 'mcp.status.local' : (result.signedIn ?? []).includes(name) ? 'mcp.status.signed-in' : 'mcp.status.checked') });
+  }
+  for (const server of result.servers ?? []) {
+    if (health.has(server.name)) continue;
+    const { short, failingAccounts, connected, auth, tone } = serverHealth(server);
+    health.set(server.name, { tone, label: connected ? t('rules.status.connected') : auth ? t('mcp.status.needs-sign-in') : short,
+      row: auth ? { name: server.name, deck: false, signInOn: failingAccounts.length ? failingAccounts : server.accounts } : undefined });
+  }
+  return health;
+}
+
+// fresh: a listing newer than the last 30 seconds, after a sign-in.
+async function loadRules(fresh = false) {
+  const visit = ++rulesVisit;
   const chat = chats.get(activeId);
-  if (!chat) return;
-  // The chat's group, else its workspace, else its folder: the most specific scope its launch reads.
-  const placed = chatsById.get(currentIndex?.sessions.find((s) => s.id === chat.id)?.chatId);
-  openMcpDialog(placed?.topic ? { group: placed.topic, folder: chat.cwd } : placed?.space ? { workspace: placed.space, folder: chat.cwd } : { folder: chat.cwd });
-};
+  const view = rulesView = { chat, kind: rulesTrigger.dataset.chat, status: 'loading' };
+  drawRules();
+  try {
+    const place = chatPlace(chat);
+    await rulesSaving; // A listing reads the rules saved so far.
+    const data = await deck.chatRules({ id: chat.linkFrom ?? chat.id, folder: chat.cwd, group: place.group, space: place.space });
+    const ready = (fields) => {
+      if (visit !== rulesVisit) return;
+      Object.assign(view, { status: 'ready', root: data.root, diff: view.diff ?? data.diff, ...fields });
+      drawRules();
+    };
+    if (view.kind === 'plugins') {
+      const list = await deck.pluginsList();
+      const off = new Set(data.pluginsOff);
+      const items = list.plugins.map((plugin) => ({ id: plugin.id, name: plugin.id.split('@')[0], full: plugin.id }));
+      return ready({ items, inherited: new Set(items.map((item) => item.id).filter((id) => !off.has(id))), health: new Map() });
+    }
+    const param = chatMcpScope(chat, place);
+    const inherited = effectiveSet(data.mcp.global, data.mcp.scopes);
+    const show = (result) => ready({ items: extMcpData({ type: 'folder', name: chat.cwd, folder: chat.cwd }, result).items, inherited, health: mcpHealth(result) });
+    // The last listing shows at once and a fresh one replaces it when it arrives.
+    const cached = fresh ? null : mcpKnown(param);
+    if (cached) show(cached);
+    const result = await fetchMcp(param, fresh ? 0 : 30_000);
+    if (result?.error) throw new Error(result.error);
+    if (!cached || JSON.stringify(result) !== JSON.stringify(cached)) show(result);
+  } catch (error) {
+    if (visit !== rulesVisit || view.status === 'ready') return;
+    Object.assign(view, { status: 'error', error: String(error?.message ?? error) });
+    drawRules();
+  }
+}
+
+function rulesRow(item, active) {
+  const { kind, diff, health } = rulesView;
+  const chain = chainOf(diff, kind);
+  const state = health.get(item.id) ?? { tone: kind === 'plugins' ? 'ok' : 'off', label: t(kind === 'plugins' ? 'rules.status.loaded' : 'mcp.status.not-listed') };
+  const tone = active ? state.tone : 'off';
+  const label = active ? state.label : t('mcp.status.off');
+  const row = node('div', 'pop-row');
+  const text = node('span', 'pop-row__text');
+  const name = node('span', 'pop-row__name', item.name);
+  if (item.full !== item.name) name.dataset.tip = item.full;
+  const dot = node('span', `dot dot--${tone}`);
+  dot.dataset.tip = label;
+  dot.append(node('span', '', label));
+  text.append(name, dot);
+  const ctl = node('div', 'pop-row__ctl');
+  if (chain.on.includes(item.id)) ctl.append(node('span', 'badge', t('rules.badge.added')));
+  else if (chain.off.includes(item.id)) ctl.append(node('span', 'badge badge--muted', t('extensions.badge.off')));
+  if (active && state.row) {
+    const signIn = extAction('sign-in', 'account.steps.sign-in', item, () => openMcpLogin(state.row, rulesView.chat.cwd, () => { if (rulesIsOpen()) loadRules(true); }));
+    ctl.append(signIn);
+  }
+  const toggle = node('input', 'switch');
+  toggle.type = 'checkbox';
+  toggle.setAttribute('role', 'switch');
+  toggle.checked = active;
+  toggle.dataset.id = item.id;
+  toggle.setAttribute('aria-label', t('rules.switch', { name: item.name }));
+  toggle.onchange = () => setRule(item.id, toggle.checked);
+  ctl.append(toggle);
+  row.append(text, ctl);
+  return row;
+}
+
+function drawRules() {
+  const view = rulesView;
+  const { kind, chat } = view;
+  const ready = view.status === 'ready';
+  const source = rulesSource(chatPlace(chat));
+  const own = ready && hasRules(view.diff);
+  $('chat-pop-title').textContent = t(kind === 'mcp' ? 'mcp.title' : 'plugins.title');
+  rulesChip.textContent = t(own ? 'rules.chip.own' : `rules.chip.${source.type}`, { name: source.name });
+  rulesChip.dataset.tip = t(own ? 'rules.chip.tip.own' : `rules.chip.tip.${source.type}`, { name: source.name });
+  rulesChip.classList.toggle('scope-chip--own', own);
+  $('chat-hint').hidden = rulesBack.hidden = !own;
+  rulesBack.textContent = t(`rules.back.${source.type}`);
+  rulesAdd.disabled = !ready;
+  rulesContent.setAttribute('aria-busy', String(view.status === 'loading'));
+  if (view.status === 'loading') rulesContent.replaceChildren(node('p', 'pop-state', t('rules.loading')));
+  else if (view.status === 'error') {
+    const box = node('div', 'pop-state');
+    const message = node('span', 'dot dot--bad');
+    message.dataset.tip = view.error;
+    message.append(node('span', '', t('rules.error')));
+    const retry = node('button', 'btn btn--ghost inline', t('common.retry'));
+    retry.type = 'button';
+    retry.onclick = () => {
+      loadRules();
+      rulesChip.focus();
+    };
+    box.append(message, retry);
+    rulesContent.replaceChildren(box);
+  } else {
+    const active = effectiveSet(view.inherited, [], chainOf(view.diff, kind));
+    const off = new Set(chainOf(view.diff, kind).off);
+    const rows = view.items.filter((item) => active.has(item.id) || off.has(item.id)).map((item) => rulesRow(item, active.has(item.id)));
+    const parts = [];
+    if (rows.length) {
+      const list = node('div', 'pop-list');
+      list.append(...rows);
+      parts.push(list);
+    } else parts.push(node('p', 'pop-state', t(`rules.empty.${kind}`)));
+    if (view.saveError) {
+      const failed = node('span', 'dot dot--bad');
+      failed.append(node('span', '', view.saveError));
+      const line = node('p', 'pop-state');
+      line.append(failed);
+      parts.push(line);
+    }
+    rulesContent.replaceChildren(...parts);
+  }
+  if (ready && !rulesPicker.hidden) drawRulesPicker();
+  popPosition(rulesPop, rulesTrigger, true);
+}
+
+function drawRulesPicker() {
+  const { items, kind, diff, inherited } = rulesView;
+  const active = effectiveSet(inherited, [], chainOf(diff, kind));
+  const query = rulesSearch.value.trim().toLowerCase();
+  const list = items.filter((item) => !active.has(item.id) && item.name.toLowerCase().includes(query));
+  rulesPicker.querySelector('.catalog-list').replaceChildren(...(list.length ? list.map((item) => {
+    const row = node('div', 'pop-row');
+    row.append(node('span', 'pop-row__text', item.name), extAction('pick', 'common.add', item, () => {
+      toggleRulesPicker(false);
+      setRule(item.id, true);
+    }));
+    return row;
+  }) : [node('p', 'pop-state', t(query ? 'extensions.picker.no-match' : 'extensions.picker.none'))]));
+  popPosition(rulesPop, rulesTrigger, true);
+}
+
+function toggleRulesPicker(show) {
+  rulesPicker.hidden = !show;
+  rulesAdd.setAttribute('aria-expanded', String(show));
+  if (show) {
+    rulesSearch.value = '';
+    drawRulesPicker();
+    rulesSearch.focus();
+  }
+  popPosition(rulesPop, rulesTrigger, true);
+}
+
+// A change shows at once and saves in turn; the chat's chain restarts its open chats once idle, as after a plugin change.
+function commitRules(view, diff) {
+  view.diff = diff;
+  view.saveError = '';
+  if (view === rulesView) drawRules();
+  rulesSaving = rulesSaving.then(() => deck.chainRulesSet(view.root, diff)).catch((error) => {
+    view.saveError = String(error?.message ?? error);
+    if (view === rulesView) drawRules();
+  });
+  queueChatRefresh(chatsOfChain(view.root), 'rules');
+}
+
+function setRule(id, active) {
+  const view = rulesView;
+  commitRules(view, setActive(view.diff, view.kind, id, active, view.inherited));
+  (rulesContent.querySelector(`input[data-id="${CSS.escape(id)}"]`) ?? rulesAdd).focus();
+}
+
+function showRules(button) {
+  if (!chats.get(activeId)) return;
+  rulesTrigger?.setAttribute('aria-expanded', 'false');
+  rulesTrigger = button;
+  toggleRulesPicker(false);
+  if (!rulesIsOpen()) rulesPop.showPopover({ source: button });
+  button.setAttribute('aria-expanded', 'true');
+  loadRules();
+  rulesChip.focus();
+}
+
+for (const button of document.querySelectorAll('[data-chat]')) {
+  button.onclick = (event) => {
+    event.preventDefault();
+    if (rulesTrigger === button && rulesIsOpen()) rulesPop.hidePopover();
+    else showRules(button);
+  };
+}
 $('mcp-servers').onpointerenter = () => {
   const chat = chats.get(activeId);
-  if (chat) fetchMcp({ folder: chat.cwd }, 30_000);
+  if (chat) fetchMcp(chatMcpScope(chat, chatPlace(chat)), 30_000);
 };
+rulesAdd.onclick = () => toggleRulesPicker(rulesPicker.hidden);
+rulesSearch.oninput = drawRulesPicker;
+rulesPop.addEventListener('toggle', (event) => {
+  if (event.newState !== 'closed') return;
+  rulesTrigger?.setAttribute('aria-expanded', 'false');
+  toggleRulesPicker(false);
+  rulesVisit++;
+  if (document.activeElement === document.body) rulesTrigger?.focus();
+});
+// Back to the rules the chat inherits: act now, then Undo.
+rulesBack.onclick = () => {
+  const view = rulesView;
+  const previous = view.diff;
+  commitRules(view, emptyDiff());
+  showUndo(t('rules.reset.done'), () => commitRules(view, previous));
+  rulesAdd.focus();
+};
+$('chat-manage').onclick = () => {
+  const { chat, kind } = rulesView;
+  const place = chatPlace(chat);
+  rulesPop.hidePopover();
+  openExtensions(kind, place.group ? { type: 'group', name: place.group, folder: chat.cwd } : place.space ? { type: 'workspace', name: place.space, folder: chat.cwd } : { type: 'all' });
+};
+// Settings > Extensions: MCP servers or plugins for All chats, or what one workspace or group changes on top of them.
+let extKind = 'mcp';
+// { type: 'all' }, or { type: 'workspace' | 'group', name, folder }: MCP lists run in the folder of one of its chats.
+let extScope = { type: 'all' };
+let extData = null;
+let extVisit = 0;
+// Saves queue on one promise, so quick changes land in order.
+let extSaving = Promise.resolve();
+const extKindRadios = [...document.querySelectorAll('[name="ext-kind"]')];
+const extSelect = $('ext-scope');
+const extPicker = $('ext-picker');
+const extAdd = $('ext-add');
+const extSearch = extPicker.querySelector('input');
+const extKey = (scope) => (scope.type === 'all' ? 'all' : `${scope.type}:${scope.name}`);
+const extGroups = ['ext-inheritance', 'ext-changes', 'ext-chains'];
+const groupFolder = (key) => currentIndex?.sessions.find((s) => chatsById.get(s.chatId)?.topic === key)?.cwd;
+// Only a workspace or group with a chat folder can list its servers.
+const extScopes = () => [
+  { type: 'all' },
+  ...spaceNames.map((name) => ({ type: 'workspace', name, folder: spaceFolder(name) })),
+  ...groupNames.map((name) => ({ type: 'group', name, folder: groupFolder(name) })),
+].filter((scope) => scope.type === 'all' || scope.folder);
+
+function drawExtScopes() {
+  const scopes = extScopes();
+  extScope = scopes.find((scope) => extKey(scope) === extKey(extScope)) ?? scopes[0];
+  for (const option of extSelect.querySelectorAll('option')) option.remove();
+  extSelect.append(...scopes.map((scope) => {
+    const name = scope.type === 'group' ? groupLabel(scope.name) : scope.name;
+    const option = new Option('', extKey(scope));
+    const body = node('span', 'opt', t(`extensions.scope.${scope.type}`, { name }));
+    body.append(node('small', '', t(`extensions.scope.${scope.type}.hint`, { name })));
+    option.append(body);
+    return option;
+  }));
+  extSelect.value = extKey(extScope);
+}
+
+function loadExtensions() {
+  drawExtScopes();
+  drawExtensions();
+}
+
+// The sidebar menus open a workspace or group here; the toolbar opens its segment.
+async function openExtensions(kind = extKind, scope = { type: 'all' }) {
+  extKind = kind;
+  extScope = scope;
+  await openSettings('extensions');
+}
+
+function drawExtensions() {
+  const global = extScope.type === 'all';
+  for (const radio of extKindRadios) radio.checked = radio.value === extKind;
+  $('ext-mcp').hidden = !global || extKind !== 'mcp';
+  $('ext-plugins').hidden = !global || extKind !== 'plugins';
+  $('ext-scoped').hidden = global;
+  $('ext-inherited').open = $('ext-chains-details').open = false;
+  closeExtPicker();
+  extVisit++;
+  extData = null;
+  if (!global) {
+    loadExtChains();
+    return loadScoped();
+  }
+  if (extKind === 'mcp') openMcpDialog({ global: true });
+  else openPlugins();
+}
+
+for (const radio of extKindRadios) radio.onchange = () => { extKind = radio.value; drawExtensions(); };
+extSelect.onchange = () => {
+  extScope = extScopes().find((scope) => extKey(scope) === extSelect.value) ?? { type: 'all' };
+  drawExtensions();
+};
+
+const extMcpScope = ({ type, name, folder }) => ({ [type]: name, folder });
+
+// The servers a scope can show: everything the accounts and the Deck list, less Frugal's own, the removed and the connectors moved to the Deck.
+function extMcpData(scope, result) {
+  const param = extMcpScope(scope);
+  const deckServers = result.deck ?? {};
+  const deckUrls = new Set(Object.values(deckServers).map((config) => config.url).filter(Boolean));
+  const listed = (result.servers ?? []).filter(({ name, target }) => !(/^claude\.ai /.test(name) && deckUrls.has(target)));
+  const gone = new Set((result.removed ?? []).map((entry) => entry.name));
+  const names = [...new Set([
+    ...listed.map(({ name }) => name),
+    ...Object.keys(deckServers),
+    ...[...(result.global ?? []), ...(result.on ?? []), ...(result.off ?? [])].filter((name) => !gone.has(name)),
+  ])].filter((name) => !name.startsWith('plugin:frugal:'));
+  const global = new Set(result.global ?? []);
+  const hint = (name) => {
+    const config = deckServers[name];
+    if (config) return config.url ?? [config.command, ...(config.args ?? [])].filter(Boolean).join(' ');
+    const server = listed.find((each) => each.name === name);
+    return server ? mcpStatus(server.status).short : t('mcp.status.not-listed');
+  };
+  return {
+    scope, kind: 'mcp',
+    items: names.map((name) => ({ id: name, name: mcpLabel(name), full: name, hint: hint(name), parentOn: global.has(name) })),
+    on: new Set(result.on ?? []),
+    off: new Set(result.off ?? []),
+    async save(on, off) {
+      const saved = await deck.mcpSet(param, [...off], [...on]);
+      if (saved?.error) throw new Error(saved.error);
+      mcpCache.clear();
+      mcpRemember(param, { ...result, on: [...on], off: [...off] });
+    },
+  };
+}
+
+async function extPluginData(scope) {
+  const param = { [scope.type]: scope.name };
+  const [result, scoped] = await Promise.all([deck.pluginsList(), deck.pluginsScopeList(param)]);
+  return {
+    scope, kind: 'plugins',
+    items: result.plugins.map((plugin) => ({ id: plugin.id, name: plugin.id.split('@')[0], full: plugin.id, hint: plugin.description, parentOn: result.states?.[plugin.id] !== 'off' })),
+    on: new Set(scoped.on),
+    off: new Set(scoped.off),
+    save: (on, off) => deck.pluginsScopeSet(param, [...off], [...on]),
+  };
+}
+
+function extState(content) {
+  $('ext-state').replaceChildren(content);
+  $('ext-state').hidden = false;
+  for (const id of extGroups) $(id).hidden = true;
+}
+
+async function loadScoped() {
+  const visit = extVisit;
+  const scope = extScope;
+  const show = (data) => {
+    if (visit !== extVisit) return;
+    extData = data;
+    drawScoped();
+  };
+  if (extKind === 'plugins' || !mcpKnown(extMcpScope(scope))) extState(emptyState(t('common.loading')));
+  try {
+    if (extKind === 'plugins') return show(await extPluginData(scope));
+    const param = extMcpScope(scope);
+    // The last listing shows at once and a fresh one replaces it when it arrives.
+    const cached = mcpKnown(param);
+    if (cached) show(extMcpData(scope, cached));
+    const result = await fetchMcp(param, 30_000);
+    if (result?.error) throw new Error(result.error);
+    if (!cached || JSON.stringify(result) !== JSON.stringify(cached)) show(extMcpData(scope, result));
+  } catch (error) {
+    if (visit === extVisit && !extData) extState(emptyState(String(error?.message ?? error), () => { extState(emptyState(t('common.loading'))); loadScoped(); }));
+    else if (visit === extVisit) showStatus('ext-status', String(error?.message ?? error), true);
+  }
+}
+
+function extEntity(item, badge, sub, ...controls) {
+  const row = node('div', 'ent ent--plain');
+  const text = node('div', 'ent__text');
+  const title = node('span', 'ent__name');
+  const label = node('span', '', item.name);
+  if (item.full !== item.name) label.dataset.tip = item.full;
+  title.append(label);
+  if (badge) title.append(badge);
+  text.append(title);
+  if (sub) text.append(node('span', 'ent__sub', sub));
+  const ctl = node('div', 'ent__ctl');
+  ctl.append(...controls);
+  row.append(text, ctl);
+  return row;
+}
+
+function extAction(act, key, item, run, disabled = false) {
+  const button = node('button', 'btn btn--ghost inline', t(key));
+  button.type = 'button';
+  button.setAttribute('aria-label', t('extensions.action', { action: t(key), name: item.name }));
+  button.dataset.act = act;
+  button.dataset.id = item.id;
+  button.disabled = disabled;
+  button.onclick = run;
+  return button;
+}
+
+const extButton = (act, id) => document.querySelector(`#ext-scoped [data-act="${act}"][data-id="${CSS.escape(id)}"]`);
+
+// A change shows at once and saves in turn; a failed save puts the lists back.
+function extChange(mutate, focus) {
+  const data = extData;
+  const before = [new Set(data.on), new Set(data.off)];
+  mutate(data);
+  drawScoped();
+  focus?.()?.focus();
+  extSaving = extSaving.then(() => data.save(data.on, data.off)).then(() => showStatus('ext-status', t('common.saved')), (error) => {
+    if (extData === data) {
+      [data.on, data.off] = before;
+      drawScoped();
+    }
+    showStatus('ext-status', String(error?.message ?? error), true);
+  });
+}
+
+function drawScoped() {
+  const { items, on, off, scope } = extData;
+  const level = scope.type;
+  $('ext-state').hidden = true;
+  for (const id of extGroups) $(id).hidden = false;
+  const inherited = items.filter((item) => item.parentOn);
+  $('ext-inherit-summary').textContent = t('extensions.inherits', { count: inherited.length });
+  $('ext-inherited-list').replaceChildren(...(inherited.length
+    ? inherited.map((item) => extEntity(item, null, '', extAction('change', 'extensions.change', item, () => extChange((data) => data.off.add(item.id), () => extButton('reset', item.id)), off.has(item.id))))
+    : [node('p', 'pop-state', t('extensions.inherited.empty'))]));
+  const changes = items.filter((item) => (item.parentOn ? off : on).has(item.id));
+  $('ext-changes-title').textContent = t(`extensions.changes.${level}`);
+  $('ext-overrides').hidden = !changes.length;
+  $('ext-overrides-empty').hidden = changes.length > 0;
+  $('ext-overrides-empty').querySelector('strong').textContent = t(`extensions.empty.${level}`);
+  $('ext-overrides').replaceChildren(...changes.map((item) => extEntity(item,
+    node('span', item.parentOn ? 'badge badge--muted' : 'badge', t(item.parentOn ? 'extensions.badge.off' : 'extensions.badge.added')),
+    item.hint,
+    extAction('reset', 'extensions.reset', item, () => extChange(
+      (data) => { data.on.delete(item.id); data.off.delete(item.id); },
+      () => ($('ext-inherited').open ? extButton('change', item.id) : null) ?? extAdd)))));
+  drawExtChains(extChatRules());
+  if (extPicker.matches(':popover-open')) drawExtPicker();
+}
+
+// Chats with rules of their own on top of this scope's: one row per handoff chain, named by its latest chat.
+let extChains = [];
+function loadExtChains() {
+  return Promise.all([deck.chainRulesList(), deck.chainRulesRoots()]).then(([list, roots]) => {
+    extChains = list;
+    for (const id of roots) rulesRoots.add(id);
+    if (extData) drawExtChains(extChatRules());
+  }, (error) => deck.debugLog('extensions', `Could not list chats with their own rules: ${error}`));
+}
+
+function extChatRules() {
+  return extChains.flatMap(({ root, diff }) => {
+    const chat = chatsById.get(currentIndex.sessions.find((s) => s.id === root)?.chatId ?? root);
+    if (!chat || !hasRules(diff, extKind)) return [];
+    const place = chat.space ?? currentIndex.workspaces?.[chat.topic] ?? currentIndex.workspaces?.[chat.cwd];
+    const inScope = extScope.type === 'group' ? chat.topic === extScope.name : Boolean(place) && withinSpace(place, extScope.name, currentIndex);
+    return inScope ? [{ root, diff, name: chat.title, sessions: 1 + chat.earlier.length, ...chainOf(diff, extKind) }] : [];
+  });
+}
+
+const setChainRules = (root, diff) => deck.chainRulesSet(root, diff).then(loadExtChains).then(() => queueChatRefresh(chatsOfChain(root), 'rules'));
+
+// Back to the rules the chat inherits: act now, then Undo.
+async function extChainReset(chain) {
+  const cleared = { ...chain.diff, ...Object.fromEntries(RULE_KEYS[extKind].map((key) => [key, []])) };
+  try {
+    await setChainRules(chain.root, cleared);
+  } catch (error) {
+    return showStatus('ext-status', String(error?.message ?? error), true);
+  }
+  showUndo(t('extensions.chain-reset.done', { name: chain.name }), () => setChainRules(chain.root, chain.diff).catch((error) => showStatus('ext-status', String(error?.message ?? error), true)));
+  (document.querySelector('#ext-chains-list [data-act="chain-reset"]') ?? $('ext-chains-summary').closest('summary')).focus();
+}
+
+function drawExtChains(chains) {
+  $('ext-chains-summary').textContent = chains.length ? tp('extensions.chats', chains.length) : t('extensions.chats-none');
+  const label = (id) => (extKind === 'plugins' ? id.split('@')[0] : mcpLabel(id));
+  $('ext-chains-list').replaceChildren(...(chains.length
+    ? chains.map((chain) => extEntity({ id: chain.root, name: chain.name, full: chain.name }, null,
+      tp('extensions.chain.meta', chain.sessions, { rules: [...chain.on.map((id) => `+${label(id)}`), ...chain.off.map((id) => `\u2212${label(id)}`)].join(', ') }),
+      extAction('chain-reset', 'extensions.reset', { id: chain.root, name: chain.name }, () => extChainReset(chain))))
+    : (() => {
+      const box = node('div', 'empty');
+      box.append(node('strong', '', t('extensions.chats-empty')), node('p', 'row__hint', t(`extensions.chats-hint.${extScope.type}`)));
+      return [box];
+    })()));
+}
+
+const extPosition = () => popPosition(extPicker, extAdd);
+
+// The catalog is every extension of All chats; this scope's picker lists the ones not on here.
+function drawExtPicker() {
+  const { items, on, off } = extData;
+  const query = extSearch.value.trim().toLowerCase();
+  const list = items.filter((item) => !(item.parentOn ? !off.has(item.id) : on.has(item.id)) && item.name.toLowerCase().includes(query));
+  extPicker.querySelector('.catalog-list').replaceChildren(...(list.length ? list.map((item) => {
+    const row = node('div', 'pop-row');
+    const add = extAction('pick', 'common.add', item, () => {
+      extPicker.hidePopover();
+      extChange((data) => (item.parentOn ? data.off.delete(item.id) : data.on.add(item.id)), () => extButton('reset', item.id) ?? extAdd);
+    });
+    row.append(node('span', 'pop-row__text', item.name), add);
+    return row;
+  }) : [node('p', 'pop-state', t(query ? 'extensions.picker.no-match' : 'extensions.picker.none'))]));
+  extPosition();
+}
+
+function closeExtPicker() {
+  if (extPicker.matches(':popover-open')) extPicker.hidePopover();
+}
+
+extAdd.onclick = (event) => {
+  event.preventDefault();
+  if (extPicker.matches(':popover-open')) return closeExtPicker();
+  if (!extData) return;
+  extSearch.value = '';
+  extPicker.showPopover({ source: extAdd });
+  extAdd.setAttribute('aria-expanded', 'true');
+  drawExtPicker();
+  extSearch.focus();
+};
+extPicker.addEventListener('toggle', () => {
+  if (!extPicker.matches(':popover-open')) extAdd.setAttribute('aria-expanded', 'false');
+});
+extSearch.oninput = drawExtPicker;
+addEventListener('resize', extPosition);
 
 $('settings-admin').onchange = async (event) => {
   if (event.target.checked) {

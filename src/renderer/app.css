@@ -1368,46 +1368,74 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .ord li.is-over-bot { box-shadow: inset 0 -2px 0 var(--color-accent); }
 .ord li.is-moved { animation: moved var(--dur-once) var(--ease-out); }
 @keyframes moved { from { background: var(--color-accent-soft); } }
-:is(#settings-dialog, #mcp-dialog) .area textarea, :is(#settings-dialog, #mcp-dialog) .area .line { width: 100%; padding: var(--space-xs) var(--space-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: var(--color-paper-3); box-shadow: var(--shadow-inset); color: var(--color-ink); font: inherit; outline: none; resize: none; }
-:is(#settings-dialog, #mcp-dialog) .area textarea { min-height: 4.25rem; border-radius: var(--radius-card); }
-:is(#settings-dialog, #mcp-dialog) .area :is(textarea, .line):hover { border-color: var(--color-rule-2); }
-:is(#settings-dialog, #mcp-dialog) .area :is(textarea, .line):focus { border-color: var(--color-accent); box-shadow: var(--shadow-ring); }
-:is(#settings-dialog, #mcp-dialog) .area :is(textarea, .line):disabled { opacity: 0.6; cursor: not-allowed; }
-:is(#settings-dialog, #mcp-dialog) .area p:empty { display: none; }
-:is(#settings-dialog, #mcp-dialog) .area__foot > .line { flex: 1; }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area textarea, :is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area .line { width: 100%; padding: var(--space-xs) var(--space-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: var(--color-paper-3); box-shadow: var(--shadow-inset); color: var(--color-ink); font: inherit; outline: none; resize: none; }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area textarea { min-height: 4.25rem; border-radius: var(--radius-card); }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area :is(textarea, .line):hover { border-color: var(--color-rule-2); }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area :is(textarea, .line):focus { border-color: var(--color-accent); box-shadow: var(--shadow-ring); }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area :is(textarea, .line):disabled { opacity: 0.6; cursor: not-allowed; }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area p:empty { display: none; }
+:is(#settings-dialog, #mcp-dialog, #mcp-add-dialog) .area__foot > .line { flex: 1; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .chips button { min-height: var(--size-control-xs); padding-inline: var(--space-xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: none; color: var(--color-ink-2); font-size: var(--text-xs); cursor: pointer; }
 .chips button:hover { border-color: var(--color-rule-2); color: var(--color-ink); }
 .form2 { display: grid; grid-template-columns: minmax(0, 1fr) 11rem; gap: var(--space-xs); }
-#settings-dialog .form2 select, #mcp-dialog .form2 select { width: 100%; }
+#settings-dialog .form2 select, #mcp-dialog .form2 select, #mcp-add-dialog .form2 select { width: 100%; }
 #settings-accounts { display: contents; }
 #settings-mcp { display: contents; }
 /* The per-folder MCP dialog shows the same panels, outside Settings. */
 #mcp-dialog .mcp__body { overflow-y: auto; display: grid; align-content: start; padding: var(--space-md) var(--space-lg); scrollbar-width: thin; }
-#mcp-dialog .panel[hidden] { display: none; }
-#mcp-dialog .group { display: grid; }
+:is(#mcp-dialog, #mcp-add-dialog) .panel[hidden] { display: none; }
+:is(#mcp-dialog, #mcp-add-dialog) .group { display: grid; }
 #mcp-dialog .group__title { margin-block-end: var(--space-xs); padding-inline-start: var(--space-md); color: var(--color-muted); font-size: var(--text-sm); }
-#mcp-dialog .group__rows { padding-inline: var(--space-md); border-radius: var(--radius-card); background: var(--color-paper-2); }
-#mcp-dialog .area { display: grid; gap: var(--space-xs); padding-block: var(--space-sm); }
-#mcp-dialog .area__foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-xs); }
-#mcp-dialog .area__foot > .row__hint { margin-inline-end: auto; }
+:is(#mcp-dialog, #mcp-add-dialog) .group__rows { padding-inline: var(--space-md); border-radius: var(--radius-card); background: var(--color-paper-2); }
+:is(#mcp-dialog, #mcp-add-dialog) .area { display: grid; gap: var(--space-xs); padding-block: var(--space-sm); }
+:is(#mcp-dialog, #mcp-add-dialog) .area__foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-xs); }
+:is(#mcp-dialog, #mcp-add-dialog) .area__foot > .row__hint { margin-inline-end: auto; }
 #mcp-dialog .lead { max-width: 60ch; margin: 0; color: var(--color-muted); }
-#mcp-dialog .row__label { color: var(--color-ink); }
-#mcp-dialog .row__hint { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
+:is(#mcp-dialog, #mcp-add-dialog) .row__label { color: var(--color-ink); }
+:is(#mcp-dialog, #mcp-add-dialog) .row__hint { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
 #mcp-dialog .badge { padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); font-size: var(--text-xs); font-weight: 500; }
 #mcp-dialog .badge--muted { background: var(--color-control); color: var(--color-muted); }
 #mcp-dialog .btn--accent { background: var(--color-accent); color: var(--color-accent-ink); }
 #mcp-dialog .btn--ghost { background: none; color: var(--color-muted); }
 #mcp-dialog .btn--ghost:hover { background: var(--color-highlight); color: var(--color-ink); filter: none; }
-#mcp-dialog .opt { display: grid; }
-#mcp-dialog .opt small { color: var(--color-muted); font-size: var(--text-xs); }
-#mcp-dialog selectedcontent small { display: none; }
+:is(#mcp-dialog, #mcp-add-dialog) .opt { display: grid; }
+:is(#mcp-dialog, #mcp-add-dialog) .opt small { color: var(--color-muted); font-size: var(--text-xs); }
+:is(#mcp-dialog, #mcp-add-dialog) selectedcontent small { display: none; }
 #settings-mcp #mcp-clean { display: none; }
 #settings-mcp .settings__footer { padding: 0; border-top: 0; }
 .mcp__body { display: grid; gap: var(--space-lg); }
 .mcp__suggest { display: grid; gap: var(--space-xs); }
 #settings-training-list:not([hidden]) { border-block-start: var(--rule-hair) solid var(--color-rule); }
 .mcp__empty { margin: 0; padding-block: var(--space-sm); color: var(--color-muted); font-size: var(--text-sm); }
+/* Extensions: the kind and the scope, what a scope inherits and changes, and the catalog picker. */
+#ext-mcp, #ext-plugins, #ext-scoped { display: grid; gap: var(--space-lg); }
+#mcp-dialog .ext-only { display: none; }
+#settings-dialog .section__controls { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--space-xs) var(--space-sm); }
+#settings-dialog .section__controls select { max-width: 100%; }
+#settings-dialog .catalog-title { justify-content: space-between; padding-inline-end: var(--space-md); }
+#settings-dialog .catalog-title .btn--accent { min-height: var(--size-control-sm); font-size: var(--text-sm); }
+#settings-dialog .section .btn.inline { min-height: var(--size-control-xs); padding-inline: var(--space-xs); font-size: var(--text-xs); }
+#settings-dialog .inherited > summary { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--size-row); border-radius: var(--radius-pill); color: var(--color-ink-2); cursor: pointer; list-style: none; }
+#settings-dialog .inherited > summary::-webkit-details-marker { display: none; }
+#settings-dialog .inherited > summary:hover { color: var(--color-ink); }
+#settings-dialog .inherited > summary:hover > .icon { color: var(--color-accent); }
+#settings-dialog .inherited[open] > summary > .icon { rotate: 90deg; }
+#settings-dialog .inherited[open] > summary { border-block-end: var(--rule-hair) solid var(--color-rule); border-radius: 0; }
+#settings-dialog .inherited .ent { min-height: var(--size-row); padding-block: var(--space-2xs); }
+#settings-dialog .inherited .ent__name { color: var(--color-ink-2); }
+#settings-dialog .inherited .empty { padding: var(--space-sm) 0; background: none; }
+#settings-dialog .empty strong { color: var(--color-ink); font-weight: 500; }
+#settings-dialog .tools-status { color: var(--color-muted); font-size: var(--text-xs); }
+#settings-dialog .tools-status[data-failed="true"] { color: var(--color-bad); }
+.catalog-pop { width: min(20rem, calc(100vw - var(--space-md))); }
+#settings-dialog .catalog-search { margin: var(--space-2xs) var(--space-xs) var(--space-xs); }
+#settings-dialog .catalog-search input { padding-inline-end: var(--space-xs); }
+.pop-list { display: grid; max-height: min(12rem, 30vh); overflow: auto; scrollbar-color: var(--color-control) transparent; }
+.pop-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-xs); min-height: var(--size-row); padding-inline: var(--space-xs); border-radius: var(--radius-pill); }
+.pop-row:hover, .pop-row:focus-within { background: var(--color-highlight); }
+.catalog-list .pop-row__text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-state { display: grid; gap: var(--space-xs); justify-items: start; padding: var(--space-sm) var(--space-xs); color: var(--color-muted); }
 /* Tools, and actions in a group title. */
 #settings-dialog .settings__title--tool { display: flex; align-items: center; gap: var(--space-xs); color: var(--color-ink); font-weight: 500; }
 .tile { display: grid; place-items: center; width: var(--size-control-xs); height: var(--size-control-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); }
