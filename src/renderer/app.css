@@ -1364,6 +1364,12 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .ord .sub .ord__name { color: var(--color-ink-2); font-size: var(--text-sm); }
 .ord__name { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; overflow: hidden; color: var(--color-ink); text-overflow: ellipsis; white-space: nowrap; }
 .ord .icon.k-claude, .ord .icon.k-codex, .ord .icon.k-opencode { color: var(--k); }
+.ord .sub[hidden] { display: none; }
+.ord__toggle { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.ord__toggle:focus-visible { outline-offset: -2px; }
+.ord__toggle .chev { flex: none; color: var(--color-muted); transition: rotate var(--dur-short) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.ord__toggle:hover .chev { color: var(--color-ink); }
+.ord__toggle[aria-expanded="true"] .chev { rotate: 90deg; }
 .grip { display: grid; place-items: center; width: var(--size-control-xs); height: var(--size-control-xs); padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--color-muted); cursor: grab; touch-action: none; }
 .grip:hover { background: var(--color-highlight); color: var(--color-ink); }
 .ord.is-locked .grip { visibility: hidden; }

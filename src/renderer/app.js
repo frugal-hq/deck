@@ -1678,8 +1678,7 @@ function orderRow(entry, index, count, custom) {
     orderMoved = entry.id;
     moveOrder(index, step);
   }));
-  const delegate = accountState.others.find((other) => other.id === entry.id);
-  if (entry.kind === 'opencode' && delegate?.models?.length) row.append(orderModels(entry, delegate, name, custom));
+  if (models) row.append(models);
   return row;
 }
 
