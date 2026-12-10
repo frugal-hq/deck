@@ -2,7 +2,7 @@
 // 'deckRec' (shared with the main window) and maps to recorder_start; the preview, meters and recordings are live.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
 import { initTooltips } from './tips.mjs';
-import { barRect, camRect, cameraInputs, cardRect, frameRect, openCamera, saveFrameImage, spaceText } from './rec-live.mjs';
+import { barRect, camRect, cameraInputs, cardRect, fitFramePlacement, frameRect, FULL_FRAME, imageFrame, openCamera, paintFrameImage, saveFrameImage, spaceText } from './rec-live.mjs';
 
 const tauri = window.__TAURI__;
 // Commands answer {error} when they fail; a rejected call (a missing command, a refused permission) takes the same shape.
@@ -27,7 +27,7 @@ const DEFAULTS = {
   mic: true, micDevice: null, micGain: 1, system: true, app: null, systemGain: 1,
   fps: 60, height: 1080, clicks: true, zoom: false, game: false, cursor: true, noise: false, gate: false, tracks: false,
   mode: 'full', pin: false, ratio: 'free', transcribe: true, language: 'auto', sendTo: 'ask', countdown: 3,
-  frame: { style: 'corners', color: 'rec', image: null, tag: true },
+  frame: { style: 'corners', color: 'rec', image: null, tag: true, placements: {} },
   bar: { show: true, inVideo: false, shrink: true },
   camera: { on: false, device: null, shape: 'circle', size: 'm', pos: 'br' },
 };
@@ -203,6 +203,7 @@ function draw() {
 
 function drawPreview() {
   $('pv-frame').dataset.f = s.frame.style;
+  drawFramePlacement();
   document.documentElement.style.setProperty('--frame-color', COLORS[s.frame.color] ?? COLORS.rec);
   const cam = $('pv-cam');
   cam.hidden = !s.camera.on || s.kind === 'camera' || recording();
@@ -318,31 +319,171 @@ document.addEventListener('click', (event) => {
 function showPane(name) {
   for (const tab of $$('.rail__tab')) tab.setAttribute('aria-selected', String(tab.dataset.p === name));
   for (const pane of $$('.pane')) pane.hidden = pane.dataset.p !== name;
+  drawFramePlacement();
 }
 
 function pickFrame(style) {
-  // The image frame is set once its file is read.
-  if (style === 'image') return $('frame-file').click();
+  // The first custom image is selected once its file is read.
+  if (style === 'image' && !s.frame.image) return $('frame-file').click();
+  frameError();
   s.frame.style = style;
   changed();
 }
-const FRAME_IMAGE_MAX = 5 * 1024 * 1024;
-$('frame-file').onchange = () => {
+const FRAME_IMAGE_MAX = 20 * 1024 * 1024;
+const FRAME_IMAGE_MIN = 64;
+const FRAME_IMAGE_TYPES = /\.(png|jpe?g|webp|gif|svg)$/i;
+// Why the chosen image cannot frame the target, under the tiles until the next pick.
+function frameError(text = '') {
+  $('frame-error').textContent = text;
+  $('frame-error').hidden = !text;
+}
+const readDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
+$('frame-file').onchange = async () => {
   const [file] = $('frame-file').files;
   // Choosing the same file again is a change too.
   $('frame-file').value = '';
   if (!file) return;
-  const failed = (error) => fail(t('rec.frame.image.failed', { error }));
-  if (file.type !== 'image/png') return failed(t('rec.frame.image.not-png'));
-  if (file.size > FRAME_IMAGE_MAX) return failed(t('rec.frame.image.too-big'));
-  const reader = new FileReader();
-  reader.onerror = () => failed(String(reader.error));
-  reader.onload = () => saveFrameImage(reader.result).then(() => {
-    // imageAt tells the frame window to read the image again when the name stays the same.
-    Object.assign(s.frame, { style: 'image', image: file.name, imageAt: Date.now() });
-    changed();
-  }, (error) => failed(String(error)));
-  reader.readAsDataURL(file);
+  frameError();
+  if (!FRAME_IMAGE_TYPES.test(file.name)) return frameError(t('rec.frame.image.type'));
+  if (file.size > FRAME_IMAGE_MAX) return frameError(t('rec.frame.image.too-big'));
+  let aspect;
+  try {
+    const url = await readDataUrl(file);
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    // An SVG scales to any size.
+    if (!/\.svg$/i.test(file.name) && Math.min(image.naturalWidth, image.naturalHeight) < FRAME_IMAGE_MIN) return frameError(t('rec.frame.image.too-small'));
+    aspect = image.naturalHeight ? image.naturalWidth / image.naturalHeight : null;
+    await saveFrameImage(url);
+  } catch (error) {
+    return frameError(t('rec.frame.image.failed', { error: error?.message || String(error) }));
+  }
+  // imageAt tells the frame windows to read the image again when the name stays the same.
+  Object.assign(s.frame, { style: 'image', image: file.name, imageAt: Date.now(), imageAspect: aspect });
+  changed();
+};
+
+const framePreview = $('pv-frame-image');
+const frameHandles = $('frame-handles');
+const frameScreen = $('pv-screen');
+const placement = () => s.frame.placements?.[s.frame.style] ?? FULL_FRAME;
+
+function drawFramePlacement() {
+  const { width: w, height: h } = frameScreen.getBoundingClientRect();
+  paintFrameImage(framePreview, s.frame, { x: 0, y: 0, w, h });
+  $('frame-placement').hidden = !imageFrame(s.frame.style);
+  $('frame-choose-row').hidden = s.frame.style !== 'image';
+  frameHandles.hidden = framePreview.hidden || s.mode === 'basic' || document.querySelector('.pane[data-p="frame"]').hidden;
+  $('frame-opacity').value = Math.round(placement().opacity * 100);
+  $('frame-opacity-value').textContent = t('common.percent', { percent: $('frame-opacity').value });
+}
+new ResizeObserver(drawFramePlacement).observe(frameScreen);
+
+function putFramePlacement(next, commit = true) {
+  const { width, height } = frameScreen.getBoundingClientRect();
+  if (!width || !height) return;
+  s.frame.placements ??= {};
+  s.frame.placements[s.frame.style] = fitFramePlacement(next, width, height);
+  drawFramePlacement();
+  if (commit) saveFramePlacement();
+}
+
+function saveFramePlacement() {
+  save();
+  if (session.phase !== 'idle') publish(['rec-frame']);
+}
+
+for (const button of $$('[data-place]')) {
+  button.onclick = () => {
+    const place = button.dataset.place;
+    const { opacity } = placement();
+    if (place === 'fill') return putFramePlacement({ ...FULL_FRAME, opacity });
+    const { width, height } = frameScreen.getBoundingClientRect();
+    if (!width || !height) return;
+    let aspect = width / height;
+    if (s.frame.style === 'image') {
+      const img = framePreview.querySelector('img');
+      if (s.frame.imageAspect) aspect = s.frame.imageAspect;
+      else if (img.naturalWidth && img.naturalHeight) aspect = img.naturalWidth / img.naturalHeight;
+    }
+    const center = place === 'center';
+    const w = Math.min(center ? 0.4 : 0.25, 0.96 * height * aspect / width);
+    const h = w * width / (height * aspect);
+    putFramePlacement({
+      ...FULL_FRAME, w, h, opacity,
+      x: center ? 0.5 : place[1] === 'l' ? 0.02 + w / 2 : 0.98 - w / 2,
+      y: center ? 0.5 : place[0] === 't' ? 0.02 + h / 2 : 0.98 - h / 2,
+    });
+  };
+}
+$('frame-choose').onclick = () => $('frame-file').click();
+$('frame-reset').onclick = () => putFramePlacement(FULL_FRAME);
+$('frame-opacity').oninput = (event) => {
+  s.frame.placements ??= {};
+  s.frame.placements[s.frame.style] = { ...placement(), opacity: Number(event.target.value) / 100 };
+  drawFramePlacement();
+};
+$('frame-opacity').onchange = saveFramePlacement;
+
+const TAU = 2 * Math.PI;
+let frameDrag;
+frameHandles.onpointerdown = (event) => {
+  const button = event.target.closest('button[data-h]');
+  if (!button || event.button !== 0 || frameDrag) return;
+  const { left, top, width, height } = frameScreen.getBoundingClientRect();
+  const p = fitFramePlacement(placement(), width, height);
+  frameDrag = { handle: button.dataset.h, id: event.pointerId, p, width, height,
+    x: event.clientX, y: event.clientY, cx: left + p.x * width, cy: top + p.y * height };
+  frameHandles.setPointerCapture(event.pointerId);
+  frameHandles.querySelector('.frame-move').focus({ preventScroll: true });
+  event.preventDefault();
+};
+
+frameHandles.onpointermove = (event) => {
+  if (frameDrag?.id !== event.pointerId) return;
+  const { handle, p, width, height, x, y, cx, cy } = frameDrag;
+  const dx = event.clientX - x, dy = event.clientY - y;
+  if (handle === 'move') {
+    putFramePlacement({ ...p, x: p.x + dx / width, y: p.y + dy / height }, false);
+  } else if (handle === 'rotate') {
+    const angle = Math.atan2(event.clientY - cy, event.clientX - cx) - Math.atan2(y - cy, x - cx);
+    let rotation = p.rotation + angle / TAU;
+    if (event.shiftKey) rotation = Math.round(rotation * 24) / 24;
+    putFramePlacement({ ...p, rotation: ((rotation % 1) + 1) % 1 }, false);
+  } else {
+    const sx = handle[1] === 'l' ? -1 : 1, sy = handle[0] === 't' ? -1 : 1;
+    const cos = Math.cos(p.rotation * TAU), sin = Math.sin(p.rotation * TAU);
+    const w = p.w * width, h = p.h * height;
+    const dw = sx * (dx * cos + dy * sin), dh = sy * (-dx * sin + dy * cos);
+    const minW = Math.min(w, 16), minH = Math.min(h, 16);
+    const scale = Math.max(minW / w, minH / h, 1 + (dw * w + dh * h) / (w * w + h * h));
+    const nextW = event.shiftKey ? Math.max(minW, w + dw) : w * scale;
+    const nextH = event.shiftKey ? Math.max(minH, h + dh) : h * scale;
+    // About the opposite corner, in the image's rotated coordinate system.
+    const localX = sx * (nextW - w) / 2, localY = sy * (nextH - h) / 2;
+    putFramePlacement({ ...p, w: nextW / width, h: nextH / height,
+      x: p.x + (localX * cos - localY * sin) / width, y: p.y + (localX * sin + localY * cos) / height }, false);
+  }
+};
+frameHandles.onlostpointercapture = () => {
+  frameDrag = null;
+  saveFramePlacement();
+};
+
+frameHandles.onkeydown = (event) => {
+  const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (!delta) return;
+  const { width, height } = frameScreen.getBoundingClientRect();
+  const p = fitFramePlacement(placement(), width, height);
+  const step = event.shiftKey ? 10 : 1;
+  putFramePlacement({ ...p, x: p.x + delta[0] * step / width, y: p.y + delta[1] * step / height });
+  event.preventDefault();
 };
 
 $('rec-pin').onclick = () => {

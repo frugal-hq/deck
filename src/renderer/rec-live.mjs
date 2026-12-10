@@ -134,7 +134,7 @@ export function camRect({ sf }, target, pos, size) {
   return { x: x - pad, y: y - pad, w: bubble + 2 * pad, h: bubble + 2 * pad };
 }
 
-// The image frame's PNG as a data URL, for the frame window, which cannot read files. It lives in IndexedDB because the
+// The frame image as a data URL, for the frame window, which cannot read files. It lives in IndexedDB because the
 // main window copies all of localStorage to ui.json.
 function frameStore(mode, work) {
   return new Promise((resolve, reject) => {
@@ -151,6 +151,48 @@ function frameStore(mode, work) {
 }
 export const saveFrameImage = (url) => frameStore('readwrite', (store) => store.put(url, 'frame'));
 export const frameImage = () => frameStore('readonly', (store) => store.get('frame'));
+export const imageFrame = (style) => style === 'image' || style === 'example';
+export const FULL_FRAME = { x: 0.5, y: 0.5, w: 1, h: 1, rotation: 0, opacity: 1 };
+const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+
+// Center and size are fractions of the target. Rotation is in turns.
+export function fitFramePlacement(placement, width, height) {
+  const { x, y, w, h, rotation, opacity } = placement;
+  const angle = rotation * 2 * Math.PI;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  const halfW = (w * cos + h * height / width * sin) / 2;
+  const halfH = (h * cos + w * width / height * sin) / 2;
+  const scale = Math.min(1, 0.5 / halfW, 0.5 / halfH);
+  const dx = halfW * scale, dy = halfH * scale;
+  return { x: clamp(x, dx, 1 - dx), y: clamp(y, dy, 1 - dy), w: w * scale, h: h * scale, rotation, opacity };
+}
+
+export function paintFrameImage(element, { style, image, imageAt, placements }, target, visible = target) {
+  element.hidden = !imageFrame(style) || !visible?.w || !visible.h;
+  if (element.hidden) return;
+  const { x, y, w, h, rotation, opacity } = fitFramePlacement(placements?.[style] ?? FULL_FRAME, target.w, target.h);
+  Object.assign(element.style, {
+    left: `${(target.x - visible.x + (x - w / 2) * target.w) / visible.w * 100}%`,
+    top: `${(target.y - visible.y + (y - h / 2) * target.h) / visible.h * 100}%`,
+    width: `${w * target.w / visible.w * 100}%`,
+    height: `${h * target.h / visible.h * 100}%`,
+    rotate: `${rotation}turn`,
+  });
+  element.firstElementChild.style.opacity = opacity;
+
+  const key = style === 'image' ? JSON.stringify([image, imageAt]) : 'example';
+  if (element.dataset.image === key) return;
+  element.dataset.image = key;
+  element.toggleAttribute('data-example', true);
+  if (style === 'example') return;
+  frameImage().then((url) => {
+    if (url && element.dataset.image === key) {
+      element.querySelector('img').src = url;
+      element.removeAttribute('data-example');
+    }
+  }).catch(() => {});
+}
 
 // An overlay page: its strings and tooltips, and the language, which reloads it like Deck Rec.
 export async function startPage() {

@@ -66,6 +66,19 @@
         <div class="screen" id="pv-screen">
           <div class="desk" id="pv-desk"></div>
           <div class="frame" id="pv-frame" data-f="corners"></div>
+          <div class="frame-image-clip">
+            <div class="frame-image" id="pv-frame-image" hidden>
+              <div class="frame-art"><img alt="" draggable="false"></div>
+              <div id="frame-handles" hidden>
+                <button class="frame-move" type="button" data-h="move" aria-label="Move image with the arrow keys. Hold Shift for 10 px." data-i18n-aria-label="rec.frame.move"></button>
+                <button class="frame-handle" type="button" data-h="tl" tabindex="-1" aria-label="Scale image. Hold Shift to scale freely." data-i18n-aria-label="rec.frame.resize" data-i18n-tip="rec.frame.resize"></button>
+                <button class="frame-handle" type="button" data-h="tr" tabindex="-1" aria-label="Scale image. Hold Shift to scale freely." data-i18n-aria-label="rec.frame.resize" data-i18n-tip="rec.frame.resize"></button>
+                <button class="frame-handle" type="button" data-h="bl" tabindex="-1" aria-label="Scale image. Hold Shift to scale freely." data-i18n-aria-label="rec.frame.resize" data-i18n-tip="rec.frame.resize"></button>
+                <button class="frame-handle" type="button" data-h="br" tabindex="-1" aria-label="Scale image. Hold Shift to scale freely." data-i18n-aria-label="rec.frame.resize" data-i18n-tip="rec.frame.resize"></button>
+                <button class="frame-handle" type="button" data-h="rotate" tabindex="-1" aria-label="Rotate image. Hold Shift to snap to 15°." data-i18n-aria-label="rec.frame.rotate" data-i18n-tip="rec.frame.rotate"><svg class="icon icon--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6a5.25 5.25 0 1 0 .15 3.5M13 2.5V6H9.5"/></svg></button>
+              </div>
+            </div>
+          </div>
           <div class="cam" id="pv-cam" data-shape="circle" data-pos="br" hidden><video id="pv-cam-video" muted playsinline autoplay></video></div>
         </div>
         <div class="monitor__meters">
@@ -153,9 +166,26 @@
           <button class="fr" type="button" data-f="none" aria-pressed="false" data-tip="No frame" data-i18n-tip="rec.frame.none.tip" data-i18n="rec.frame.none"><span><i class="frame" data-f="none"></i></span>None</button>
           <button class="fr" type="button" data-f="corners" aria-pressed="true" data-tip="Four corners" data-i18n-tip="rec.frame.corners.tip" data-i18n="rec.frame.corners"><span><i class="frame" data-f="corners"></i></span>Corners</button>
           <button class="fr" type="button" data-f="glow" aria-pressed="false" data-tip="A glowing border" data-i18n-tip="rec.frame.glow.tip" data-i18n="rec.frame.glow"><span><i class="frame" data-f="glow"></i></span>Glow</button>
-          <button class="fr" type="button" data-f="image" aria-pressed="false" data-tip="Your own PNG with transparency" data-i18n-tip="rec.frame.image.tip" data-i18n="rec.frame.image"><span><i class="frame" data-f="image"></i></span>Image</button>
+          <button class="fr" type="button" data-f="example" aria-pressed="false" data-tip="A striped example border" data-i18n-tip="rec.frame.example.tip" data-i18n="rec.frame.example"><span><i class="frame" data-f="example"></i></span>Example</button>
+          <button class="fr" type="button" data-f="image" aria-pressed="false" data-tip="Your own image: PNG, JPG, WebP, GIF or SVG" data-i18n-tip="rec.frame.image.tip" data-i18n="rec.frame.image"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#r-image"/></svg></span>Custom</button>
         </div>
-        <input id="frame-file" class="visually-hidden" type="file" accept="image/png" tabindex="-1" aria-hidden="true">
+        <input id="frame-file" class="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.svg" tabindex="-1" aria-hidden="true">
+        <p class="pane__hint" id="frame-error" role="alert" hidden></p>
+        <div class="opts" id="frame-placement" hidden>
+          <div class="opt" id="frame-choose-row"><button class="btn btn--ghost" id="frame-choose" type="button" data-i18n="rec.frame.choose">Choose image…</button></div>
+          <div class="opt frame-placement__presets">
+            <div class="frame-placement__corners" role="group" aria-label="Image placement" data-i18n-aria-label="rec.frame.placement">
+              <button class="btn btn--icon" type="button" data-place="tl" aria-label="Top left" data-i18n-aria-label="rec.corner.tl" data-tip="Top left" data-i18n-tip="rec.corner.tl"></button>
+              <button class="btn btn--icon" type="button" data-place="tr" aria-label="Top right" data-i18n-aria-label="rec.corner.tr" data-tip="Top right" data-i18n-tip="rec.corner.tr"></button>
+              <button class="btn btn--icon" type="button" data-place="bl" aria-label="Bottom left" data-i18n-aria-label="rec.corner.bl" data-tip="Bottom left" data-i18n-tip="rec.corner.bl"></button>
+              <button class="btn btn--icon" type="button" data-place="br" aria-label="Bottom right" data-i18n-aria-label="rec.corner.br" data-tip="Bottom right" data-i18n-tip="rec.corner.br"></button>
+              <button class="btn btn--icon" type="button" data-place="center" aria-label="Center" data-i18n-aria-label="rec.frame.center" data-tip="Center" data-i18n-tip="rec.frame.center"></button>
+            </div>
+            <button class="btn" type="button" data-place="fill" data-i18n="rec.frame.fill">Fill frame</button>
+          </div>
+          <div class="opt"><label class="opt__label" for="frame-opacity" data-i18n="rec.frame.opacity">Opacity</label><input id="frame-opacity" type="range" min="0" max="100" value="100"><output id="frame-opacity-value" for="frame-opacity">100%</output></div>
+          <div class="opt frame-placement__reset"><button class="btn btn--ghost" id="frame-reset" type="button" data-i18n="rec.frame.reset">Reset</button></div>
+        </div>
         <div class="opts">
           <div class="opt"><span class="opt__label" data-i18n="rec.frame.color">Color</span><div class="rx-swatches" role="group" aria-label="Frame color" data-i18n-aria-label="rec.frame.colors"><button class="sw" type="button" style="--c: var(--color-rec)" data-color="rec" aria-pressed="true" aria-label="Red" data-i18n-aria-label="rec.color.red"></button><button class="sw" type="button" style="--c: var(--color-accent)" data-color="accent" aria-pressed="false" aria-label="Accent" data-i18n-aria-label="rec.color.accent"></button><button class="sw" type="button" style="--c: var(--color-cool)" data-color="cool" aria-pressed="false" aria-label="Blue" data-i18n-aria-label="rec.color.blue"></button><button class="sw" type="button" style="--c: var(--color-ink)" data-color="ink" aria-pressed="false" aria-label="White" data-i18n-aria-label="rec.color.white"></button></div></div>
           <div class="opt"><span class="opt__label" data-tip="The time above the frame" data-i18n-tip="rec.frame.tag.tip" data-i18n="rec.frame.tag">REC tag</span><input id="frame-tag" class="switch" type="checkbox" role="switch" aria-label="REC tag" data-i18n-aria-label="rec.frame.tag" checked></div>
