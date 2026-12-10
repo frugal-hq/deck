@@ -30,6 +30,13 @@ export function lineRoom(clientWidth, textWidth, length, margin = 2) {
   if (!(clientWidth > 0) || !(textWidth > 0) || !(length > 0)) return null;
   return Math.min(LINE_MAX, Math.max(LINE_MIN, Math.floor((clientWidth / textWidth) * length) - margin));
 }
+// The characters to ask for a line item that is not drawn yet, from the room last measured for its kind of row (lineRoom, which
+// keeps a margin of 2): null when nothing was measured or the text fits there. A description is asked for whatever its length.
+export function lineChars(item, text, room) {
+  if (!(room > 0) || !text) return null;
+  return item === 'descriptions' || text.length > room + 2 ? room : null;
+}
+
 // After this many failures in a row (signed out, at a limit) the queue waits for the next settings change.
 const MAX_FAILURES = 3;
 

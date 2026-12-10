@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createSummaries, commandItem, lineCapacity, taskItem, visualLines, NEEDED_LINES } from '../src/renderer/summaries.mjs';
+import { createSummaries, commandItem, lineCapacity, lineChars, taskItem, visualLines, NEEDED_LINES } from '../src/renderer/summaries.mjs';
 
 const stored = new Map();
 const storage = { getItem: (key) => stored.get(key) ?? null };

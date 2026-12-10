@@ -102,11 +102,11 @@ const stubs = {
   t: (key) => key, tp: (key) => key,
   statusMark: () => new Element('i'), icon: () => new Element('i'), typeChip: (type, label) => text(label),
   taskCauseChip: () => null, accountLabel: (id) => id, taskSpan: () => '', infoTime: () => '', copyFromCard: () => () => {},
-  closeCard: () => {}, cardButton: () => new Element('button'),
+  closeCard: () => {}, prefetchSummaries: () => {}, cardButton: () => new Element('button'),
   compact: { format: String }, currentIndex: null, TASK_STATUS: {}, shownInFull: new Set(),
 };
 const code = [
-  ...['isLocal', 'taskAccount', 'fitKey', 'quietAbout', 'wrapped', 'fitted', 'titled', 'commandTitle', 'activityTitle', 'activityAbout', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
+  ...['isLocal', 'taskAccount', 'fitKey', 'rooms', 'quietAbout', 'wrapped', 'fitted', 'titled', 'commandTitle', 'activityTitle', 'activityAbout', 'isFailed', 'checkFailed', 'taskStatus', 'timedOut', 'stateLabel'].map(line),
   ...['node', 'taskState', 'summaryTitle', 'fitTitles', 'originalButton', 'originalLink', 'summaryBlock', 'cardBlock', 'drawCard', 'patchChildren', 'whyFailed', 'actRow', 'taskRow'].map(fn),
   'let cardRow = null; let cardPinned = true; let fitTimer = 0;',
   'return { fitTitles, taskRow, open: (row) => { cardRow = row; drawCard(); }, refresh: (row) => { cardRow.card = row.card; drawCard(); } };',

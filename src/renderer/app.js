@@ -2253,6 +2253,28 @@ let resizeTimer = 0;
 const fitKey = ({ slot, item, original }) => `${slot}\n${item}\n${original}`;
 // A description shows only once summarized: until then its source is on screen already, as the title or the command.
 // Kept in place with no height, so its overflow is still measured and asks for one.
+// Every item the open chats' details hold is queued at once, so the progress shows the real total and drawing then reads the cache.
+// Drawing alone asked one at a time: only a row or card on screen was measured, and the queue's count restarted with each.
+// A line item not drawn yet takes the room last measured for its kind of row; a description before any card was open, a row's.
+const rooms = new Map(); // slot -> the characters one line of it held when last measured
+const slotOf = (item) => (item === 'tabs' ? 'tab' : item === 'descriptions' ? 'about' : 'row');
+let prefetchTimer = 0;
+function prefetchSummaries() {
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(async () => {
+    if (!summaries.enabled()) return;
+    const pairs = await openChatTexts().catch(() => []);
+    summaries.prefetch(pairs.map(([item, original]) => {
+      if (!summaries.oneLine(item)) return [item, original];
+      const slot = slotOf(item);
+      const key = fitKey({ slot, item, original });
+      const chars = fitted.get(key) ?? lineChars(item, original, rooms.get(slot) ?? rooms.get('row'));
+      if (chars === null) return null;
+      fitted.set(key, chars);
+      return [item, original, chars];
+    }).filter(Boolean));
+  }, 300);
+}
 const quietAbout = (element, item, original) => element.classList.toggle('is-quiet', item === 'descriptions' && element.textContent === original);
 
 function summaryTitle(element, item, original, slot = 'row') {
@@ -2286,8 +2308,14 @@ function fitTitles() {
     const info = titled.get(element);
     if (!info || !summaries.oneLine(info.item)) continue;
     const full = element.textContent === info.original;
+    const room = lineRoom(element.clientWidth, element.scrollWidth, element.textContent.length);
+    if (room !== null) {
+      // The first measure of a kind of row lets the rest of the open chats be asked with it.
+      if (!rooms.has(info.slot)) prefetchSummaries();
+      rooms.set(info.slot, room);
+    }
     let chars = lineCapacity(element.clientWidth, element.scrollWidth, element.textContent.length);
-    if (chars === null && info.item === 'descriptions' && full) chars = lineRoom(element.clientWidth, element.scrollWidth, element.textContent.length);
+    if (chars === null && info.item === 'descriptions' && full) chars = room;
     if (chars === null) continue;
     const key = fitKey(info);
     const last = fitted.get(key);
@@ -2403,7 +2431,7 @@ async function openChatTexts() {
       if (!task.failures?.length && task.result && ['failed', 'not delegated', 'cancelled', 'interrupted'].includes(task.status)) {
         pairs.push([task.cause === 'account' ? 'errors' : 'failures', task.result]);
       }
-      pairs.push(['results', task.result]);
+      pairs.push([task.cause === 'account' && isFailed(task) ? 'errors' : 'results', task.result]);
     }
     for (const command of commands.slice(-20)) {
       pairs.push([commandItem(command), activityTitle(command)]);
@@ -2428,6 +2456,7 @@ function setSummaries(on) {
   localStorage.setItem('summaries', on);
   syncSummarySettings();
   summaries.reset();
+  if (on) prefetchSummaries();
 }
 
 $('settings-summaries').onchange = async (event) => {
@@ -2451,6 +2480,7 @@ for (const [item] of SUMMARY_ITEMS) {
     radio.onchange = () => {
       localStorage.setItem(`summary.${item}`, radio.value);
       summaries.reset();
+      prefetchSummaries();
     };
   }
 }
