@@ -874,12 +874,13 @@ body { transition: opacity var(--dur-short) var(--ease-out); }
 #undo-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; color: var(--color-ink); font-size: var(--text-sm); }
 #sort-dialog { width: min(var(--dialog-sm), 92vw); overflow-y: auto; }
 
-/* Notifications: a stack in a corner of the window. The newest sits at the corner edge: bottom corners grow upward, top corners downward. */
+/* Notifications: a stack in a corner of the whole Deck window, over the sidebar and the details panel; top corners sit below the tab bar.
+   The newest sits at the corner edge: bottom corners grow upward, top corners downward. */
 .notify { --toast-shift: var(--space-xs); position: fixed; z-index: var(--z-toast); display: flex; flex-direction: column; gap: var(--space-xs); width: min(400px, calc(100vw - 2 * var(--space-md))); pointer-events: none; }
 .notify[data-position^="bottom"] { bottom: var(--space-md); }
 .notify[data-position^="top"] { --toast-shift: calc(-1 * var(--space-xs)); top: calc(var(--size-chrome) + var(--space-md)); flex-direction: column-reverse; }
 .notify[data-position$="right"] { right: var(--space-md); }
-.notify[data-position$="left"] { left: calc(var(--side-w) + var(--space-md)); }
+.notify[data-position$="left"] { left: var(--space-md); }
 .toast { --tone: var(--color-accent); display: grid; grid-template-columns: var(--icon) minmax(0, 1fr) auto auto; gap: var(--space-3xs) 10px; padding: var(--space-xs) 10px var(--space-xs) var(--space-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper-2); box-shadow: var(--shadow-card); font-size: var(--text-sm); pointer-events: auto; animation: toast-in var(--dur-short) var(--ease-out) both; }
 .toast--ok { --tone: var(--color-ok); }
 .toast--bad { --tone: var(--color-bad); }
