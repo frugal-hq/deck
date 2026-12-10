@@ -657,7 +657,7 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
     let moving = info.account != account_id;
     // Anthropic voice turns on at launch (Claude Code reads the voice setting only then), so a chat started without it restarts once.
     let flags_changed = bypass != info.bypass || admin != info.admin || (crate::voice::anthropic_voice() && !info.voice);
-    let fresh = info.fresh.as_ref().filter(|_| o.when_idle);
+    let fresh = info.fresh.as_ref().filter(|_| o.when_idle || (o.restart && !moving));
     if o.when_idle && (moving || (session.is_none() && fresh.is_none())) { return json!({ "retry": true }); }
     if (!o.restart || o.when_idle) && must_wait(session.is_some() || fresh.is_some(), moving || flags_changed || o.when_idle, chat.activity.last_output.lock().unwrap().elapsed()) {
         if o.when_idle { return json!({ "retry": true }); }
