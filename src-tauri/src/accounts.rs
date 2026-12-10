@@ -1149,6 +1149,39 @@ pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String
     })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?
 }
 
+// A Claude session id, as frugal's `notice dismiss --session` accepts it.
+fn valid_session(s: &str) -> bool { !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') }
+
+// Frugal's login notices. `list` (for the chat `session`, if any) returns the rows, or an empty list when python, the plugin or its notice command is missing.
+// `dismiss` hides one account everywhere, or only in `session`. Cheap: no model calls.
+#[tauri::command]
+pub async fn account_notices(app: AppHandle, action: String, id: Option<String>, session: Option<String>) -> std::result::Result<Value, String> {
+    let stored = app.state::<Mutex<Accounts>>().lock().unwrap().frugal_ids();
+    let invalid = || crate::i18n::t("error.invalid-request", &[]);
+    if session.as_deref().is_some_and(|s| !valid_session(s)) { return Err(invalid()); }
+    let dismiss = match (action.as_str(), &id) {
+        ("list", None) => None,
+        ("dismiss", Some(id)) if valid_id(id) || stored.contains(id) => Some(id.clone()),
+        _ => return Err(invalid()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = frugal_script(&app).ok().filter(|script| fs::read_to_string(script).is_ok_and(|source| source.contains("notice dismiss")));
+        let mut command = Command::new("python");
+        match (&dismiss, &script) {
+            (None, Some(script)) => { command.arg("-u").arg(script).args(["notice", "list", "--json"]); if let Some(s) = &session { command.env("CLAUDE_CODE_SESSION_ID", s); } }
+            (None, None) => return Ok(json!([])),
+            (Some(id), Some(script)) => {
+                command.arg("-u").arg(script).args(["notice", "dismiss", id]);
+                match &session { Some(s) => command.args(["--session", s]), None => command.arg("--all") };
+            }
+            (Some(_), None) => return Err(crate::i18n::t("error.install-frugal-first", &[])),
+        }
+        let out = match run(&mut command, Duration::from_secs(15)) { Ok(out) => out, Err(_) if dismiss.is_none() => return Ok(json!([])), Err(e) => return Err(e.to_string()) };
+        if dismiss.is_some() { return Ok(Value::Null); }
+        Ok(serde_json::from_slice::<Value>(&out).ok().filter(Value::is_array).unwrap_or_else(|| json!([])))
+    }).await.map_err(|e| e.to_string())?
+}
+
 // Every model the installed OpenCode can reach, read off the thread that serves the UI. `refresh` re-reads models.dev first.
 #[tauri::command]
 pub async fn opencode_models(refresh: bool) -> std::result::Result<Vec<String>, String> {

@@ -265,6 +265,7 @@ fn main() {
             index::topics_restore_titles,
             accounts::accounts_get,
             accounts::account_cli,
+            accounts::account_notices,
             accounts::install_cli,
             accounts::opencode_models,
             accounts::account_set_models,
