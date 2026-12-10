@@ -9836,9 +9836,15 @@ async function collectPhrase(l, start, end) {
   deck.debugLog('voice', `phrase ${text ? text.length : 'empty'}, ${l.speechStart ? 'speech' : 'no speech'} heard`);
   // An empty phrase after speech is usually a /voice message (an error or a limit) on the screen.
   if (!text && l.speechStart) deck.debugLog('voice', `screen: ${screenRows(l.term, true).filter(Boolean).slice(-6).join(' | ')}`);
+  text = afterLeftover(text, l.leftover);
   if (text) l.segments.push({ start, end, text });
-  deck.input(l.id, '\x15');
-  await listenWait(300);
+  // Ctrl+U clears one row of a wrapped prompt, so it repeats until the box is empty; what stays is cut from the next phrase.
+  for (let tries = 0; tries < 12; tries++) {
+    deck.input(l.id, '\x15');
+    await listenWait(300);
+    l.leftover = dictatedText(screenRows(l.term)).replace(/[\u2581-\u2588]/g, '').trim();
+    if (!l.leftover) break;
+  }
 }
 
 function stopListener(recordingId) {

@@ -56,6 +56,9 @@ export function joinChunks(chunks) {
 // Claude Code's prompt row: '❯', or '>' where it falls back to ASCII (the Deck's clean env), right under a '─' rule.
 export const promptRow = (rows) => rows.findLastIndex((row, i) => i > 0 && /^[❯>]/.test(row.trimStart()) && rows[i - 1].startsWith('─'));
 
+// A phrase without what a failed clear left in the prompt box before it.
+export const afterLeftover = (text, leftover) => (leftover && text.startsWith(leftover) ? text.slice(leftover.length).trim() : text);
+
 // The prompt box: the prompt row plus its wrapped rows down to the closing rule.
 export function dictatedText(rows) {
   const top = promptRow(rows);

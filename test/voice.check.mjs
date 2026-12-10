@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { trimSilence, encodeWav, joinChunks, dictatedText } from '../src/renderer/voice.mjs';
+import { trimSilence, encodeWav, joinChunks, dictatedText, afterLeftover } from '../src/renderer/voice.mjs';
 
 const RATE = 16000;
 const tone = (seconds, level) => Float32Array.from({ length: seconds * RATE }, (_, i) => level * Math.sin((2 * Math.PI * 440 * i) / RATE));
@@ -26,3 +26,7 @@ assert.equal(dictatedText([' logo', rule, '❯ hello', '  world', rule, '  ⏵�
 assert.equal(dictatedText([' logo', rule, '> hola', rule]), 'hola');
 assert.equal(dictatedText(['no prompt', 'here']), '');
 console.log('voice ok');
+
+assert.equal(afterLeftover('abc def new words', 'abc def'), 'new words');
+assert.equal(afterLeftover('other words', 'abc def'), 'other words');
+assert.equal(afterLeftover('hello', ''), 'hello');

@@ -670,6 +670,22 @@ fn voice_segments(segments: &Value, video_start: u64) -> Result<Vec<(u64, u64, S
     }).collect()
 }
 
+// Phrases read off Claude Code's prompt box may start with what a failed clear left of the phrase before: the shared start, cut at a word, goes.
+// A phrase that is only that leftover goes too. Shorter shared starts are speech, not leftovers.
+fn without_echo(segments: Vec<Segment>) -> Vec<Segment> {
+    let mut before = String::new();
+    let mut clean = Vec::with_capacity(segments.len());
+    for (start, end, said) in segments {
+        let shared = before.chars().zip(said.chars()).take_while(|(a, b)| a == b).count();
+        let kept = if shared < 40 { said.as_str() }
+            else if shared == said.chars().count() { "" }
+            else { let cut = said.char_indices().nth(shared).map_or(said.len(), |(i, _)| i); if said[cut..].starts_with(' ') { &said[cut..] } else { said[..cut].rfind(' ').map_or(said.as_str(), |i| &said[i..]) } };
+        if !kept.trim().is_empty() { clean.push((start, end, kept.trim().to_owned())); }
+        before = said;
+    }
+    clean
+}
+
 // 16 kHz mono 16-bit PCM, what whisper-cli reads.
 fn wav_header(data: u32) -> Vec<u8> {
     [b"RIFF".as_slice(), &(36 + data).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(),
@@ -1970,7 +1986,7 @@ fn for_chat(app: &AppHandle, id: &str, model: Option<String>, language: Option<S
     let frames: Vec<KeyFrame> = serde_json::from_slice(&fs::read(folder.join("frames.json")).map_err(|_| t("error.recorder-not-found"))?).map_err(text)?;
     let chosen: Vec<&KeyFrame> = select_frames(&frames).into_iter().map(|i| &frames[i]).collect();
     let voice = match fs::read(folder.join("voice.json")) {
-        Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(text)?),
+        Ok(bytes) => Some(without_echo(serde_json::from_slice(&bytes).map_err(text)?)),
         Err(_) => None,
     };
     // Tracks to transcribe locally; a live transcriber may have most of it done already.
@@ -2501,6 +2517,16 @@ mod tests {
         assert!(text.ends_with("sound.\n\nLinks\n\nNo speech transcript.\n[0:00] Image 1 (start): 00000000.png\n"));
         let text = timeline("x", 0, &[&a, &b], &[], &[(30_000, 32_000, "Welcome back".into())], "");
         assert!(text.ends_with("sound.\n\n[0:00] Image 1 (start): 00000000.png\n[0:30-0:32] Audio says: Welcome back\n[1:15] Image 2 (click): 00075500.png\n"));
+    }
+
+    #[test]
+    fn leftover_prompt_text_is_cut_from_phrases() {
+        let lead = "no da todo el marco al final. Creo que podemos hacer que los bordes sean restringidos dentro";
+        let seg = |t: &str| (0u64, 1u64, t.to_owned());
+        let out = without_echo(vec![seg("Hola"), seg(&format!("{lead} de la ventana")), seg(&format!("{lead} en el recording")), seg(&format!("{lead} en el recording")),
+            seg(&format!("{lead} en el recording Si yo agarro esto")), seg("Hola otra vez")]);
+        let said: Vec<&str> = out.iter().map(|s| s.2.as_str()).collect();
+        assert_eq!(said, ["Hola", &format!("{lead} de la ventana"), "en el recording", "Si yo agarro esto", "Hola otra vez"]);
     }
 
     #[test]
