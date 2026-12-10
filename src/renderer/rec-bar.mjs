@@ -19,38 +19,62 @@ const done = () => (session?.phase === 'stopped' ? session.done : null);
 const barShown = () => session?.settings?.bar?.show !== false;
 const ink = (cmd) => tauri.event.emitTo('rec-ink', 'rec-ink-cmd', { cmd }).catch(() => {});
 
-// The window takes its content's size. A change of width keeps the center, so the toolbar does not slide away from
-// the pointer; the done card stays at the bottom right.
+// Keep the main bar under the pointer when the stack changes size. Flip the secondary controls when
+// they have more room above, then clamp the whole window to the work area of the screen it is on.
 async function fit() {
   if (stack.hidden) return;
-  const [width, height] = [stack.offsetWidth, stack.offsetHeight];
   if (done()) {
-    sized = { width, height };
-    await invoke('rec_window', { label: 'rec-bar', show: true, rect: cardRect(session.display, width, height) });
+    const rect = cardRect(session.display, stack.offsetWidth, stack.offsetHeight);
+    if (sized?.card && Object.keys(rect).every((key) => rect[key] === sized.card[key])) return;
+    sized = { card: rect };
+    await invoke('rec_window', { label: 'rec-bar', show: true, rect });
     return;
   }
-  const from = sized ?? { width: innerWidth, height: innerHeight };
-  if (from.width === width && from.height === height && sized) return;
-  sized = { width, height };
-  if (Math.abs(from.width - width) <= 1 || !(barShown() || noteOpen)) {
-    await invoke('rec_size', { width, height });
-    return;
-  }
+  if (!(barShown() || noteOpen)) return;
+  const monitor = await tauri.window.currentMonitor();
   const at = await here.innerPosition();
+  if (!live() || !(barShown() || noteOpen)) return;
+  const { workArea } = monitor ?? {};
+  const { work } = session.display;
+  const left = workArea?.position.x ?? work.x;
+  const top = workArea?.position.y ?? work.y;
+  const availableWidth = workArea?.size.width ?? work.w;
+  const availableHeight = workArea?.size.height ?? work.h;
   const scale = devicePixelRatio;
-  const rect = { x: Math.round(at.x + ((from.width - width) * scale) / 2), y: at.y, w: Math.round(width * scale), h: Math.round(height * scale) };
-  await invoke('rec_window', { label: 'rec-bar', show: true, rect });
+  const mini = $('mini');
+  const center = at.x + innerWidth * scale / 2;
+  const anchor = at.y + (sized?.miniOffset ?? mini.offsetTop) * scale;
+
+  stack.style.maxWidth = '';
+  stack.removeAttribute('data-compact');
+  const reach = stack.offsetWidth * scale / 2;
+  stack.toggleAttribute('data-compact', center - reach < left || center + reach > left + availableWidth);
+  stack.style.maxWidth = `${Math.floor(availableWidth / scale)}px`;
+  stack.style.maxHeight = `${Math.floor(availableHeight / scale)}px`;
+  stack.removeAttribute('data-above');
+  const below = (stack.offsetHeight - mini.offsetTop) * scale;
+  const above = anchor - top;
+  const roomBelow = top + availableHeight - anchor;
+  stack.toggleAttribute('data-above', below > roomBelow && above > roomBelow);
+
+  const miniOffset = mini.offsetTop;
+  const w = Math.round(stack.offsetWidth * scale);
+  const h = Math.round(stack.offsetHeight * scale);
+  const x = Math.round(Math.max(left, Math.min(center - w / 2, left + availableWidth - w)));
+  const y = Math.round(Math.max(top, Math.min(anchor - miniOffset * scale, top + availableHeight - h)));
+  sized = { miniOffset };
+  if (at.x === x && at.y === y && Math.abs(innerWidth * scale - w) <= 1 && Math.abs(innerHeight * scale - h) <= 1) return;
+  await invoke('rec_window', { label: 'rec-bar', show: true, rect: { x, y, w, h } });
 }
 const refit = () => {
   fitting = fitting.then(fit).catch(() => {});
 };
 new ResizeObserver(refit).observe(stack);
-// Deck Rec placing the window again leaves it at another size than the content's.
-addEventListener('resize', () => {
-  if (sized && (Math.abs(innerWidth - sized.width) > 1 || Math.abs(innerHeight - sized.height) > 1)) {
-    sized = null;
-    refit();
-  }
+addEventListener('resize', refit);
+let moved;
+await here.onMoved(() => {
+  clearTimeout(moved);
+  moved = setTimeout(() => { if (live()) refit(); }, 150);
 });
 
 function tick() {
@@ -187,6 +211,12 @@ function draw(next) {
   const card = done();
   stack.hidden = !live() && !card;
   stack.toggleAttribute('data-done', Boolean(card));
+  if (card) {
+    stack.removeAttribute('data-above');
+    stack.removeAttribute('data-compact');
+    stack.style.maxWidth = '';
+    stack.style.maxHeight = '';
+  }
   $('mini').hidden = !live();
   $('done').hidden = !card;
   if (!live()) {

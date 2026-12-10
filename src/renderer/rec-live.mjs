@@ -51,8 +51,9 @@ export const CAM_PAD = 16;
 // the top center, the preview's 4% down, and the done card at the bottom right of the work area, the preview's 3% and 4% in.
 const physical = (n, sf) => Math.max(1, Math.round(n * sf));
 export function barRect(display, w, h) {
-  const [width, height] = [physical(w, display.sf), physical(h, display.sf)];
-  return { x: Math.round(display.x + (display.w - width) / 2), y: Math.round(display.y + display.h * 0.04), w: width, h: height };
+  const { work, sf } = display;
+  const [width, height] = [Math.min(work.w, physical(w, sf)), Math.min(work.h, physical(h, sf))];
+  return { x: Math.round(work.x + (work.w - width) / 2), y: Math.min(work.y + work.h - height, Math.round(work.y + work.h * 0.04)), w: width, h: height };
 }
 export function cardRect(display, w, h) {
   const { work, sf } = display;

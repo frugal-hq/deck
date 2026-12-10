@@ -10,9 +10,21 @@
 <style>
   html, body { height: auto; background: transparent; overflow: hidden; user-select: none; }
   body { display: flex; justify-content: center; align-items: flex-start; }
-  /* The window is sized to this box: its padding is room for the shadows and, below, for the tooltips. */
-  .stack { display: flex; flex: none; flex-direction: column; align-items: center; gap: var(--space-xs); width: max-content; min-width: 18rem; padding: var(--space-md) var(--space-md) var(--space-xl); }
-  .stack[data-done] { padding-block-end: var(--space-md); }
+  /* The window follows this box, with room for shadows and tooltips on either side. */
+  .stack { display: flex; flex: none; flex-direction: column; align-items: center; gap: var(--space-xs); width: max-content; padding: var(--space-xl) var(--space-md); }
+  .stack[data-done] { padding-block: var(--space-md); }
+  .stack[data-above] > .mini { order: 1; }
+  .stack > :is(.mini, .rx-sub, .notepop, .notes) { max-width: 100%; }
+  .stack > :is(.mini, .rx-sub) { flex-wrap: wrap; justify-content: center; }
+  .stack .notes { min-height: 0; overflow: auto; }
+  .stack :is(.mini, .rx-sub) .icon { width: var(--icon-lg); height: var(--icon-lg); }
+  .stack .rx-sub .sw { width: var(--icon-lg); height: var(--icon-lg); }
+  .stack .rx-sub .btn { width: var(--size-row); height: var(--size-row); }
+  .rx-sub .seg label { min-height: var(--size-row); }
+  .pen-fade { display: flex; align-items: center; gap: var(--space-2xs); }
+  .rx-sub label > .icon { display: none; }
+  .stack[data-compact] .rx-sub .pen-label { display: none; }
+  .stack[data-compact] .rx-sub label > .icon { display: block; }
   /* the preview places these on its demo desktop; here the window places them */
   .stack > :is(.mini, .rx-sub, .notepop, .notes, .done) { position: static; inset: auto; translate: none; }
   /* The card stays the containing block of its close button. */
@@ -48,6 +60,11 @@
   <symbol id="r-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6 4.25V2.75h4v1.5M4 4.25l.75 9h6.5l.75-9"/></symbol>
   <symbol id="r-undo" viewBox="0 0 16 16"><path d="M4.5 6.5h5.25a3 3 0 0 1 0 6H6M4.5 6.5l2.5-2.5M4.5 6.5 7 9"/></symbol>
   <symbol id="r-eraser" viewBox="0 0 16 16"><path d="m6 13.25 7.25-7.25-3.5-3.5-7.5 7.5 3.25 3.25zM6.75 5l4.25 4.25M6 13.25h7.5"/></symbol>
+  <symbol id="r-stroke" viewBox="0 0 16 16"><path d="M2.5 11.5c2.5 0 1.5-7 4.5-7s1 7 4 7c1 0 2-.75 2.5-2.5"/></symbol>
+  <symbol id="r-arrow" viewBox="0 0 16 16"><path d="M3 13 13 3M7 3h6v6"/></symbol>
+  <symbol id="r-box" viewBox="0 0 16 16"><rect x="2.75" y="3.5" width="10.5" height="9" rx="1"/></symbol>
+  <symbol id="r-marker" viewBox="0 0 16 16"><path d="m2.5 10.5 6.25-6.25L12 7.5l-6.25 6.25H2.5zM7.75 5.25 11 8.5M2.5 13.75h11"/></symbol>
+  <symbol id="r-fade" viewBox="0 0 16 16"><circle cx="8" cy="8.5" r="5"/><path d="M6 1.5h4M8 5.5v3l2 1.5"/></symbol>
 </svg>
 
 <div class="stack" id="stack" hidden>
@@ -78,13 +95,13 @@
     </div>
     <span class="mini__sep"></span>
     <div class="seg" role="radiogroup" aria-label="Tool" data-i18n-aria-label="rec.pen.tool">
-      <label><input type="radio" name="tool" value="stroke"><span data-i18n="rec.pen.stroke">Stroke</span></label>
-      <label><input type="radio" name="tool" value="arrow"><span data-i18n="rec.pen.arrow">Arrow</span></label>
-      <label><input type="radio" name="tool" value="box"><span data-i18n="rec.pen.box">Box</span></label>
-      <label><input type="radio" name="tool" value="marker"><span data-i18n="rec.pen.marker">Highlighter</span></label>
+      <label data-tip="Stroke" data-i18n-tip="rec.pen.stroke"><input type="radio" name="tool" value="stroke" aria-label="Stroke" data-i18n-aria-label="rec.pen.stroke"><svg class="icon" aria-hidden="true"><use href="#r-stroke"/></svg><span class="pen-label" data-i18n="rec.pen.stroke">Stroke</span></label>
+      <label data-tip="Arrow" data-i18n-tip="rec.pen.arrow"><input type="radio" name="tool" value="arrow" aria-label="Arrow" data-i18n-aria-label="rec.pen.arrow"><svg class="icon" aria-hidden="true"><use href="#r-arrow"/></svg><span class="pen-label" data-i18n="rec.pen.arrow">Arrow</span></label>
+      <label data-tip="Box" data-i18n-tip="rec.pen.box"><input type="radio" name="tool" value="box" aria-label="Box" data-i18n-aria-label="rec.pen.box"><svg class="icon" aria-hidden="true"><use href="#r-box"/></svg><span class="pen-label" data-i18n="rec.pen.box">Box</span></label>
+      <label data-tip="Highlighter" data-i18n-tip="rec.pen.marker"><input type="radio" name="tool" value="marker" aria-label="Highlighter" data-i18n-aria-label="rec.pen.marker"><svg class="icon" aria-hidden="true"><use href="#r-marker"/></svg><span class="pen-label" data-i18n="rec.pen.marker">Highlighter</span></label>
     </div>
     <span class="mini__sep"></span>
-    <label style="display:flex;gap:6px;align-items:center"><input class="switch" id="fade" type="checkbox" role="switch"><span data-i18n="rec.pen.fade">Fades in 3 s</span></label>
+    <label class="pen-fade" data-tip="Fades in 3 s" data-i18n-tip="rec.pen.fade"><input class="switch" id="fade" type="checkbox" role="switch" aria-label="Fades in 3 s" data-i18n-aria-label="rec.pen.fade"><svg class="icon" aria-hidden="true"><use href="#r-fade"/></svg><span class="pen-label" data-i18n="rec.pen.fade">Fades in 3 s</span></label>
     <button class="btn btn--icon btn--ghost" id="undo" type="button" aria-label="Undo" data-i18n-aria-label="common.undo" data-tip="Undo" data-i18n-tip="common.undo" data-kbd="Ctrl+Z"><svg class="icon"><use href="#r-undo"/></svg></button>
     <button class="btn btn--icon btn--ghost" id="clear" type="button" aria-label="Clear all" data-i18n-aria-label="rec.pen.clear" data-tip="Clear all" data-i18n-tip="rec.pen.clear"><svg class="icon"><use href="#r-eraser"/></svg></button>
   </div>
