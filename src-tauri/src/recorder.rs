@@ -1010,9 +1010,11 @@ impl GraphicsCaptureApiHandler for Snapshot {
     }
 }
 
-fn watch_clicks(shared: &Shared, mut tick: impl FnMut(u64)) {
+// Polls at least every 15 ms; ticks once per frame interval.
+fn watch_clicks(shared: &Shared, every: Duration, mut tick: impl FnMut(u64)) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON};
     let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
+    let mut next = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
         let paused = shared.pause.lock().unwrap().paused();
         let button = if paused { None } else if down(VK_LBUTTON) { Some("left") } else if down(VK_RBUTTON) { Some("right") } else { None };
@@ -1022,8 +1024,13 @@ fn watch_clicks(shared: &Shared, mut tick: impl FnMut(u64)) {
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pos) }.is_ok() { pointer.pos = (pos.x, pos.y); }
         if pointer.update(button, now) { shared.click.store(now + 1, Ordering::Relaxed); }
         drop(pointer);
-        if !paused { tick(now); }
-        thread::sleep(Duration::from_millis(15));
+        if Instant::now() >= next {
+            if !paused { tick(now); }
+            // Behind by more than a frame (slow tick, pause): restart the cadence instead of catching up.
+            let at = Instant::now();
+            next = if next + every > at { next + every } else { at + every };
+        }
+        thread::sleep(next.saturating_duration_since(Instant::now()).min(Duration::from_millis(15)));
     }
 }
 
@@ -1697,10 +1704,11 @@ fn write_frames(jobs: mpsc::Receiver<Job>, thumb: PathBuf) {
 }
 
 // No capture border: the recorder UI draws its own frame window.
+// The minimum interval is 3/4 of a frame: a whole frame drops refreshes that land a little early.
 fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, fps: u32, cursor: bool, recorder: Recorder) -> Result<CaptureControl<Recorder, String>> {
     let cursor = if cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
     Recorder::start_free_threaded(Settings::new(item, cursor, DrawBorderSettings::WithoutBorder, SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1000 / u64::from(fps))), DirtyRegionSettings::Default, ColorFormat::Bgra8, recorder))
+        MinimumUpdateIntervalSettings::Custom(Duration::from_micros(750_000 / u64::from(fps))), DirtyRegionSettings::Default, ColorFormat::Bgra8, recorder))
         .map_err(text)
 }
 
@@ -1756,10 +1764,12 @@ fn launch(app: AppHandle, options: &Options, monitors: &[Monitor], folder: &Path
             if !options.game {
                 let callback = control.callback();
                 let recording = shared.clone();
-                threads.push(thread::spawn(move || watch_clicks(&recording, |now| {
+                let every = Duration::from_micros(1_000_000 / u64::from(options.fps));
+                threads.push(thread::spawn(move || watch_clicks(&recording, every, |now| {
                     let Some(mut recorder) = callback.try_lock() else { return };
                     if !(recorder.clicks || recorder.zoom.is_some()) || !recorder.animating(now) { return; }
-                    let gap = 2 * recorder.frame_ticks;
+                    // Ticking every frame, the held sample lands a frame back: a 2-frame gap each tick.
+                    let gap = recorder.frame_ticks;
                     if let Err(error) = recorder.hold_video(active_ms(&recording), gap) {
                         crate::debug_log!("recorder", "Recording failed: {error}");
                         ended(&recording);
