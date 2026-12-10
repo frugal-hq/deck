@@ -1610,6 +1610,8 @@
   "rec.bar.pen.tip": "Rysuj po ekranie",
   "rec.bar.resume": "Wznów",
   "rec.bar.resume.tip": "Wznów nagrywanie",
+  "rec.bar.draw-camera": "Rysuj na obrazie z kamery",
+  "rec.bar.draw-camera.tip": "Po włączeniu kreski pojawiają się na obrazie z kamery.",
   "rec.bar.show": "Pływający pasek",
   "rec.bar.show.tip": "Pauza, zatrzymanie, wyciszenie, pisak i notatki nad ekranem",
   "rec.bar.shrink": "Zmniejsz Deck Rec",

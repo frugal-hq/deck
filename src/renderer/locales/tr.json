@@ -1502,6 +1502,8 @@
   "rec.bar.pen.tip": "Ekrana çiz",
   "rec.bar.resume": "Devam et",
   "rec.bar.resume.tip": "Kayda devam et",
+  "rec.bar.draw-camera": "Kameranın üzerine çiz",
+  "rec.bar.draw-camera.tip": "Etkinleştirildiğinde kalem çizgileri kamera görüntüsünün üzerinde görünür.",
   "rec.bar.show": "Yüzen çubuk",
   "rec.bar.show.tip": "Ekranın üzerinde duraklatma, durdurma, sessize alma, kalem ve notlar",
   "rec.bar.shrink": "Deck Rec'i küçült",

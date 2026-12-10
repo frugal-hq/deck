@@ -264,14 +264,18 @@ pub async fn rec_window(
     })())
 }
 
-// Puts the camera and then the bar back over the ink, without taking the focus from it.
+// Orders the ink and camera below the controls without taking focus.
 // set_always_on_top does nothing on a window that is already on top.
 #[tauri::command]
-pub async fn rec_raise(app: AppHandle) -> Value {
+pub async fn rec_raise(app: AppHandle, draw_over_camera: bool) -> Value {
     response((|| {
         // Snapshot the registry before querying HWNDs or sending window messages.
         let windows = app.webview_windows();
-        let labels = ["rec-cam", "rec-bar"];
+        let labels = if draw_over_camera {
+            ["rec-cam", "rec-ink", "rec-bar"]
+        } else {
+            ["rec-ink", "rec-cam", "rec-bar"]
+        };
         let hwnds = labels
             .into_iter()
             .filter_map(|label| windows.get(label))

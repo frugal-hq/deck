@@ -1,6 +1,6 @@
 // Deck Rec's camera window: the bubble over the screen, dragged anywhere, or the whole window for a camera-only
 // recording. It is in the video.
-import { $, CAM_PAD, invoke, joinSession, openCamera, startPage, tauri } from './rec-live.mjs';
+import { $, act, CAM_PAD, invoke, joinSession, openCamera, startPage, tauri } from './rec-live.mjs';
 
 const SCALES = { s: 0.75, m: 1, l: 1.5 };
 const cam = $('cam');
@@ -65,7 +65,8 @@ function draw({ phase, cam: on, settings }) {
 }
 
 cam.addEventListener('pointerdown', (event) => {
-  if (event.button === 0 && !cam.hasAttribute('data-full')) tauri.window.getCurrentWindow().startDragging();
+  if (event.button !== 0 || cam.hasAttribute('data-full')) return;
+  tauri.window.getCurrentWindow().startDragging().finally(() => act('raise'));
 });
 
 await startPage();

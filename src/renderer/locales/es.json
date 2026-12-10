@@ -1503,6 +1503,8 @@
   "rec.bar.pen.tip": "Dibujar en la pantalla",
   "rec.bar.resume": "Reanudar",
   "rec.bar.resume.tip": "Reanudar grabación",
+  "rec.bar.draw-camera": "Dibujar sobre la cámara",
+  "rec.bar.draw-camera.tip": "Al activarlo, los trazos cubren la burbuja de la cámara.",
   "rec.bar.show": "Barra flotante",
   "rec.bar.show.tip": "Pausar, detener, silenciar, lápiz y notas sobre la pantalla",
   "rec.bar.shrink": "Reducir Deck Rec",

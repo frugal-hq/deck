@@ -51,8 +51,8 @@ function shape(tool, start, [x, y], path) {
   return `${path} L${x} ${y}`;
 }
 
-// A click activates this window, which brings it over the camera and the bar.
-addEventListener('pointerdown', () => invoke('rec_raise'));
+// A click activates the ink window. Keep the controls above it.
+addEventListener('pointerdown', () => act('raise'));
 
 ink.addEventListener('pointerdown', (event) => {
   if (!session?.pen || event.button !== 0) return;

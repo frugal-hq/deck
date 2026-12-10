@@ -1502,6 +1502,8 @@
   "rec.bar.pen.tip": "Op het scherm tekenen",
   "rec.bar.resume": "Hervatten",
   "rec.bar.resume.tip": "Opname hervatten",
+  "rec.bar.draw-camera": "Over camera tekenen",
+  "rec.bar.draw-camera.tip": "Als dit is ingeschakeld, komen penstreken over het camerabeeld heen.",
   "rec.bar.show": "Zwevende balk",
   "rec.bar.show.tip": "Pauzeren, stoppen, dempen, pen en notities over het scherm",
   "rec.bar.shrink": "Deck Rec verkleinen",

@@ -1503,6 +1503,8 @@
   "rec.bar.pen.tip": "Dessiner à l'écran",
   "rec.bar.resume": "Reprendre",
   "rec.bar.resume.tip": "Reprendre l'enregistrement",
+  "rec.bar.draw-camera": "Dessiner par-dessus la caméra",
+  "rec.bar.draw-camera.tip": "Lorsque cette option est activée, les traits recouvrent la bulle de la caméra.",
   "rec.bar.show": "Barre flottante",
   "rec.bar.show.tip": "Pause, arrêt, coupure du son, stylo et notes par-dessus l'écran",
   "rec.bar.shrink": "Réduire Deck Rec",

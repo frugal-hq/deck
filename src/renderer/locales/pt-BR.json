@@ -1503,6 +1503,8 @@
   "rec.bar.pen.tip": "Desenhar na tela",
   "rec.bar.resume": "Retomar",
   "rec.bar.resume.tip": "Retomar gravação",
+  "rec.bar.draw-camera": "Desenhar sobre a câmera",
+  "rec.bar.draw-camera.tip": "Ao ativar, os traços da caneta ficam por cima da imagem da câmera.",
   "rec.bar.show": "Barra flutuante",
   "rec.bar.show.tip": "Pausar, parar, silenciar, caneta e notas sobre a tela",
   "rec.bar.shrink": "Encolher o Deck Rec",

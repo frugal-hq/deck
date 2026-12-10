@@ -1448,6 +1448,8 @@
   "rec.bar.pen.tip": "在屏幕上绘画",
   "rec.bar.resume": "继续",
   "rec.bar.resume.tip": "继续录制",
+  "rec.bar.draw-camera": "在摄像头画面上绘制",
+  "rec.bar.draw-camera.tip": "启用后，画笔笔迹会显示在摄像头画面的上方。",
   "rec.bar.show": "悬浮栏",
   "rec.bar.show.tip": "在屏幕上方提供暂停、停止、静音、画笔和备注",
   "rec.bar.shrink": "缩小 Deck Rec",

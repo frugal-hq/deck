@@ -1502,6 +1502,8 @@
   "rec.bar.pen.tip": "Draw on the screen",
   "rec.bar.resume": "Resume",
   "rec.bar.resume.tip": "Resume recording",
+  "rec.bar.draw-camera": "Draw over camera",
+  "rec.bar.draw-camera.tip": "Pen strokes cover the camera bubble when enabled.",
   "rec.bar.show": "Floating bar",
   "rec.bar.show.tip": "Pause, stop, mute, pen and notes over the screen",
   "rec.bar.shrink": "Shrink Deck Rec",

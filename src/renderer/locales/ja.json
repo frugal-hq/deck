@@ -1448,6 +1448,8 @@
   "rec.bar.pen.tip": "画面に描画",
   "rec.bar.resume": "再開",
   "rec.bar.resume.tip": "録画を再開",
+  "rec.bar.draw-camera": "カメラ映像の上に描画",
+  "rec.bar.draw-camera.tip": "有効にすると、ペンの線がカメラの映像に重なります。",
   "rec.bar.show": "フローティングバー",
   "rec.bar.show.tip": "一時停止、停止、ミュート、ペン、メモを画面上に表示",
   "rec.bar.shrink": "Deck Rec を縮小",

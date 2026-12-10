@@ -1503,6 +1503,8 @@
   "rec.bar.pen.tip": "Disegna sullo schermo",
   "rec.bar.resume": "Riprendi",
   "rec.bar.resume.tip": "Riprendi registrazione",
+  "rec.bar.draw-camera": "Disegna sopra la fotocamera",
+  "rec.bar.draw-camera.tip": "Se attivo, i tratti della penna coprono il riquadro della fotocamera.",
   "rec.bar.show": "Barra mobile",
   "rec.bar.show.tip": "Pausa, interruzione, audio, penna e note sopra lo schermo",
   "rec.bar.shrink": "Riduci Deck Rec",

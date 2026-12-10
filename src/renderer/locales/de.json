@@ -1502,6 +1502,8 @@
   "rec.bar.pen.tip": "Auf den Bildschirm zeichnen",
   "rec.bar.resume": "Fortsetzen",
   "rec.bar.resume.tip": "Aufnahme fortsetzen",
+  "rec.bar.draw-camera": "Über der Kamera zeichnen",
+  "rec.bar.draw-camera.tip": "Ist die Option aktiviert, erscheinen Stiftstriche über dem Kamerabild.",
   "rec.bar.show": "Schwebende Leiste",
   "rec.bar.show.tip": "Anhalten, Stoppen, Stummschalten, Stift und Notizen über dem Bildschirm",
   "rec.bar.shrink": "Deck Rec verkleinern",
