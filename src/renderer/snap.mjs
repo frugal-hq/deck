@@ -6,7 +6,7 @@
 // on it brings each new capture ({image: ImageBitmap, width, height, kind}); after each edit, a 'snap-edited' event makes
 // the next Copy, Save, Send or Extract text read it again.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
-import { initTooltips } from './tips.mjs';
+import { infoIcons, initTooltips } from './tips.mjs';
 import { initEditor, layoutSize } from './snap-editor.mjs';
 
 // Pure: no page and no Tauri from here to "Page:"; test/snap.check.mjs runs this part on its own.
@@ -97,6 +97,7 @@ tauri.event.listen('snap-sent', ({ payload }) => answer?.(payload ?? {}));
 
 await loadLocale();
 applyI18n();
+infoIcons();
 for (const label of $$('[data-sec]')) label.lastChild.textContent = t('rec.seconds', { count: Number(label.dataset.sec) });
 document.title = t('settings.snap.title');
 initTooltips($('tooltip'));

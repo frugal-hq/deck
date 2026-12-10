@@ -1,7 +1,7 @@
 // Deck Rec: its own window (rec.html), opened by the main window's record button. Every option persists in localStorage
 // 'deckRec' (shared with the main window) and maps to recorder_start; the preview, meters and recordings are live.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
-import { initTooltips } from './tips.mjs';
+import { infoIcons, initTooltips } from './tips.mjs';
 import { barRect, camRect, cameraInputs, cardRect, fitFramePlacement, frameRect, FULL_FRAME, imageFrame, openCamera, paintFrameImage, saveFrameImage, spaceText } from './rec-live.mjs';
 
 const tauri = window.__TAURI__;
@@ -13,6 +13,7 @@ const root = $('rec');
 
 await loadLocale();
 applyI18n();
+infoIcons();
 for (const label of $$('[data-sec]')) label.lastChild.textContent = t('rec.seconds', { count: Number(label.dataset.sec) });
 document.title = t('settings.recorder.title');
 initTooltips($('tooltip'));

@@ -900,6 +900,10 @@ body { transition: opacity var(--dur-short) var(--ease-out); }
 /* Nothing runs while the window is hidden. */
 :root.is-hidden .toast { animation: none; }
 :root.is-hidden .toast__bar i { transition: none; }
+/* A label's tip: a small muted info mark after its text, which shows the tip on hover and keyboard focus. tips.mjs adds it. */
+.info-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: var(--icon); height: var(--icon); margin-inline-start: var(--space-3xs); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--color-muted); opacity: 0.6; vertical-align: middle; cursor: help; transition: opacity var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.info-mark svg { width: var(--icon-sm); height: var(--icon-sm); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.info-mark:hover, .info-mark:focus-visible { color: var(--color-ink); opacity: 1; }
 .notify-pos { display: grid; grid-template-columns: repeat(2, var(--size-control-sm)); gap: var(--space-2xs); }
 .notify-pos button { height: 20px; padding: 0; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-xs); background: var(--color-control); cursor: pointer; transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
 .notify-pos button:hover { border-color: var(--color-rule-2); }

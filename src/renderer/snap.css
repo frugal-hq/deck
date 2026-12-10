@@ -49,7 +49,6 @@
 .opt { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--size-control); font-size: var(--text-sm); }
 .opts > .opt + .opt { border-block-start: var(--rule-hair) solid var(--color-rule); }
 .opt__label { display: inline-flex; align-items: center; gap: var(--space-xs); min-width: 0; }
-.opt__label[data-tip] { text-decoration: underline dotted var(--color-rule-2); text-underline-offset: 4px; cursor: help; }
 
 /* tools, swatches, crop bar */
 .frames { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2xs); padding: var(--space-xs); border-radius: var(--radius-card); background: var(--color-paper-2); }

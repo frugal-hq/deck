@@ -24,6 +24,34 @@ function richTip({ title, rows, hint }) {
   return content;
 }
 
+// A label's tip moves to a small info mark after its text: a button named by the tip, which shows it on hover and keyboard focus.
+// Settings rows carry theirs on the row or on its label, Deck Rec and Deck Snap options on the label. The i18n key moves along.
+export function infoIcons(root = document) {
+  for (const holder of root.querySelectorAll('.row[data-tip], .row__label[data-tip], .opt__label[data-tip]')) {
+    const label = holder.matches('.row') ? holder.querySelector('.row__label') : holder;
+    if (!label) continue;
+    const button = node('button', 'info-mark');
+    button.type = 'button';
+    button.dataset.tip = holder.dataset.tip;
+    button.setAttribute('aria-label', holder.dataset.tip);
+    const key = holder.getAttribute('data-i18n-tip');
+    if (key) {
+      button.setAttribute('data-i18n-tip', key);
+      button.setAttribute('data-i18n-aria-label', key);
+    }
+    holder.removeAttribute('data-tip');
+    holder.removeAttribute('data-i18n-tip');
+    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    mark.setAttribute('viewBox', '0 0 16 16');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.75h.01"/>';
+    button.append(mark);
+    // A button inside a <label> would be labelled by it, so a row's mark goes right after the label.
+    if (label === holder && !label.matches('label')) label.append(button);
+    else label.after(button);
+  }
+}
+
 // keyText turns a data-kbd value into the keys shown at the end of the tip. Returns aim(target), where null closes the tip.
 export function initTooltips(tooltip, keyText = (kbd) => kbd) {
   let target = null;
