@@ -393,6 +393,8 @@ fn main() {
             update::update_check,
             update::update_pick,
             update::update_install,
+            update::update_claude_version,
+            update::update_claude,
             update::update_frugal,
             update::update_frugal_reinstall,
             update::update_frugal_source

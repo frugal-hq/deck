@@ -62,15 +62,15 @@ export function createNotifications({ storage, onChange = () => {}, now = Date.n
 
   return {
     // Shows a notice, or refreshes the one with the same key and starts its time again. null when its kind is off.
-    show({ key, kind, tone = 'accent', title, body = '', actions = [], progress = null }) {
+    show({ key, kind, tone = 'accent', title, body = '', actions = [], progress = null, sticky = false }) {
       if (!settings().kinds[kind]) return null;
       let item = items.find((entry) => entry.key === key);
-      if (item) Object.assign(item, { kind, tone, title, body, actions, progress });
+      if (item) Object.assign(item, { kind, tone, title, body, actions, progress, sticky });
       else {
-        item = { id: ++lastId, key, kind, tone, title, body, actions, progress, timer: null };
+        item = { id: ++lastId, key, kind, tone, title, body, actions, progress, sticky, timer: null };
         items.push(item);
       }
-      item.remaining = isSticky(kind) ? null : settings().duration * 1000 || null;
+      item.remaining = sticky || isSticky(kind) ? null : settings().duration * 1000 || null;
       arm(item);
       changed();
       return item.id;
@@ -86,7 +86,7 @@ export function createNotifications({ storage, onChange = () => {}, now = Date.n
     apply() {
       const { kinds } = settings();
       closeWhere((item) => !kinds[item.kind]);
-      for (const item of items) if (!isSticky(item.kind)) item.remaining = settings().duration * 1000 || null;
+      for (const item of items) if (!item.sticky && !isSticky(item.kind)) item.remaining = settings().duration * 1000 || null;
       for (const item of items) arm(item);
       changed();
     },

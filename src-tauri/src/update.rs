@@ -7,7 +7,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::accounts::{self, Accounts};
 use tauri_plugin_dialog::DialogExt;
@@ -22,6 +22,80 @@ const FRUGAL_REPO: &str = "frugal-hq/frugal";
 const REMOTE_TTL: Duration = Duration::from_secs(600);
 type Remote = (Result<Option<Value>, String>, Value);
 static REMOTE: Mutex<Option<(Instant, Value, Remote)>> = Mutex::new(None);
+type ClaudeBinary = (PathBuf, u64, SystemTime);
+const CLAUDE_VERSION_TTL: Duration = Duration::from_secs(30);
+static CLAUDE_VERSION: Mutex<Option<(ClaudeBinary, Instant, String)>> = Mutex::new(None);
+static CLAUDE_UPDATING: Mutex<()> = Mutex::new(());
+
+fn parse_claude_version(output: &str) -> Option<&str> {
+    let version = output.split_whitespace().next()?;
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let number = |part: &str| numeric(part) && (part == "0" || !part.starts_with('0'));
+    let identifiers = |parts: &str, prerelease: bool| parts.split('.').all(|part| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && (!prerelease || !numeric(part) || number(part))
+    });
+    let (release, build) = version.split_once('+').unwrap_or((version, ""));
+    let (core, pre) = release.split_once('-').unwrap_or((release, ""));
+    (core.split('.').count() == 3 && core.split('.').all(number)
+        && (!release.contains('-') || identifiers(pre, true))
+        && (!version.contains('+') || identifiers(build, false))).then_some(version)
+}
+
+fn run_claude(path: &Path, arg: &str, timeout: Duration) -> Result<String, String> {
+    let mut command = Command::new(path);
+    command.env_clear().envs(crate::chat::clean_env()).arg(arg).stdin(Stdio::null());
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        command.current_dir(home);
+    }
+    accounts::run(&mut command, timeout)
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+        .map_err(|error| error.to_string().trim().to_owned())
+}
+
+pub(crate) fn claude_version(path: &Path, refresh: bool) -> Result<String, String> {
+    let mut cache = CLAUDE_VERSION.lock().unwrap();
+    let binary = || {
+        let metadata = path.metadata().ok()?;
+        Some((path.to_owned(), metadata.len(), metadata.modified().ok()?))
+    };
+    let before = binary();
+    if let Some((_, _, version)) = cache.as_ref().filter(|(key, checked, _)| {
+        !refresh && checked.elapsed() < CLAUDE_VERSION_TTL && before.as_ref() == Some(key)
+    }) {
+        return Ok(version.clone());
+    }
+    *cache = None;
+    let output = run_claude(path, "--version", Duration::from_secs(5))?;
+    let version = parse_claude_version(&output)
+        .ok_or_else(|| crate::i18n::t("update.claude.invalid-version", &[]))?.to_owned();
+    if let Some(key) = before.filter(|key| binary().as_ref() == Some(key)) {
+        *cache = Some((key, Instant::now(), version.clone()));
+    }
+    Ok(version)
+}
+
+#[tauri::command]
+pub async fn update_claude_version() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = crate::chat::find_claude().ok_or_else(crate::chat::no_claude)?;
+        claude_version(&path, false)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_claude() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _update = CLAUDE_UPDATING.lock().unwrap();
+        let path = crate::chat::find_claude().ok_or_else(crate::chat::no_claude)?;
+        let previous = claude_version(&path, false).ok();
+        let output = run_claude(&path, "update", Duration::from_secs(300))?;
+        let installed = crate::chat::find_claude().ok_or_else(crate::chat::no_claude)?;
+        let version = claude_version(&installed, true)?;
+        Ok(json!({ "output": output, "previous": previous, "version": version }))
+    }).await.map_err(|error| error.to_string())?
+}
 
 // Windows ships curl.exe, so no HTTP client is compiled in.
 fn curl() -> Command {
@@ -309,6 +383,15 @@ mod tests {
         assert!(newer("0.10.0", "0.9.9"));
         assert!(!newer("v0.1.0", "0.1.0"));
         assert!(!newer("", "0.1.0"));
+    }
+
+    #[test]
+    fn parses_claude_versions() {
+        assert_eq!(parse_claude_version("2.1.337 (Claude Code)"), Some("2.1.337"));
+        assert_eq!(parse_claude_version("  v2.10.0-rc.2+build.01"), Some("2.10.0-rc.2+build.01"));
+        for invalid in ["", "Claude Code", "2.1", "02.1.0", "2.1.0-01", "2.1.0+", "2.1.0-rc..1", "2.1.0+build+2"] {
+            assert_eq!(parse_claude_version(invalid), None, "{invalid}");
+        }
     }
 
     #[test]

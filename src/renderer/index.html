@@ -715,6 +715,24 @@
             <p id="update-plugin-status" class="row__hint row__meta" role="status"></p>
           </div></div>
         </div>
+        <div class="group" data-group="claude-code" id="settings-claude-code">
+          <h3 class="group__title" data-i18n="update.claude.label">Claude Code</h3>
+          <div class="group__rows">
+            <div class="row">
+              <div class="row__text">
+                <span class="row__label" data-i18n="update.claude.label">Claude Code</span>
+                <p id="update-claude-hint" class="row__hint" data-i18n="update.checking">Checking for updates…</p>
+                <p id="update-claude-status" class="row__hint row__meta" role="status" hidden></p>
+                <div id="update-claude-warnings" hidden></div>
+              </div>
+              <div class="row__ctl">
+                <button id="update-claude-retry" class="btn btn--ghost" type="button" data-i18n="common.retry" hidden>Retry</button>
+                <button id="update-claude-restart" class="btn" type="button" data-i18n="update.restart.action" hidden>Restart chats</button>
+                <button id="update-claude-now" class="btn" type="button" data-i18n="update.claude.now">Update now</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
       <section class="section" data-section="debug" aria-label="Debug" data-i18n-aria-label="settings.debug.title" hidden>
         <div class="group" data-group="debug">

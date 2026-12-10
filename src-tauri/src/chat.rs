@@ -501,7 +501,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
     if !denied.is_empty() {
         settings["deniedMcpServers"] = json!(denied);
     }
-    let mut command = command(claude, env, &folder);
+    let mut command = command(claude.clone(), env, &folder);
     // --mcp-config takes several values, so it goes before the other flags and never next to the prompt.
     if let Some(config) = deck_mcp {
         command.args(["--mcp-config", &config.to_string()]);
@@ -527,6 +527,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
     let info = Info { account: account["id"].as_str().unwrap_or_default().to_owned(), folder, bypass, admin, voice, fresh };
     let exit_token = token.clone();
     let exit_id = id.to_owned();
+    let claude_version = crate::update::claude_version(&claude, false).ok();
     if let Err(error) = spawn(app, id, command, size, Some(info), output, true, move |app, _| {
         let bridge = app.state::<crate::statusline::StatusBridge>();
         bridge.release(&exit_token);
@@ -539,7 +540,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
         index.set_group(id.to_owned(), group.to_owned());
     }
     index::changed(app);
-    json!({ "ok": true, "account": account["id"] })
+    json!({ "ok": true, "account": account["id"], "claudeVersion": claude_version })
 }
 
 // An administrator chat waits on the UAC prompt, so starts run off the main thread.

@@ -239,6 +239,7 @@ function fadeOut(element) {
 }
 
 function render() {
+  if (claudeVersion) drawClaudeRestarts();
   saveOpenChats();
   // Tabs persist between renders: rebuilding them would replay the fade-in on every state change.
   for (const chat of chats.values()) {
@@ -328,6 +329,7 @@ function fillToast(toast, item) {
 }
 
 function drawNotifications() {
+  drawUpdateBadge();
   const { items, more, collapsible } = notifications.view();
   notifyStack.dataset.position = readNotifySettings(localStorage).position;
   const shown = new Map();
@@ -775,7 +777,7 @@ async function openMic(chat) {
 
 async function holdToTalk(chat) {
   if (!chat.voiceOn) {
-    const result = await deck.switchAccount({ id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: chat.adminOn });
+    const result = await switchChatProcess(chat, { id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: chat.adminOn });
     if (result.stopped) chat.state = 'error';
     if (result.error) chat.error = result.error;
     if (result.stopped || result.error) render();
@@ -1896,11 +1898,20 @@ function askBusy(busy, someIdle, text) {
   });
 }
 
+async function switchChatProcess(chat, options) {
+  const result = await deck.switchAccount(options);
+  if (chats.get(chat.id) === chat && (Object.hasOwn(result, 'claudeVersion') || result.stopped)) {
+    chat.claudeVersion = result.claudeVersion;
+    drawClaudeRestarts();
+  }
+  return result;
+}
+
 // restart: the user chose to stop this chat's turn, or to restart it on its own account.
 async function switchChat(chat, account, restart = false, whenIdle = false) {
   const bypass = whenIdle ? chat.bypassOn : chatBypass(chat, null);
   const admin = whenIdle ? chat.adminOn : await confirmAdmin(bypass, chatAdmin(chat, null));
-  const result = await deck.switchAccount({ id: chat.id, accountId: account.id, cols: chat.cols, rows: chat.rows, bypass, admin, restart, whenIdle });
+  const result = await switchChatProcess(chat, { id: chat.id, accountId: account.id, cols: chat.cols, rows: chat.rows, bypass, admin, restart, whenIdle });
   if (chats.get(chat.id) !== chat) {
     if (result.ok && !chats.has(chat.id)) deck.kill(chat.id);
     return result;
@@ -3724,7 +3735,7 @@ async function toggleBypass(chat) {
   const previous = chat.bypassOn;
   chat.bypassOn = !previous;
   drawChat(chat);
-  const result = await deck.switchAccount({ id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: chat.adminOn });
+  const result = await switchChatProcess(chat, { id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: chat.adminOn });
   if (result.error) {
     chat.bypassOn = previous;
     chat.error = result.error;
@@ -3742,7 +3753,7 @@ async function toggleAdmin(chat) {
   if (!await askAdmin() || (chat.bypassOn && !await acceptBoth())) return;
   chat.adminOn = true;
   drawChat(chat);
-  const result = await deck.switchAccount({ id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: true });
+  const result = await switchChatProcess(chat, { id: chat.id, accountId: chat.account, cols: chat.cols, rows: chat.rows, bypass: chat.bypassOn, admin: true });
   if (result.error) {
     chat.adminOn = false;
     chat.error = result.error;
@@ -4517,6 +4528,7 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
     chat.error = result.error;
   }
   chat.account = result.account;
+  chat.claudeVersion = result.claudeVersion;
   // A handoff block opens with /frugal, so that chat already runs in Frugal mode.
   chat.frugal = Boolean(handoff) || result.frugal === true;
   render();
@@ -7145,7 +7157,10 @@ function loadSection(name) {
   }
   if (settingsDialog.open) loadSettingsPanel(name);
   if (name === 'debug') debugConsole.scrollTop = debugConsole.scrollHeight;
-  if (name === 'system' && !updatesBusy) loadUpdates();
+  if (name === 'system' && !updatesBusy) {
+    loadUpdates();
+    pollClaudeVersion();
+  }
   if (name === 'system' && !perfTimer && !perfWrite) loadPerf();
 }
 function showSettingsSection(name) {
@@ -10031,11 +10046,13 @@ let updatesBusy = false;
 // Force skips the 10 minutes the backend reuses GitHub's answers for.
 function checkUpdates(force = false) {
   return updateCheck ??= deck.checkUpdates(force).then((found) => {
-    $('update-badge').hidden = !(found?.local || found?.remote || found?.frugalLatest?.newer);
+    deckUpdateAvailable = Boolean(found?.local || found?.remote || found?.frugalLatest?.newer);
+    drawUpdateBadge();
     noticeUpdate(found);
     return found;
   }, (error) => {
-    $('update-badge').hidden = true;
+    deckUpdateAvailable = false;
+    drawUpdateBadge();
     throw error;
   }).finally(() => { updateCheck = null; });
 }
@@ -10045,10 +10062,130 @@ function pollUpdates() {
 
 function lockUpdates(button, locked) {
   updatesBusy = locked;
-  for (const control of $('settings-updates').querySelectorAll('button')) control.disabled = locked;
+  for (const control of document.querySelectorAll('#settings-updates button, #settings-claude-code button')) control.disabled = locked;
+  button.disabled = locked;
   if (locked) button.setAttribute('aria-busy', 'true');
   else button.removeAttribute('aria-busy');
 }
+
+function drawUpdateBadge() {
+  $('update-badge').hidden = !(deckUpdateAvailable || notifications.has(CLAUDE_UPDATE_NOTICE) || claudeUpdateWithoutNotice);
+}
+
+function newerClaude(version, previous) {
+  if (!version || !previous || version === previous) return false;
+  const parts = (text) => text.split('+', 1)[0].split(/-(.*)/, 2);
+  const [release, prerelease] = parts(version);
+  const [oldRelease, oldPrerelease] = parts(previous);
+  const compare = (left, right) => {
+    const a = left.split('.');
+    const b = right.split('.');
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] === b[i]) continue;
+      const an = /^[0-9]+$/.test(a[i]);
+      const bn = /^[0-9]+$/.test(b[i]);
+      if (an && bn) return BigInt(a[i]) > BigInt(b[i]);
+      if (an !== bn) return bn;
+      return a[i] > b[i];
+    }
+    return a.length > b.length;
+  };
+  if (release !== oldRelease) return compare(release, oldRelease);
+  if (!prerelease || !oldPrerelease) return !prerelease && Boolean(oldPrerelease);
+  return compare(prerelease, oldPrerelease);
+}
+
+function olderClaudeChats() {
+  return [...chats.values()].filter((chat) => ['starting', 'running'].includes(chat.state) && newerClaude(claudeVersion, chat.claudeVersion));
+}
+
+function drawClaudeRestarts() {
+  const open = olderClaudeChats();
+  const counts = new Map();
+  for (const chat of open) counts.set(chat.claudeVersion, (counts.get(chat.claudeVersion) ?? 0) + 1);
+  const lines = [...counts].map(([old, count]) => tp('update.claude.warning', count, { version: claudeVersion, old }));
+  const warning = $('update-claude-warnings');
+  if (warning.textContent !== lines.join('')) warning.replaceChildren(...lines.map((line) => node('p', 'row__warn', line)));
+  warning.hidden = !open.length;
+  $('update-claude-restart').hidden = !open.length;
+  if (open.length) claudeHadOldChats = true;
+  else if (claudeHadOldChats) {
+    claudeHadOldChats = false;
+    claudeUpdateWithoutNotice = false;
+    notifications.closeKey(CLAUDE_UPDATE_NOTICE);
+    drawUpdateBadge();
+  }
+}
+
+function recordClaudeVersion(version, beforeUpdate) {
+  claudeVersion = version;
+  const hint = $('update-claude-hint');
+  delete hint.dataset.i18n;
+  hint.textContent = t('update.claude.hint', { version });
+  $('update-claude-retry').hidden = true;
+  drawClaudeRestarts();
+  const seen = localStorage.getItem(CLAUDE_LAST_SEEN);
+  const previous = seen ?? beforeUpdate;
+  const updated = newerClaude(version, previous);
+  if (!seen || updated) {
+    localStorage.setItem(CLAUDE_LAST_SEEN, version);
+    if (updated) {
+      const shown = notify({
+        key: CLAUDE_UPDATE_NOTICE,
+        kind: 'update',
+        tone: 'ok',
+        sticky: true,
+        title: t('update.claude.updated-title', { version }),
+        actions: [{ label: t('update.restart.action'), keep: true, run: (button) => restartChats(button, true) }],
+      });
+      claudeUpdateWithoutNotice = shown === null && olderClaudeChats().length > 0;
+      drawUpdateBadge();
+    }
+  }
+}
+
+let claudeCheck, claudeCheckedAt;
+let claudeUpdating = false;
+function checkClaudeVersion() {
+  if (claudeUpdating || claudeCheck) return claudeCheck;
+  claudeCheckedAt = Date.now();
+  return claudeCheck = deck.claudeVersion().then(recordClaudeVersion, (error) => {
+    const hint = $('update-claude-hint');
+    delete hint.dataset.i18n;
+    hint.textContent = t('update.claude.check-error', { error: error || t('notify.failed.no-reason') });
+    $('update-claude-retry').hidden = false;
+  }).finally(() => { claudeCheck = null; });
+}
+function pollClaudeVersion() {
+  if (!claudeCheckedAt || Date.now() - claudeCheckedAt >= 60_000) checkClaudeVersion();
+}
+
+function claudeUpdateStatus(message) {
+  const status = $('update-claude-status');
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+$('update-claude-retry').onclick = checkClaudeVersion;
+$('update-claude-restart').onclick = (event) => restartChats(event.currentTarget, true);
+$('update-claude-now').onclick = async (event) => {
+  const button = event.currentTarget;
+  claudeUpdating = true;
+  lockUpdates(button, true);
+  claudeUpdateStatus(t('update.claude.updating'));
+  try {
+    await claudeCheck;
+    const { previous, version } = await deck.updateClaude();
+    const changed = version !== (previous ?? claudeVersion) && Boolean(previous ?? claudeVersion);
+    recordClaudeVersion(version, previous);
+    claudeUpdateStatus(changed ? t('update.claude.updated', { version }) : t('update.current'));
+  } catch (error) {
+    claudeUpdateStatus(t('update.claude.error', { error: error || t('notify.failed.no-reason') }));
+  } finally {
+    claudeUpdating = false;
+    lockUpdates(button, false);
+  }
+};
 
 // Installing closes the Deck, its chats with it, and the installer opens it again.
 async function installUpdate(source, button) {
@@ -10219,10 +10356,16 @@ async function frugalChanged(text) {
   notice.controls.append(updateButton(t('update.restart.action'), restartChats, { tip: t('update.restart.tip') }));
   restart.append(notice.row);
 }
-async function restartChats(button) {
+async function restartChats(button, claude = false) {
+  if (updatesBusy) return;
+  const open = restartable();
+  if (claude) {
+    const older = olderClaudeChats();
+    if (!older.length) notifications.closeKey(CLAUDE_UPDATE_NOTICE);
+    if (!open.some((chat) => older.includes(chat))) return;
+  }
   lockUpdates(button, true);
   try {
-    const open = restartable();
     const busy = await busyChats(open);
     let restarting = open;
     if (busy.length) {
@@ -10230,21 +10373,39 @@ async function restartChats(button) {
         title: t('update.restart.title'),
         message: t('update.restart.message'),
         cancel: t('update.restart.cancel-tip'),
-        idle: [t('update.restart.idle'), t('update.restart.idle-tip')],
+        idle: [t('update.restart.idle'), t(claude ? 'update.claude.idle-tip' : 'update.restart.idle-tip')],
         all: [t('update.restart.all'), t('update.restart.all-tip')],
       });
       if (choice !== 'all' && choice !== 'idle') return;
       if (choice === 'idle') {
         restarting = open.filter((chat) => !busy.includes(chat));
-        const labels = busy.map((chat) => chat.name).join(', ');
-        deck.activityAdd('states', `Busy chats kept the previous frugal: ${labels}`);
+        if (!claude) {
+          const labels = busy.map((chat) => chat.name).join(', ');
+          deck.activityAdd('states', `Busy chats kept the previous frugal: ${labels}`);
+        }
       }
     }
-    for (const chat of restarting) await switchChat(chat, { id: chat.account }, true);
+    let restarted = 0;
+    let failure;
+    for (const chat of restarting) {
+      if (claude && (chats.get(chat.id) !== chat || chat.state !== 'running')) continue;
+      const result = await switchChat(chat, { id: chat.account }, true);
+      if (!claude) continue;
+      if (result.error) failure ??= result.error;
+      else if (Object.hasOwn(result, 'claudeVersion')) restarted += 1;
+      else if (newerClaude(claudeVersion, chat.claudeVersion)) failure ??= t('update.claude.restart-unready');
+    }
+    if (claude) {
+      claudeUpdateStatus(failure || tp('update.restart.done', restarted));
+      return;
+    }
     $('update-plugin-status').textContent = restarting.length < open.length
       ? tp('update.restart.done-idle', restarting.length)
       : tp('update.restart.done', restarting.length);
     $('update-plugin-restart').replaceChildren();
+  } catch (error) {
+    if (!claude) throw error;
+    claudeUpdateStatus(String(error));
   } finally {
     lockUpdates(button, false);
   }
@@ -10285,7 +10446,13 @@ function startUpdatesClock() {
   pollUpdates();
   updatesClock = setInterval(pollUpdates, 60 * 1000);
 }
-window.addEventListener('focus', () => { if (!document.hidden) pollUpdates(); });
+window.addEventListener('focus', () => {
+  if (document.hidden) return;
+  pollUpdates();
+  pollClaudeVersion();
+});
+pollClaudeVersion();
+setInterval(checkClaudeVersion, 30 * 60_000);
 function syncVisibility() {
   document.documentElement.classList.toggle('is-hidden', document.hidden);
   syncNotifyPause();
@@ -10297,6 +10464,7 @@ function syncVisibility() {
   syncSortClock();
   syncRecorderClock();
   startUpdatesClock();
+  if (!document.hidden) pollClaudeVersion();
   const chat = chats.get(activeId);
   if (chat && !document.hidden) syncSize(chat);
 }

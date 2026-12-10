@@ -259,6 +259,8 @@
     checkUpdates: (force) => invoke('update:check', { force: Boolean(force) }),
     pickInstaller: () => invoke('update:pick'),
     installUpdate: (source) => invoke('update:install', { source }),
+    claudeVersion: () => invoke('update:claude-version'),
+    updateClaude: () => invoke('update:claude'),
     updateFrugal: () => invoke('update:frugal'),
     reinstallFrugal: () => invoke('update:frugal-reinstall'),
     setFrugalSource: (github) => invoke('update:frugal-source', { github }),
