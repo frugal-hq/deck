@@ -184,6 +184,7 @@
     setAttention: (count) => send('window:attention', { count }),
     login: (options) => invoke('accounts:login', { options, output: output(options.id) }),
     accountCli: (args, stdin = null) => invoke('account:cli', { args, stdin }),
+    accountNotices: (action, id = null, session = null) => invoke('account:notices', { action, id, session }),
     installCli: (kind) => invoke('install:cli', { kind }),
     opencodeModels: (refresh) => invoke('opencode:models', { refresh }),
     setAccountModels: (id, models) => invoke('account:set-models', { id, models }),

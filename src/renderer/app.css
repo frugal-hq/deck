@@ -53,6 +53,20 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .bar__end { display: flex; align-items: center; gap: var(--space-2xs); margin-inline-start: auto; }
 .bar__end .btn { background: var(--color-control-2); }
 .bar__end .btn--dl { color: var(--color-accent); }
+.bar__end .btn--acct { anchor-name: --notices; gap: 6px; width: auto; padding-inline: var(--space-xs) 10px; background: var(--color-accent-soft); color: var(--color-warn); font-size: 0.6875rem; font-weight: 500; }
+.btn--acct[hidden] { display: none; }
+.btn--acct .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-warn) 18%, transparent); }
+.notices { inset: auto; position-anchor: --notices; top: anchor(bottom); right: anchor(right); margin: var(--space-2xs) 0 0; width: 22rem; max-width: 90vw; padding: var(--space-sm); border: 0; border-radius: var(--radius-card); background: var(--color-control-2); box-shadow: var(--shadow-float); color: var(--color-ink); font-size: var(--text-sm); }
+.notices:popover-open { display: block; transition: opacity var(--dur-short) var(--ease-out), translate var(--dur-short) var(--ease-out); }
+@starting-style { .notices:popover-open { opacity: 0; translate: 0 calc(-1 * var(--space-2xs)); } }
+.notices h3 { margin: 0 0 var(--space-2xs); font-size: var(--text-md); font-weight: 500; }
+.notices__sub { margin: 0 0 var(--space-xs); color: var(--color-muted); font-size: 0.6875rem; }
+.notices__status { margin: 0 0 var(--space-xs); color: var(--color-bad); font-size: 0.6875rem; }
+.notice { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding-block: 10px; border-block-start: var(--rule-hair) solid var(--color-rule); }
+.notice__name { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.notice__meta { display: block; color: var(--color-muted); font-size: 0.6875rem; font-weight: 400; }
+.notice__acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.notice__acts .btn { min-height: var(--size-control-xs); font-size: 0.6875rem; }
 .winctl { display: flex; margin-inline-start: var(--space-xs); }
 .winctl button { display: grid; place-items: center; width: var(--size-chrome); height: var(--size-chrome); padding: 0; border: 0; background: none; color: var(--color-muted); cursor: pointer; }
 .winctl button:hover:not(:disabled) { background: var(--color-highlight); color: var(--color-ink); }
