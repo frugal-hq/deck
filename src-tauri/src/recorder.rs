@@ -343,24 +343,35 @@ fn smooth(value: f32, target: f32, dt: f32, tau: f32) -> f32 { value + (target -
 fn clamp_center(center: f32, size: f32, z: f32) -> f32 { let half = size / z / 2.0; center.clamp(half, size - half) }
 
 // Bilinear: the (w/z x h/z) crop around a top-down center, stretched over the whole bottom-to-top image.
+// Separable, with 8-bit fixed-point weights: each source row is stretched across once, then output rows blend two stretched rows.
 fn zoom_frame(src: &[u8], out: &mut [u8], (w, h): (usize, usize), z: f32, (cx, cy): (f32, f32)) {
     let (left, top) = (cx - w as f32 / z / 2.0, cy - h as f32 / z / 2.0);
-    let at = |x: usize, y: usize| ((h - 1 - y) * w + x) * 4;
     let axis = |start: f32, o: usize, n: usize| {
         let s = (start + (o as f32 + 0.5) / z - 0.5).clamp(0.0, (n - 1) as f32);
-        (s as usize, (s as usize + 1).min(n - 1), s.fract())
+        (s as usize, (s as usize + 1).min(n - 1), (s.fract() * 256.0).round() as u16)
     };
-    for oy in 0..h {
-        let (y0, y1, fy) = axis(top, oy, h);
-        for ox in 0..w {
-            let (x0, x1, fx) = axis(left, ox, w);
-            let (a, b, c, d, o) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1), at(ox, oy));
-            for i in 0..4 {
-                let p = |k: usize| f32::from(src[k + i]);
-                out[o + i] = ((p(a) * (1.0 - fx) + p(b) * fx) * (1.0 - fy) + (p(c) * (1.0 - fx) + p(d) * fx) * fy).round() as u8;
-            }
+    let columns: Vec<_> = (0..w).map(|ox| { let (x0, x1, fx) = axis(left, ox, w); (x0 * 4, x1 * 4, fx) }).collect();
+    let stretch = |y: usize, line: &mut [u8]| {
+        let s = &src[(h - 1 - y) * w * 4..(h - y) * w * 4];
+        for (px, &(a, b, fx)) in line.chunks_exact_mut(4).zip(&columns) {
+            let (p, q) = (&s[a..a + 4], &s[b..b + 4]);
+            for i in 0..4 { px[i] = ((u16::from(p[i]) * (256 - fx) + u16::from(q[i]) * fx + 128) >> 8) as u8; }
         }
-    }
+    };
+    let bands = thread::available_parallelism().map_or(1, |n| n.get().min(2));
+    let band = h.div_ceil(bands);
+    let blend_rows = |first: usize, lines: &mut [u8]| {
+        // The two stretched source rows the current output row sits between.
+        let (mut upper, mut lower) = ((usize::MAX, vec![0u8; w * 4]), (usize::MAX, vec![0u8; w * 4]));
+        for (r, line) in lines.chunks_exact_mut(w * 4).enumerate().rev() {
+            let (y0, y1, fy) = axis(top, h - 1 - first - r, h);
+            if lower.0 == y0 { std::mem::swap(&mut upper, &mut lower); }
+            if upper.0 != y0 { stretch(y0, &mut upper.1); upper.0 = y0; }
+            if lower.0 != y1 { stretch(y1, &mut lower.1); lower.0 = y1; }
+            for ((o, &a), &b) in line.iter_mut().zip(&upper.1).zip(&lower.1) { *o = ((u16::from(a) * (256 - fy) + u16::from(b) * fy + 128) >> 8) as u8; }
+        }
+    };
+    thread::scope(|s| for (i, lines) in out.chunks_mut(band * w * 4).enumerate() { s.spawn(move || blend_rows(i * band, lines)); });
 }
 
 struct Zoom {
@@ -909,8 +920,9 @@ impl Recorder {
         zoom.center = (clamp_center(smooth(zoom.center.0, px as f32, dt, 0.2), w, zoom.z), clamp_center(smooth(zoom.center.1, py as f32, dt, 0.2), h, zoom.z));
         if zoom.z > 1.01 {
             self.has_overlay = true;
-            zoom.copy.clone_from(&self.buffer);
-            zoom_frame(&zoom.copy, &mut self.buffer, size, zoom.z, zoom.center);
+            zoom.copy.resize(self.buffer.len(), 0);
+            zoom_frame(&self.buffer, &mut zoom.copy, size, zoom.z, zoom.center);
+            std::mem::swap(&mut self.buffer, &mut zoom.copy);
         }
     }
 
@@ -2821,5 +2833,21 @@ mod tests {
         assert_eq!(pixel(&out, size, 0, 0), [15, 15, 0, 255]);
         assert_eq!(pixel(&out, size, 3, 0), [45, 15, 0, 255]);
         assert_eq!(pixel(&out, size, 0, 3), [15, 45, 0, 255]);
+    }
+
+    #[test]
+    #[ignore]
+    fn zoom_bench() {
+        let size = (1920, 1080);
+        let src: Vec<u8> = (0..size.0 * size.1 * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let (mut buffer, mut copy) = (src.clone(), src.clone());
+        let t = std::time::Instant::now();
+        for i in 0..30 {
+            buffer.clone_from(&src);
+            ring(&mut buffer, size, (900, 500), 20.0, 2.0, [245, 184, 61], 0.5);
+            zoom_frame(&buffer, &mut copy, size, 1.02 + i as f32 / 30.0, (960.0, 540.0));
+            std::mem::swap(&mut buffer, &mut copy);
+        }
+        println!("overlay+zoom: {:.2} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / 30.0);
     }
 }
