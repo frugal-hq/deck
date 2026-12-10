@@ -4048,6 +4048,7 @@ function accountFields() {
   $('account-api-model-text-field').hidden = !showModelText;
   $('account-api-model-text').disabled = locked || !showModelText;
   $('account-api-model-text').required = showModelText;
+  $('account-back').hidden = accountDialog.dataset.view !== 'form' || locked;
   $('account-submit').disabled = Boolean(accountAdd?.busy) || (api && !accountAdd?.registered && !showModelSelect && !showModelText);
 }
 
@@ -4126,20 +4127,63 @@ $('account-provider').addEventListener('change', () => {
   $('account-api-model-text').value = '';
   fillModels();
 });
+// Step one lists the account types; picking one shows its form in the same dialog, and Back returns to the list.
+const accountTypes = $('account-types');
+for (const [kind, name] of ACCOUNT_KINDS) {
+  const option = node('button', 'acct-type');
+  option.type = 'button';
+  option.dataset.kind = kind;
+  const tile = node('span', `ent__tile k-${kind}`);
+  tile.append(kindIcon(kind));
+  const text = node('span', 'ent__text');
+  text.append(node('span', 'ent__name', name), node('span', 'ent__sub', t(`account.type.${kind}`)));
+  const more = icon('chevron');
+  more.classList.add('icon--sm');
+  option.append(tile, text, more);
+  option.onclick = () => pickAccountKind(kind);
+  accountTypes.append(option);
+}
+
+function accountView(view) {
+  const form = view === 'form';
+  accountDialog.dataset.view = view;
+  accountTypes.hidden = form;
+  $('account-detail').hidden = !form;
+  $('account-submit').hidden = !form;
+  $('account-back').hidden = !form;
+  $('account-sub').textContent = form ? kindName($('account-kind').value) : t('account.type.intro');
+}
+
 // A key or spend limit typed for one kind never goes to another, and the generic list starts from its own default.
-$('account-kind').addEventListener('change', () => {
+function pickAccountKind(kind) {
+  $('account-kind').value = kind;
   $('account-key').value = '';
   $('account-spend').value = '';
   $('account-api-model-text').value = '';
   $('account-provider').selectedIndex = 0;
   fillModels();
-});
+  accountView('form');
+  accountFields();
+  (Object.hasOwn(KEY_PAGES, kind) ? $('account-key') : $('account-name')).focus();
+}
+
+$('account-back').onclick = () => {
+  const kind = $('account-kind').value;
+  accountAdd = null;
+  $('account-error').textContent = '';
+  $('account-log').textContent = '';
+  $('account-submit').textContent = t('common.add');
+  $('account-cancel').textContent = t('common.cancel');
+  for (let i = 0; i < 3; i++) accountStep(i, 'pending');
+  accountView('type');
+  accountTypes.querySelector(`[data-kind="${kind}"]`).focus();
+};
 $('account-key-where').querySelector('a').onclick = (event) => {
   event.preventDefault();
   openLink(event.currentTarget.href);
 };
 
-function addAccount(kind = 'claude') {
+function addAccount(kind = null) {
   $('usage').hidePopover();
   if (!accountDialog.open) {
     accountAdd = null;
@@ -4148,16 +4192,17 @@ function addAccount(kind = 'claude') {
     accountPicker.reset();
     $('account-provider').replaceChildren();
     $('account-api-model').replaceChildren();
-    $('account-kind').value = kind;
+    $('account-kind').value = kind ?? 'claude';
     $('account-log').textContent = '';
     $('account-error').textContent = '';
     $('account-submit').textContent = t('common.add');
     $('account-cancel').textContent = t('common.cancel');
     $('account-cancel').disabled = false;
     for (let i = 0; i < 3; i++) accountStep(i, 'pending');
-    accountFields();
+    accountView(kind ? 'form' : 'type');
+    if (kind) accountFields();
     accountDialog.showModal();
-    $('account-name').focus();
+    (kind ? $('account-name') : accountTypes.firstElementChild).focus();
   }
 }
 
@@ -4187,7 +4232,7 @@ async function accountReady(run) {
   $('account-cancel').disabled = false;
   $('account-cancel').textContent = t('common.close');
   setTimeout(() => {
-    if (accountAdd === run) { accountAdd = null; closeAccountAdd(); }
+    if (accountAdd === run) { accountAdd = null; closeAccountAdd(); showStatus('accounts-status', t('account.added', { name: run.name })); }
   }, 1000);
 }
 
@@ -4205,7 +4250,7 @@ accountForm.onchange = accountFields;
 accountDialog.oncancel = (event) => { event.preventDefault(); cancelAccountAdd(); };
 $('account-cancel').onclick = cancelAccountAdd;
 $('account-add').onclick = () => addAccount();
-$('account-add-other').onclick = () => addAccount('codex');
+$('account-add-other').onclick = () => addAccount();
 deck.onAccountCliLine((line) => {
   if (!accountAdd?.busy) return;
   const log = $('account-log');
