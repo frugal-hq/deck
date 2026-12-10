@@ -26,7 +26,7 @@ const DEFAULTS = {
   kind: 'monitor', monitor: 0, hwnd: null, rect: null,
   mic: true, micDevice: null, micGain: 1, system: true, app: null, systemGain: 1,
   fps: 60, height: 1080, clicks: true, zoom: false, game: false, cursor: true, noise: false, gate: false, tracks: false,
-  mode: 'full', pin: false, ratio: 'free', transcribe: true, language: 'auto', sendTo: 'ask', countdown: 3,
+  mode: 'full', pin: false, ratio: 'free', transcribe: true, engine: null, language: 'auto', sendTo: 'ask', countdown: 3,
   frame: { style: 'corners', color: 'rec', image: null, tag: true, placements: {} },
   bar: { show: true, inVideo: false, shrink: true, drawOverCamera: true },
   camera: { on: false, device: null, shape: 'circle', size: 'm', pos: 'br' },
@@ -196,6 +196,9 @@ function draw() {
   $('game').checked = s.game;
   $('transcribe').checked = s.transcribe;
   $('language').value = s.language;
+  $('engine').value = engineOf();
+  $('engine').disabled = !s.transcribe;
+  $('engine').querySelector('[value="local"]').textContent = t(localReady === false ? 'rec.engine.local-missing' : 'rec.engine.local');
   $('send-to').value = s.sendTo;
   $('rec-pin').setAttribute('aria-pressed', String(s.pin));
   drawPreview();
@@ -253,12 +256,23 @@ function resetDesk() {
   $('pv-desk').replaceChildren(emptyState(t('common.loading')));
 }
 
+// The speech engine: the one picked here, else the one chosen for dictation in Settings (Anthropic voice, or the local model).
+const engineOf = () => s.engine ?? (localStorage.getItem('voiceMode') === 'anthropic' ? 'anthropic' : 'local');
+const voiceModel = () => localStorage.getItem('voiceModel') ?? 'medium';
+// Whether the local voice model is downloaded; null until asked.
+let localReady = null;
+async function checkLocal() {
+  const voice = await invoke('voice_status', { model: voiceModel() });
+  localReady = !voice.error && voice.needs === 0;
+  draw();
+}
+
 // What each control sets, as a path into the settings.
 const FIELDS = {
   window: 'hwnd', ratio: 'ratio', 'camera-source': 'camera.device', 'camera-device': 'camera.device', app: 'app', 'mic-device': 'micDevice',
   'system-gain': 'systemGain', 'mic-gain': 'micGain', noise: 'noise', gate: 'gate', tracks: 'tracks', 'cam-on': 'camera.on', 'frame-tag': 'frame.tag',
   'bar-show': 'bar.show', 'bar-video': 'bar.inVideo', 'bar-shrink': 'bar.shrink', 'bar-draw-camera': 'bar.drawOverCamera', quality: 'height', cursor: 'cursor', clicks: 'clicks',
-  zoom: 'zoom', game: 'game', transcribe: 'transcribe', language: 'language', 'send-to': 'sendTo',
+  zoom: 'zoom', game: 'game', transcribe: 'transcribe', engine: 'engine', language: 'language', 'send-to': 'sendTo',
   mode: 'mode', kind: 'kind', shape: 'camera.shape', size: 'camera.size', cd: 'countdown', fps: 'fps',
 };
 const NUMBERS = new Set(['hwnd', 'app', 'height', 'countdown', 'fps']);
@@ -1079,11 +1093,12 @@ export async function startRecording() {
     if (cam?.error) return started(t('recorder.start-failed', { error: cam.error }));
     Object.assign(options, { kind: 'window', hwnd: cam.hwnd });
   }
-  // With a downloaded local voice model, what is said is transcribed while it records.
-  if (s.transcribe && s.mic && localStorage.getItem('voiceMode') === 'local') {
-    const model = localStorage.getItem('voiceModel') ?? 'medium';
-    const voice = await invoke('voice_status', { model });
-    if (!voice.error && voice.needs === 0) Object.assign(options, { model, language: s.language });
+  // With the local engine and its downloaded voice model, what is said is transcribed while it records.
+  let missing = false;
+  if (s.transcribe && s.mic && engineOf() === 'local') {
+    await checkLocal();
+    if (localReady) Object.assign(options, { model: voiceModel(), language: s.language });
+    else missing = true;
   }
   let placed = await place(options);
   if (placed.error) return started(t('recorder.start-failed', { error: placed.error }));
@@ -1113,7 +1128,9 @@ export async function startRecording() {
   Object.assign(session, { phase: rec.state === 'paused' ? 'paused' : 'recording', count: 0, ms: rec.ms, at: Date.now(), id: rec.id ?? result.id ?? null, cam: s.camera.on || s.kind === 'camera' });
   await openOverlays();
   if (s.bar.shrink) windowAction('hide');
-  return started(null);
+  started(null);
+  if (missing) note(t('rec.engine.missing-note', { model: voiceModel() }));
+  return true;
 }
 
 function started(error) {
@@ -1383,6 +1400,8 @@ if (now.recording) {
 }
 setTab(new URLSearchParams(location.search).get('tab') === 'lib' ? 'lib' : 'rec', false);
 draw();
+checkLocal();
+addEventListener('focus', checkLocal);
 showLevels(null);
 loadSources();
 loadCameras();

@@ -8513,6 +8513,9 @@ const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) 
 let recorder = { recording: false, paused: false, ms: 0, at: 0 };
 let recorderTimer = null;
 // Deck Rec's options, which rec.mjs keeps in localStorage.
+// Deck Rec's speech engine: its own choice, else the one picked for dictation.
+const recEngine = () => deckRec().engine ?? (voiceMode() === 'anthropic' ? 'anthropic' : 'local');
+
 function deckRec() {
   try {
     return JSON.parse(localStorage.getItem('deckRec')) ?? {};
@@ -8688,7 +8691,7 @@ deck.onExit((id) => {
 });
 
 function startListener() {
-  if (listener || voiceMode() !== 'anthropic') return;
+  if (listener || recEngine() !== 'anthropic') return;
   const l = (listener = { id: crypto.randomUUID(), term: new Terminal({ cols: 120, rows: 30 }), segments: [], mic: false });
   // Claude Code waits for the terminal's replies (the cursor position query) before it draws.
   l.term.onData((data) => deck.input(l.id, data));
@@ -8803,7 +8806,7 @@ async function sendRecording(id) {
   if (!id || chat?.state !== 'running') return showUndo(t('recordings.no-chat'), null, true);
   showUndo(t('recordings.sending'), null, true);
   await voiceSaving;
-  const status = voiceMode() !== 'off' ? await settle(deck.voiceStatus(voiceModel())) : null;
+  const status = voiceMode() !== 'off' || recEngine() === 'local' ? await settle(deck.voiceStatus(voiceModel())) : null;
   const local = Boolean(status && !status.error && status.needs === 0);
   onTranscribe = (done, total) => showUndo(t('recordings.transcribing', { done: clock(Math.min(done, total)), total: clock(total) }), null, true);
   const result = await settle(deck.recorderForChat(id, local ? voiceModel() : null, local ? deckRec().language ?? 'auto' : null));
