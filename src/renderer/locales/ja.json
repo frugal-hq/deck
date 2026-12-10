@@ -1333,7 +1333,7 @@
   "summary.item.delegates": "委任とレビュー",
   "summary.item.tabs": "チャットタブ",
   "summary.item.descriptions": "説明",
-  "summary.item.descriptions.tip": "各タスク、コマンド、モニターの内容を 1 行で、詳細カードのタイトルの下に表示します",
+  "summary.item.descriptions.tip": "既存のテキストを短くするのではなく、新しいテキストを追加します。各タスク、コマンド、モニターの内容を短く説明します。トークンを消費します。",
   "summary.item.failures": "失敗の理由",
   "summary.item.failures.tip": "「失敗した理由」と「チェックが失敗した理由」の欄",
   "summary.item.results": "結果",

@@ -2500,9 +2500,9 @@ function drawCard() {
   const scrolled = new Map([...card.querySelectorAll('pre')].map((box) => [label(box), box.scrollTop]));
   const head = node('div', 'card__head');
   const heading = node('strong', 'card__title', data.title);
-  // A muted line on what the item is about, under its title; it fits one line like the title does.
+  // A muted line on what the item is about, under its title; it fits one line like the title does, or as needed takes one or two.
   let about = null;
-  if (data.item && data.about && summaries.oneLine('descriptions')) {
+  if (data.item && data.about && summaries.enabled() && summaries.mode('descriptions') !== 'off') {
     about = node('span', 'card__about');
     summaryTitle(about, 'descriptions', data.about, 'about');
   }

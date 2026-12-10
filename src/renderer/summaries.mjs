@@ -1,16 +1,16 @@
 // Settings > Chats > Summaries: which texts get one, and the queue that asks for them. summary.rs makes and caches them.
 export const SUMMARY_ITEMS = [
   ['tasks', 'line'], ['commands', 'line'], ['monitors', 'line'], ['delegates', 'line'], ['tabs', 'line'],
-  // A line on what a task, command or monitor is about, under its title in the details card, for every item. Off by default: it costs tokens.
+  // What a task, command or monitor is about, under its title in the details card: a line for every item, or as needed one or two
+  // short lines for a complex one. New text, not a shorter one; off by default, since it costs tokens.
   ['descriptions', 'off'],
   ['failures', 'needed'], ['results', 'needed'], ['errors', 'needed'], ['notifications', 'needed'],
 ];
 const DEFAULTS = Object.fromEntries(SUMMARY_ITEMS);
 const MODES = ['off', 'line', 'needed'];
-// Items that take only some of the modes.
-const CHOICES = { descriptions: ['off', 'line'] };
-// A description is asked as "about:N", for what the text is about rather than its shortened wording.
+// A description is asked as "about:N" or "about:needed", for what the text is about rather than its shortened wording.
 const lineMode = (item) => (item === 'descriptions' ? 'about' : 'line');
+const neededMode = (item, wrapped) => (item === 'descriptions' ? 'about:needed' : wrapped ? 'needed:wrapped' : 'needed');
 export const TOKENS_PER_TEXT = 700;
 // summary.rs clamps a one-line request to the same range.
 export const LINE_MIN = 12;
@@ -54,7 +54,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
   const enabled = () => storage.getItem('summaries') === 'true';
   const mode = (item) => {
     const stored = storage.getItem(`summary.${item}`);
-    return (CHOICES[item] ?? MODES).includes(stored) ? stored : DEFAULTS[item];
+    return MODES.includes(stored) ? stored : DEFAULTS[item];
   };
   const keyOf = (text, length) => `${length}\n${text}`;
   const settle = (entry, summary) => {
@@ -128,7 +128,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       if (length === 'line') {
         if (!(chars > 0)) return text;
         length = `${lineMode(item)}:${Math.round(chars)}`;
-      } else if (length === 'needed' && chars) length = 'needed:wrapped';
+      } else if (length === 'needed') length = neededMode(item, chars);
       const key = keyOf(text, length);
       let entry = known.get(key);
       if (!entry) {
@@ -139,11 +139,15 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
       }
       return entry.summary ?? text;
     },
+    // Asks at once for every [item, text, chars] that is missing, as view() does, so progress() counts the whole set from the start.
+    prefetch(entries) {
+      for (const [item, text, chars] of entries) this.view(item, text, chars);
+    },
     // How many of these [item, text] pairs would cost a call; also while the master switch is off.
     async pending(pairs) {
       const wanted = new Map();
       for (const [item, text] of pairs) {
-        const length = mode(item) === 'line' ? lineMode(item) : mode(item);
+        const length = mode(item) === 'line' ? lineMode(item) : mode(item) === 'needed' ? neededMode(item) : mode(item);
         if (text && length !== 'off') wanted.set(keyOf(text, length), { text, mode: length });
       }
       if (!wanted.size) return 0;

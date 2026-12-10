@@ -1371,7 +1371,7 @@
   "summary.item.delegates": "Delegates and reviews",
   "summary.item.tabs": "Chat tabs",
   "summary.item.descriptions": "Descriptions",
-  "summary.item.descriptions.tip": "A line on what each task, command or monitor is about, under its title in the details card",
+  "summary.item.descriptions.tip": "Adds new text rather than shortening it: a short description of what each task, command or monitor is about. Costs tokens.",
   "summary.item.failures": "Failure reasons",
   "summary.item.failures.tip": "The \"Why it failed\" and \"Why the check failed\" boxes",
   "summary.item.results": "Results",

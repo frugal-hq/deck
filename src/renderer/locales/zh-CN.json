@@ -1333,7 +1333,7 @@
   "summary.item.delegates": "委派和审查",
   "summary.item.tabs": "聊天标签页",
   "summary.item.descriptions": "描述",
-  "summary.item.descriptions.tip": "用一行说明每个任务、命令或监视器的内容，显示在详情卡片的标题下方",
+  "summary.item.descriptions.tip": "添加新文本，而不是缩短现有文本：简短说明每个任务、命令或监视器的内容。会消耗 token。",
   "summary.item.failures": "失败原因",
   "summary.item.failures.tip": "“失败原因”和“检查失败的原因”框",
   "summary.item.results": "结果",

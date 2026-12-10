@@ -1371,7 +1371,7 @@
   "summary.item.delegates": "Delegaties en reviews",
   "summary.item.tabs": "Chattabbladen",
   "summary.item.descriptions": "Beschrijvingen",
-  "summary.item.descriptions.tip": "Een regel over waar elke taak, opdracht of monitor over gaat, onder de titel in de detailkaart",
+  "summary.item.descriptions.tip": "Voegt nieuwe tekst toe in plaats van bestaande in te korten: een korte beschrijving van waar elke taak, opdracht of monitor over gaat. Kost tokens.",
   "summary.item.failures": "Redenen van mislukking",
   "summary.item.failures.tip": "De vakken ‘Waarom het mislukte’ en ‘Waarom de controle mislukte’",
   "summary.item.results": "Resultaten",

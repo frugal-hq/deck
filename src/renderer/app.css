@@ -272,6 +272,7 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .card__title.is-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card__about { grid-column: 2 / -1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--color-muted); }
 /* Not summarized yet: kept with no height, so its overflow is still measured. */
+.card__about:not(.is-line) { white-space: pre-line; }
 .card__about.is-quiet { block-size: 0; margin-block-start: calc(-1 * var(--space-3xs)); }
 .card__sub { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--space-xs); color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .card__sub .is-bad { color: var(--color-bad); }

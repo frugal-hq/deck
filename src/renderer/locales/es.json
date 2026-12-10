@@ -1372,7 +1372,7 @@
   "summary.item.delegates": "Delegados y revisiones",
   "summary.item.tabs": "Pestañas de chat",
   "summary.item.descriptions": "Descripciones",
-  "summary.item.descriptions.tip": "Una línea sobre de qué trata cada tarea, comando o monitor, bajo su título en la tarjeta de detalles",
+  "summary.item.descriptions.tip": "Añade texto nuevo en lugar de acortar el existente: una breve descripción de qué trata cada tarea, comando o monitor. Consume tokens.",
   "summary.item.failures": "Motivos de fallo",
   "summary.item.failures.tip": "Los cuadros «Por qué falló» y «Por qué falló la verificación»",
   "summary.item.results": "Resultados",

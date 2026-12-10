@@ -1371,7 +1371,7 @@
   "summary.item.delegates": "Temsilciler ve incelemeler",
   "summary.item.tabs": "Sohbet sekmeleri",
   "summary.item.descriptions": "Açıklamalar",
-  "summary.item.descriptions.tip": "Her görevin, komutun veya izleyicinin ne hakkında olduğunu, ayrıntı kartında başlığının altında tek satırda gösterir",
+  "summary.item.descriptions.tip": "Mevcut metni kısaltmak yerine yeni metin ekler: her görevin, komutun veya izleyicinin ne hakkında olduğuna dair kısa bir açıklama. Token harcar.",
   "summary.item.failures": "Başarısızlık nedenleri",
   "summary.item.failures.tip": "“Neden başarısız oldu” ve “Denetim neden başarısız oldu” kutuları",
   "summary.item.results": "Sonuçlar",

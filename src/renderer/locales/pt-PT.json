@@ -1372,7 +1372,7 @@
   "summary.item.delegates": "Delegados e revisões",
   "summary.item.tabs": "Separadores de chat",
   "summary.item.descriptions": "Descrições",
-  "summary.item.descriptions.tip": "Uma linha sobre o que é cada tarefa, comando ou monitor, abaixo do título no cartão de detalhes",
+  "summary.item.descriptions.tip": "Acrescenta texto novo em vez de encurtar o existente: uma breve descrição do que trata cada tarefa, comando ou monitor. Gasta tokens.",
   "summary.item.failures": "Motivos de falha",
   "summary.item.failures.tip": "As caixas “Porque falhou” e “Porque falhou a verificação”",
   "summary.item.results": "Resultados",

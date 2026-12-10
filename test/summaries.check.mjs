@@ -10,7 +10,7 @@ let most = 0;
 let changes = 0;
 let broken = false;
 let tooLong = false;
-const lookup = async (items) => items.map(({ text, mode }) => (text.length < 10 || (mode === 'needed' && text.length < 80) ? null : cache.get(`${mode} ${text}`) ?? false));
+const lookup = async (items) => items.map(({ text, mode }) => (text.length < 10 || (['needed', 'about:needed'].includes(mode) && text.length < 80) ? null : cache.get(`${mode} ${text}`) ?? false));
 const make = async (text, mode) => {
   calls++;
   most = Math.max(most, ++active);
@@ -126,10 +126,10 @@ assert.equal(taskItem({ kind: 'run' }, false), 'commands');
 assert.equal(commandItem({ shell: 'Bash' }), 'commands');
 assert.equal(taskItem({}, true), 'delegates');
 assert.equal(taskItem({}, false), 'tasks');
-// Descriptions are off by default, take only off or line, and are asked as about:N.
+// Descriptions are off by default and are asked as about:N, or as about:needed for a complex item only.
 assert.equal(summaries.mode('descriptions'), 'off');
 assert.equal(summaries.view('descriptions', long[2], 20), long[2]);
-stored.set('summary.descriptions', 'needed');
+stored.set('summary.descriptions', 'wrapped');
 assert.equal(summaries.mode('descriptions'), 'off');
 stored.set('summary.descriptions', 'line');
 assert.equal(summaries.mode('descriptions'), 'line');
@@ -141,7 +141,43 @@ assert.equal(calls, 1);
 assert.ok(cache.has(`about:24 ${long[2]}`));
 assert.equal(summaries.view('descriptions', long[2], 24), 'short 3');
 assert.equal(await summaries.pending([['descriptions', long[3]], ['descriptions', 'short']]), 1);
+stored.set('summary.descriptions', 'needed');
+assert.equal(summaries.mode('descriptions'), 'needed');
+assert.equal(summaries.oneLine('descriptions'), false);
+const complex = `${long[4]} that runs the whole suite, then a build, then the release checks`;
+calls = 0;
+assert.equal(summaries.view('descriptions', long[4], 24), long[4]);
+assert.equal(summaries.view('descriptions', complex, true), complex);
+await idle();
+assert.equal(calls, 1);
+assert.ok(cache.has(`about:needed ${complex}`));
+assert.equal(summaries.view('descriptions', complex), `short ${complex.at(-1)}`);
+assert.equal(await summaries.pending([['descriptions', complex], ['descriptions', long[3]]]), 0);
 stored.delete('summary.descriptions');
+
+// A line item not drawn yet takes the room last measured for its kind of row; a description is asked whatever its length.
+assert.equal(lineChars('tasks', 'a'.repeat(40), null), null);
+assert.equal(lineChars('tasks', 'a'.repeat(30), 28), null);
+assert.equal(lineChars('tasks', 'a'.repeat(31), 28), 28);
+assert.equal(lineChars('descriptions', 'npm test', 28), 28);
+assert.equal(lineChars('descriptions', '', 28), null);
+
+// prefetch queues a whole set at once, so the progress shows its real total from the first tick; cached ones are not asked again.
+cache.set('line:20 a cached title text', 'cached');
+const batchTicks = [];
+const batch = createSummaries({ storage, lookup, make, onProgress: () => batchTicks.push(batch.progress()) });
+calls = 0;
+batch.prefetch([
+  ['commands', 'prefetched title number 1', 20], ['commands', 'prefetched title number 2', 20], ['monitors', 'a cached title text', 20],
+  ['results', 'r'.repeat(90)], ['failures', 'a short reason'], ['descriptions', 'off by default'],
+]);
+await idle();
+assert.deepEqual(batchTicks[0], { done: 0, total: 3, active: true });
+assert.equal(calls, 3);
+assert.equal(batch.view('monitors', 'a cached title text', 20), 'cached');
+batch.prefetch([['commands', 'prefetched title number 1', 20], ['results', 'r'.repeat(90)]]);
+await idle();
+assert.equal(calls, 3);
 // progress() counts the queue: done of total while it has work, nothing once it is empty, and not active when it cannot run.
 const ticks = [];
 const counted = createSummaries({ storage, lookup, make, onProgress: () => ticks.push(counted.progress()) });
