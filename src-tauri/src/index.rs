@@ -1,10 +1,11 @@
 #![allow(dead_code)] // The organizer's writes (titles, model joins and workspaces) come with phase 4.
 
-use rusqlite::{named_params, params, Connection, OptionalExtension};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rusqlite::{named_params, params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -250,10 +251,10 @@ pub fn open_index(file: &str) -> Result<Connection> {
     let mut db = Connection::open(file)?;
     // Another instance may hold deck.db: rusqlite already waits 5 s for its lock; WAL lets readers run beside a writer.
     db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 4 { return Ok(db); }
-    let schema = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 6 { return Ok(db); }
+    let schema = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = schema.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
-    if version >= 4 {
+    if version >= 6 {
         schema.commit()?;
         return Ok(db);
     }
@@ -304,10 +305,16 @@ pub fn open_index(file: &str) -> Result<Connection> {
     schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_group (session_id TEXT PRIMARY KEY, name TEXT NOT NULL)"#)?;
     schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS group_workspace (name TEXT PRIMARY KEY COLLATE NOCASE, workspace TEXT NOT NULL, origin TEXT NOT NULL)"#)?;
     schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS workspace_parent (name TEXT PRIMARY KEY COLLATE NOCASE, parent TEXT NOT NULL)"#)?;
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS sidebar_icon (
+        kind TEXT NOT NULL CHECK(kind IN ('workspace', 'group')),
+        name TEXT NOT NULL COLLATE NOCASE,
+        icon TEXT NOT NULL,
+        PRIMARY KEY(kind, name)
+    )"#)?;
     schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_archived (session_id TEXT PRIMARY KEY, at TEXT NOT NULL)"#)?;
     // Message search: a session's prompts and replies, one row per message. Folds case and accents.
     schema.execute_batch(r#"CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(session_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')"#)?;
-    schema.execute_batch("PRAGMA user_version = 4")?;
+    schema.execute_batch("PRAGMA user_version = 6")?;
     schema.commit()?;
     Ok(db)
 }
@@ -729,6 +736,13 @@ pub fn list_index(db: &Connection) -> Result<Value> {
     let model_joins: i64 = db.query_row("SELECT COUNT(*) AS n FROM session_links WHERE origin = 'model'", [], |r| r.get(0))?;
     let mut index = json!({"workspaces": workspaces, "workspaceParents": workspace_parents, "modelWorkspaces": model_workspaces,
         "ambiguous": unresolved, "modelJoins": model_joins});
+    let mut icons = json!({"workspace": {}, "group": {}});
+    for row in all(db, "SELECT kind, name, icon FROM sidebar_icon", [])? {
+        if let (Some(kind), Some(name), Some(icon)) = (row["kind"].as_str(), row["name"].as_str(), row["icon"].as_str()) {
+            icons[kind][name] = serde_json::from_str::<Value>(icon)?;
+        }
+    }
+    index["sidebarIcons"] = icons;
     index["sessions"] = Value::Array(sessions);
     Ok(index)
 }
@@ -857,6 +871,215 @@ pub fn save_archived(db: &Connection, ids: &Value, archived: bool) -> Result<boo
     Ok(true)
 }
 
+pub(crate) const SIDEBAR_ICONS: &[&str] = &[
+    "folder", "workspace", "topic", "terminal", "file", "chat", "tasks", "tools", "palette",
+    "sparkle", "activity", "bug", "plug", "puzzle", "shield", "lock", "pin", "bell",
+    "edit", "clock", "cpu", "link", "attach", "inbox",
+];
+pub(crate) const SIDEBAR_COLORS: &[&str] = &["amber", "rose", "violet", "blue", "teal", "green", "sky"];
+pub(crate) const SIDEBAR_EMOJI: &[&str] = &[
+    "🚀", "🧭", "🌱", "⚡", "🌙", "⭐", "🔥", "✨", "🪐", "🛰️", "💡", "🛠️", "🔧", "🔬", "💻", "⌨️",
+    "📁", "📚", "📝", "📌", "📎", "📦", "📊", "🎯", "🎨", "🎬", "🧩", "🤖", "🛡️", "🔑", "💎", "🏷️",
+    "🌍", "🌊", "⛰️", "☁️", "🍃", "🌵", "🐙", "🦊",
+];
+const SIDEBAR_IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+
+fn sidebar_image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "gif" => "image/gif",
+        _ => return None,
+    })
+}
+
+fn sidebar_image_ext(file: &str) -> Option<&str> {
+    let (id, ext) = file.split_once('.')?;
+    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+    sidebar_image_mime(ext).map(|_| ext)
+}
+
+fn sidebar_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false; };
+    let mut text = text.trim_start_matches('\u{feff}').trim();
+    if let Some(declaration) = text.strip_prefix("<?xml ") {
+        let Some((_, rest)) = declaration.split_once("?>") else { return false; };
+        text = rest.trim_start();
+    }
+    while let Some(comment) = text.strip_prefix("<!--") {
+        let Some((_, rest)) = comment.split_once("-->") else { return false; };
+        text = rest.trim_start();
+    }
+    let Some((tag, rest)) = text.strip_prefix('<').and_then(|root| root.split_once('>')) else { return false; };
+    let mut fields = tag.trim_end_matches('/').split_ascii_whitespace();
+    let Some(root) = fields.next() else { return false; };
+    let attr = match root.split_once(':') {
+        None if root == "svg" => "xmlns".to_owned(),
+        Some((prefix, "svg")) if !prefix.is_empty() => format!("xmlns:{prefix}"),
+        _ => return false,
+    };
+    let namespace = fields.filter_map(|field| field.strip_prefix(&attr)).any(|field| {
+        field == r#"="http://www.w3.org/2000/svg""# || field == "='http://www.w3.org/2000/svg'"
+    });
+    namespace && ((tag.ends_with('/') && rest.is_empty()) || rest.trim_end().ends_with(&format!("</{root}>")))
+}
+
+fn validate_sidebar_image(ext: &str, bytes: &[u8]) -> std::result::Result<(), &'static str> {
+    if bytes.len() > SIDEBAR_IMAGE_LIMIT { return Err("sidebar.icon.error.size"); }
+    let valid = match ext {
+        "png" => bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
+            && bytes.get(12..16) == Some(b"IHDR") && bytes.len() >= 45
+            && bytes.get(bytes.len() - 8..bytes.len() - 4) == Some(b"IEND"),
+        "jpg" | "jpeg" => bytes.starts_with(&[255, 216, 255])
+            && bytes.get(3..).is_some_and(|body| body.windows(2).any(|pair| pair == [255, 217])),
+        "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")
+            && matches!(bytes.get(12..16), Some(b"VP8 " | b"VP8L" | b"VP8X"))
+            && bytes.get(4..8).is_some_and(|size| u32::from_le_bytes(size.try_into().unwrap()) as usize == bytes.len() - 8),
+        "gif" => (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) && bytes.len() >= 14 && bytes.last() == Some(&0x3b),
+        "svg" => sidebar_svg(bytes),
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err("sidebar.icon.error.format") }
+}
+
+fn rename_sidebar_icon(db: &Connection, kind: &str, from: &str, to: &str) -> Result<()> {
+    if db.execute("UPDATE OR IGNORE sidebar_icon SET name = ? WHERE kind = ? AND name = ?", params![to, kind, from])? == 0 {
+        db.execute("DELETE FROM sidebar_icon WHERE kind = ? AND name = ?", params![kind, from])?;
+    }
+    Ok(())
+}
+
+fn save_sidebar_icon(db: &Connection, dir: &Path, kind: &str, name: &str, icon: Option<Value>, upload: Option<&str>) -> Result<()> {
+    let max = match kind { "workspace" => 40, "group" => 500, _ => 0 };
+    if name.is_empty() || name.encode_utf16().count() > max {
+        return Err(crate::i18n::t("error.invalid-request", &[]).into());
+    }
+    // File writes and cleanup share the same lock, including across Deck instances.
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let Some(icon) = icon else {
+        tx.execute("DELETE FROM sidebar_icon WHERE kind = ? AND name = ?", params![kind, name])?;
+        tx.commit()?;
+        return Ok(());
+    };
+    let invalid = || crate::i18n::t("error.invalid-request", &[]);
+    let exists: bool = tx.query_row(if kind == "workspace" {
+        "SELECT EXISTS(SELECT 1 FROM group_workspace WHERE workspace = ?1 COLLATE NOCASE
+                       UNION ALL SELECT 1 FROM workspace_parent WHERE name = ?1 OR parent = ?1 COLLATE NOCASE
+                       UNION ALL SELECT 1 FROM session_org WHERE space = ?1 COLLATE NOCASE)"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE cwd = ?1 COLLATE NOCASE
+                       UNION ALL SELECT 1 FROM session_group WHERE name = ?1 COLLATE NOCASE
+                       UNION ALL SELECT 1 FROM session_auto WHERE topic = ?1 COLLATE NOCASE)"
+    }, [name], |row| row.get(0))?;
+    if !exists { return Err(invalid().into()); }
+    let style = icon["type"].as_str().ok_or_else(invalid)?;
+    let color = icon["color"].as_str().filter(|color| SIDEBAR_COLORS.contains(color)).ok_or_else(invalid)?;
+    let value = icon["value"].as_str().ok_or_else(invalid)?;
+    let mut new_file = None;
+    let value = match (style, upload) {
+        ("icon", None) if SIDEBAR_ICONS.contains(&value) => value.to_owned(),
+        ("emoji", None) if SIDEBAR_EMOJI.contains(&value) => value.to_owned(),
+        ("image", None) if sidebar_image_ext(value).is_some() => {
+            let existing: Option<String> = tx.query_row(
+                "SELECT json_extract(icon, '$.value') FROM sidebar_icon WHERE kind = ? AND name = ? AND json_extract(icon, '$.type') = 'image'",
+                params![kind, name], |row| row.get(0),
+            ).optional()?;
+            if existing.as_deref() != Some(value) { return Err(invalid().into()); }
+            value.to_owned()
+        }
+        ("image", Some(encoded)) => {
+            if encoded.len() > SIDEBAR_IMAGE_LIMIT.div_ceil(3) * 4 {
+                return Err(crate::i18n::t("sidebar.icon.error.size", &[]).into());
+            }
+            let bytes = STANDARD.decode(encoded).map_err(|_| crate::i18n::t("sidebar.icon.error.format", &[]))?;
+            validate_sidebar_image(value, &bytes).map_err(|key| crate::i18n::t(key, &[]))?;
+            let mut id = [0u8; 16];
+            getrandom::fill(&mut id).map_err(|error| error.to_string())?;
+            let file = format!("{}.{value}", id.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+            fs::create_dir_all(dir)?;
+            let path = dir.join(&file);
+            let mut output = fs::File::options().write(true).create_new(true).open(&path)?;
+            let result = output.write_all(&bytes).and_then(|()| output.sync_all());
+            drop(output);
+            if let Err(error) = result {
+                let _ = fs::remove_file(&path);
+                return Err(error.into());
+            }
+            new_file = Some(path);
+            file
+        }
+        _ => return Err(invalid().into()),
+    };
+    let icon = json!({"type": style, "value": value, "color": color});
+    let result = tx.execute(
+        "INSERT INTO sidebar_icon (kind, name, icon) VALUES (?, ?, ?) ON CONFLICT(kind, name) DO UPDATE SET icon = excluded.icon",
+        params![kind, name, icon.to_string()],
+    ).and_then(|_| tx.commit());
+    if result.is_err() {
+        if let Some(path) = new_file { let _ = fs::remove_file(path); }
+    }
+    Ok(result?)
+}
+
+fn sidebar_image_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(app.path().app_data_dir()?.join("sidebar-icons"))
+}
+
+fn prune_sidebar_images(app: &AppHandle, db: &Connection) {
+    let prune = || -> Result<()> {
+        let dir = sidebar_image_dir(app)?;
+        if !dir.exists() { return Ok(()); }
+        let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        let live: HashSet<String> = {
+            let mut query = tx.prepare("SELECT json_extract(icon, '$.value') FROM sidebar_icon WHERE json_extract(icon, '$.type') = 'image'")?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            if file.to_str().is_some_and(|file| sidebar_image_ext(file).is_some() && !live.contains(file)) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    if let Err(error) = prune() { crate::debug_log!("index", "Sidebar icon cleanup failed: {error}"); }
+}
+
+#[tauri::command]
+pub async fn sidebar_icon_set(app: AppHandle, kind: String, name: String, icon: Option<Value>, upload: Option<String>) -> std::result::Result<(), String> {
+    let dir = sidebar_image_dir(&app).map_err(|error| error.to_string())?;
+    let (send, receive) = mpsc::channel();
+    let index = app.state::<Index>();
+    let cleanup = app.clone();
+    index.run(move |db, _| {
+        let result = save_sidebar_icon(db, &dir, &kind, trim(&name), icon, upload.as_deref());
+        if result.is_ok() { prune_sidebar_images(&cleanup, db); }
+        let changed = result.is_ok();
+        let _ = send.send(result.map_err(|error| error.to_string()));
+        Ok(changed)
+    });
+    tauri::async_runtime::spawn_blocking(move || receive.recv().map_err(|_| crate::i18n::t("error.invalid-request", &[]))?)
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn sidebar_icon_image(app: AppHandle, file: String) -> std::result::Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ext = sidebar_image_ext(&file).ok_or_else(|| crate::i18n::t("sidebar.icon.error.format", &[]))?;
+        let dir = sidebar_image_dir(&app).map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        fs::File::open(dir.join(&file)).and_then(|image| image.take((SIDEBAR_IMAGE_LIMIT + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|error| error.to_string())?;
+        validate_sidebar_image(ext, &bytes).map_err(|key| crate::i18n::t(key, &[]))?;
+        Ok(format!("data:{};base64,{}", sidebar_image_mime(ext).unwrap(), STANDARD.encode(bytes)))
+    }).await.map_err(|error| error.to_string())?
+}
+
 pub fn rename_workspace(db: &Connection, from: &str, to: &str) -> Result<bool> {
     let (from, to) = (trim(from), trim(to));
     if from.is_empty() || to.is_empty() || from.encode_utf16().count() > 40 || to.encode_utf16().count() > 40 { return Ok(false); }
@@ -866,6 +1089,7 @@ pub fn rename_workspace(db: &Connection, from: &str, to: &str) -> Result<bool> {
     tx.execute("UPDATE OR REPLACE workspace_parent SET name = ? WHERE name = ? COLLATE NOCASE", params![to, from])?;
     tx.execute("UPDATE workspace_parent SET parent = ? WHERE parent = ? COLLATE NOCASE", params![to, from])?;
     tx.execute("DELETE FROM workspace_parent WHERE name = parent COLLATE NOCASE", [])?;
+    rename_sidebar_icon(&tx, "workspace", from, to)?;
     tx.commit()?;
     Ok(true)
 }
@@ -881,6 +1105,7 @@ pub fn delete_workspace(db: &Connection, name: &str) -> Result<bool> {
     tx.execute("DELETE FROM workspace_parent WHERE name = ?", [name])?;
     tx.execute("DELETE FROM group_workspace WHERE workspace = ? COLLATE NOCASE", [name])?;
     tx.execute("UPDATE session_org SET space = NULL WHERE space = ? COLLATE NOCASE", [name])?;
+    tx.execute("DELETE FROM sidebar_icon WHERE kind = 'workspace' AND name = ?", [name])?;
     tx.commit()?;
     Ok(true)
 }
@@ -914,6 +1139,7 @@ pub fn rename_group(db: &Connection, ids: &Value, from: &str, to: &str) -> Resul
     if tx.execute("UPDATE OR IGNORE group_workspace SET name = ? WHERE name = ?", params![to, from])? == 0 {
         tx.execute("DELETE FROM group_workspace WHERE name = ?", [from])?;
     }
+    rename_sidebar_icon(&tx, "group", from, to)?;
     tx.commit()?;
     Ok(true)
 }
@@ -932,6 +1158,7 @@ pub fn delete_group(db: &Connection, ids: &Value, group: &str) -> Result<bool> {
         for id in ids.as_array().unwrap() { place.execute(params![id.as_str(), workspace])?; }
     }
     tx.execute("DELETE FROM group_workspace WHERE name = ?", [group])?;
+    tx.execute("DELETE FROM sidebar_icon WHERE kind = 'group' AND name = ?", [group])?;
     tx.commit()?;
     Ok(true)
 }
@@ -1154,6 +1381,7 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
     let started = Instant::now();
     let db = until_free(|| {
         let db = open_index(&file)?;
+        prune_sidebar_images(app, &db);
         publish(app, listed(&db, true)?);
         crate::debug_log!("index", "Cached sidebar ready in {:?}", started.elapsed());
         let mut last = Instant::now();
@@ -1300,13 +1528,21 @@ pub fn workspaces_rename(app: AppHandle, accounts: State<Mutex<crate::accounts::
         let mut a = accounts.lock().unwrap();
         a.rename_mcp_scope("workspace", &from, &to).and_then(|()| crate::accounts::publish(&app, &mut a)).map_err(|e| e.to_string())?;
     }
-    index.run(move |db, _| rename_workspace(db, &from, &to));
+    index.run(move |db, _| {
+        let changed = rename_workspace(db, &from, &to)?;
+        if changed { prune_sidebar_images(&app, db); }
+        Ok(changed)
+    });
     Ok(())
 }
 
 #[tauri::command]
-pub fn workspaces_delete(index: State<Index>, name: String) {
-    index.run(move |db, _| delete_workspace(db, &name));
+pub fn workspaces_delete(app: AppHandle, index: State<Index>, name: String) {
+    index.run(move |db, _| {
+        let changed = delete_workspace(db, &name)?;
+        if changed { prune_sidebar_images(&app, db); }
+        Ok(changed)
+    });
 }
 
 #[tauri::command]
@@ -1315,13 +1551,21 @@ pub fn groups_rename(app: AppHandle, accounts: State<Mutex<crate::accounts::Acco
         let mut a = accounts.lock().unwrap();
         a.rename_mcp_scope("group", &from, &to).and_then(|()| crate::accounts::publish(&app, &mut a)).map_err(|e| e.to_string())?;
     }
-    index.run(move |db, _| rename_group(db, &ids, &from, &to));
+    index.run(move |db, _| {
+        let changed = rename_group(db, &ids, &from, &to)?;
+        if changed { prune_sidebar_images(&app, db); }
+        Ok(changed)
+    });
     Ok(())
 }
 
 #[tauri::command]
-pub fn groups_delete(index: State<Index>, ids: Value, group: String) {
-    index.run(move |db, _| delete_group(db, &ids, &group));
+pub fn groups_delete(app: AppHandle, index: State<Index>, ids: Value, group: String) {
+    index.run(move |db, _| {
+        let changed = delete_group(db, &ids, &group)?;
+        if changed { prune_sidebar_images(&app, db); }
+        Ok(changed)
+    });
 }
 
 #[tauri::command]
@@ -1819,6 +2063,44 @@ mod tests {
 
     // indexer.check.js:210-337: 97 assertions ported.
     #[test]
+    fn sidebar_icon_validation_and_lifecycle() {
+        assert_eq!(validate_sidebar_image("png", &[0; 16]), Err("sidebar.icon.error.format"));
+        assert_eq!(validate_sidebar_image("gif", &vec![0; SIDEBAR_IMAGE_LIMIT + 1]), Err("sidebar.icon.error.size"));
+        assert_eq!(validate_sidebar_image("html", b"<svg/>"), Err("sidebar.icon.error.format"));
+        assert_eq!(validate_sidebar_image("svg", b"<svg-foreign/>"), Err("sidebar.icon.error.format"));
+        assert_eq!(validate_sidebar_image("svg", br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#), Ok(()));
+        let gif = STANDARD.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7").unwrap();
+        assert_eq!(validate_sidebar_image("gif", &gif), Ok(()));
+        assert_eq!(validate_sidebar_image("gif", b"GIF89a"), Err("sidebar.icon.error.format"));
+        assert_eq!(sidebar_image_ext("../other.svg"), None);
+
+        let f = Fixture::new();
+        let dir = f.dir.0.join("sidebar-icons");
+        save_workspace(&f.db, Some("Other"), Some("Deck")).unwrap();
+        save_group(&f.db, &id(1), Some("Deck")).unwrap();
+        let valid = json!({"type": "icon", "value": "folder", "color": "blue"});
+        let invalid = json!({"type": "icon", "value": "<svg/>", "color": "blue"});
+        assert!(save_sidebar_icon(&f.db, &dir, "workspace", "Deck", Some(invalid), None).is_err());
+        save_sidebar_icon(&f.db, &dir, "workspace", "Deck", Some(valid.clone()), None).unwrap();
+        save_sidebar_icon(&f.db, &dir, "group", "Deck", Some(valid.clone()), None).unwrap();
+        let upload = STANDARD.encode(&gif);
+        let image = json!({"type": "image", "value": "gif", "color": "sky"});
+        save_sidebar_icon(&f.db, &dir, "workspace", "Deck", Some(image), Some(&upload)).unwrap();
+        let stored = f.index()["sidebarIcons"]["workspace"]["Deck"].clone();
+        let file = stored["value"].as_str().unwrap();
+        assert_eq!(sidebar_image_ext(file), Some("gif"));
+        assert_eq!(fs::read(dir.join(file)).unwrap(), gif);
+        assert!(rename_workspace(&f.db, "deck", "Deck 2").unwrap());
+        assert_eq!(f.index()["sidebarIcons"]["workspace"]["Deck 2"], stored);
+        assert!(delete_workspace(&f.db, "Deck 2").unwrap());
+        assert_eq!(f.index()["sidebarIcons"]["workspace"], json!({}));
+        assert!(rename_group(&f.db, &json!([id(1)]), "deck", "Deck 2").unwrap());
+        assert_eq!(f.index()["sidebarIcons"]["group"]["Deck 2"], valid);
+        assert!(delete_group(&f.db, &json!([id(1)]), "Deck 2").unwrap());
+        assert_eq!(f.index()["sidebarIcons"]["group"], json!({}));
+    }
+
+    #[test]
     fn model_workspaces_user_conflicts_and_workspace_group_edits() {
         let f = Fixture::new();
         assert_eq!(f.index()["workspaces"], json!({}));
@@ -1843,7 +2125,7 @@ mod tests {
         assert_eq!(f.index()["modelWorkspaces"], 0);
         assert!(save_workspace(&f.db, Some("SUPPORT"), Some("  ")).unwrap());
         assert_eq!(f.index()["workspaces"], json!({"plan": "User"}));
-        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 4);
+        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
         f.write("a", &f.user("alpha", "2026-05-01T00:00:00Z"));
         f.write("b", &f.user("beta", "2026-05-02T00:00:00Z"));
         f.write("c", &f.user("gamma", "2026-05-03T00:00:00Z"));
@@ -2148,7 +2430,7 @@ mod tests {
         let f = Fixture::new();
         f.write(1, &f.user("original", "2026-01-01T00:00:00Z"));
         f.sync(1);
-        assert_eq!(f.index(), json!({"workspaces": {}, "workspaceParents": {}, "modelWorkspaces": 0, "ambiguous": [], "modelJoins": 0,
+        assert_eq!(f.index(), json!({"sidebarIcons": {"workspace": {}, "group": {}}, "workspaces": {}, "workspaceParents": {}, "modelWorkspaces": 0, "ambiguous": [], "modelJoins": 0,
             "sessions": [{"id": id(1), "file": f.file(1), "cwd": f.cwd, "title": "original", "lastAt": "2026-01-01T00:00:00Z",
                 "startedAt": "2026-01-01T00:00:00Z", "turns": 1, "missing": false, "pinned": false, "space": null, "tags": [], "topic": null,
                 "userGroup": null, "noGroup": false, "autoTitle": null, "customTitle": null, "aiTitle": null, "firstPrompt": "original",
@@ -2286,7 +2568,7 @@ mod tests {
         f.db.close().unwrap();
         let db = open_index(file.to_str().unwrap()).unwrap();
         assert!(all(&db, "SELECT id, file FROM sessions", []).unwrap().is_empty());
-        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 4);
+        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
         assert_eq!(all(&db, "SELECT session_id, pinned, space, tags FROM session_org", []).unwrap(),
             vec![json!({"session_id": id(1), "pinned": 1, "space": "Work", "tags": "[\"keep\"]"})]);
         assert_eq!(all(&db, "SELECT session_id, name FROM session_group", []).unwrap(), vec![json!({"session_id": id(1), "name": "Manual"})]);

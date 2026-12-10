@@ -263,6 +263,47 @@
   <p id="archived-empty" class="empty" data-i18n="dialog.archived.empty">No archived chats.</p>
   <ul id="archived-list" class="archived"></ul>
 </dialog>
+<div id="sidebar-icon-picker" class="menu sidebar-icon-picker" popover="auto" role="dialog" aria-labelledby="sidebar-icon-heading">
+  <div class="mdl__head">
+    <div><h3 id="sidebar-icon-heading" data-i18n="sidebar.icon.title">Change icon</h3><p id="sidebar-icon-target"></p></div>
+    <span id="sidebar-icon-current"></span>
+    <button id="sidebar-icon-close" class="btn btn--ghost btn--icon" type="button" aria-label="Close" data-i18n-aria-label="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="sidebar-icon-tabs" role="tablist" aria-labelledby="sidebar-icon-heading">
+    <button id="sidebar-icon-tab-line" class="btn btn--ghost" type="button" role="tab" aria-controls="sidebar-icon-panel-line" aria-selected="true" data-i18n="sidebar.icon.line">Icon</button>
+    <button id="sidebar-icon-tab-emoji" class="btn btn--ghost" type="button" role="tab" aria-controls="sidebar-icon-panel-emoji" aria-selected="false" tabindex="-1" data-i18n="sidebar.icon.emoji">Emoji</button>
+    <button id="sidebar-icon-tab-image" class="btn btn--ghost" type="button" role="tab" aria-controls="sidebar-icon-panel-image" aria-selected="false" tabindex="-1" data-i18n="sidebar.icon.image">Image</button>
+    <button id="sidebar-icon-tab-generate" class="btn btn--ghost" type="button" role="tab" aria-controls="sidebar-icon-panel-generate" aria-selected="false" tabindex="-1" data-i18n="sidebar.icon.generate">Generate</button>
+  </div>
+  <div id="sidebar-icon-panel-line" role="tabpanel" aria-labelledby="sidebar-icon-tab-line">
+    <div id="sidebar-line-choices" class="sidebar-icon-grid"></div>
+    <div id="sidebar-icon-colors">
+      <span data-i18n="sidebar.icon.color">Tile color</span>
+      <div id="sidebar-icon-swatches"></div>
+    </div>
+  </div>
+  <div id="sidebar-icon-panel-emoji" role="tabpanel" aria-labelledby="sidebar-icon-tab-emoji" hidden>
+    <input id="sidebar-emoji-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search emoji" aria-label="Search emoji" data-i18n-placeholder="sidebar.icon.search" data-i18n-aria-label="sidebar.icon.search">
+    <div id="sidebar-emoji-choices" class="sidebar-icon-grid"></div>
+    <p id="sidebar-emoji-empty" class="empty" role="status" data-i18n="sidebar.icon.empty" hidden>No matching emoji.</p>
+  </div>
+  <div id="sidebar-icon-panel-image" role="tabpanel" aria-labelledby="sidebar-icon-tab-image" hidden>
+    <label for="sidebar-image-file" data-i18n="sidebar.icon.file">PNG, JPG, WebP, SVG or GIF, up to 2 MB</label>
+    <input id="sidebar-image-file" type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.gif" aria-describedby="sidebar-image-status">
+    <p id="sidebar-image-status" class="sidebar-icon-status" role="status"></p>
+    <div id="sidebar-image-preview" hidden>
+      <span id="sidebar-image-sample"></span><span id="sidebar-image-name"></span>
+      <button id="sidebar-image-apply" class="btn btn--accent" type="button" data-i18n="common.apply">Apply</button>
+    </div>
+  </div>
+  <div id="sidebar-icon-panel-generate" role="tabpanel" aria-labelledby="sidebar-icon-tab-generate" hidden>
+    <button id="sidebar-icon-generate" class="btn" type="button" data-i18n="sidebar.icon.suggest">Suggest icons</button>
+    <p id="sidebar-generate-status" class="sidebar-icon-status" role="status"></p>
+    <ul id="sidebar-icon-suggestions"></ul>
+  </div>
+  <p id="sidebar-icon-status" class="sidebar-icon-status" role="status"></p>
+  <button id="sidebar-icon-reset" class="btn btn--ghost" type="button" data-i18n="sidebar.icon.reset" hidden>Reset icon</button>
+</div>
 <div id="menu" class="menu" popover="auto" role="menu" aria-label="Options" data-i18n-aria-label="menu.label"></div>
 <dialog id="account-dialog" class="mdl" aria-labelledby="account-title">
   <form id="account-form">

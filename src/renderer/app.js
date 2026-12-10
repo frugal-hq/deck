@@ -5173,6 +5173,16 @@ new ResizeObserver(() => {
 
 const shortDate = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short' });
 const openGroups = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem('openGroups'));
+  if (Array.isArray(saved)) for (const key of saved) if (typeof key === 'string') openGroups.add(key);
+} catch {}
+
+function saveOpenGroups() {
+  try {
+    localStorage.setItem('openGroups', JSON.stringify([...openGroups]));
+  } catch {}
+}
 let chatsById = new Map();
 let restored = false;
 let restoring = false;
@@ -5228,6 +5238,310 @@ async function restoreChats(index) {
 }
 let drawnSignature = '';
 let currentIndex;
+const sidebarColors = { amber: 80, rose: 20, violet: 302, blue: 250, teal: 185, green: 145, sky: 220 };
+const sidebarIconNames = [
+  'folder', 'workspace', 'topic', 'terminal', 'file', 'chat', 'tasks', 'tools', 'palette',
+  'sparkle', 'activity', 'bug', 'plug', 'puzzle', 'shield', 'lock', 'pin', 'bell', 'edit',
+  'clock', 'cpu', 'link', 'attach', 'inbox',
+];
+const sidebarEmoji = {
+  '🚀': 'rocket', '🧭': 'compass', '🌱': 'seedling', '⚡': 'lightning', '🌙': 'moon', '⭐': 'star', '🔥': 'fire', '✨': 'sparkle',
+  '🪐': 'planet', '🛰️': 'satellite', '💡': 'light', '🛠️': 'tools', '🔧': 'wrench', '🔬': 'microscope', '💻': 'laptop', '⌨️': 'keyboard',
+  '📁': 'folder', '📚': 'books', '📝': 'memo', '📌': 'pin', '📎': 'attach', '📦': 'box', '📊': 'chart', '🎯': 'target',
+  '🎨': 'palette', '🎬': 'film', '🧩': 'puzzle', '🤖': 'robot', '🛡️': 'shield', '🔑': 'key', '💎': 'gem', '🏷️': 'tag',
+  '🌍': 'earth', '🌊': 'wave', '⛰️': 'mountain', '☁️': 'cloud', '🍃': 'leaf', '🌵': 'cactus', '🐙': 'octopus', '🦊': 'fox',
+};
+const sidebarImageTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml', gif: 'image/gif' };
+const sidebarImages = new Map();
+const iconPicker = $('sidebar-icon-picker');
+const iconTabs = [...iconPicker.querySelectorAll('[role="tab"]')];
+let iconTarget;
+
+function sidebarIcon(target) {
+  const icons = currentIndex?.sidebarIcons?.[target.kind] ?? {};
+  return Object.entries(icons).find(([name]) => name.toLowerCase() === target.name.toLowerCase())?.[1];
+}
+
+function sidebarColor(target) {
+  const colors = Object.keys(sidebarColors);
+  let hash = 0;
+  for (const letter of target.name.toLowerCase()) hash = (Math.imul(hash, 31) + letter.codePointAt(0)) >>> 0;
+  return colors[hash % colors.length];
+}
+
+function sidebarMark(target, custom, imageUrl) {
+  const tile = target.kind === 'workspace';
+  const mark = node('span', tile ? 'sidebar-mark sidebar-mark--tile' : 'sidebar-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  if (tile) mark.style.setProperty('--tile-hue', sidebarColors[custom?.color] ?? sidebarColors[sidebarColor(target)]);
+  const fallback = custom?.type === 'icon' && sidebarIconNames.includes(custom.value) ? custom.value : target.fallback;
+  mark.append(custom?.type === 'emoji' ? node('span', 'sidebar-mark__emoji', custom.value) : icon(fallback));
+  if (custom?.type === 'image') {
+    if (imageUrl) {
+      const img = Object.assign(node('img'), { src: imageUrl, alt: '' });
+      mark.replaceChildren(img);
+    } else {
+      if (!sidebarImages.has(custom.value)) {
+        const request = window.__TAURI__.core.invoke('sidebar_icon_image', { file: custom.value }).catch((error) => {
+          sidebarImages.delete(custom.value);
+          deck.debugLog('ui', `sidebar icon image failed: ${error}`);
+        });
+        sidebarImages.set(custom.value, request);
+      }
+      sidebarImages.get(custom.value).then(async (url) => {
+        if (!url) return;
+        const img = Object.assign(node('img'), { src: url, alt: '' });
+        if (await img.decode().then(() => true, () => false)) mark.replaceChildren(img);
+      });
+    }
+  }
+  return mark;
+}
+
+const sidebarRow = (key) => $('groups').querySelector(`.ws[data-tree-key="${CSS.escape(key)}"] > summary`);
+const iconRowKey = (target) => target.kind === 'workspace' ? spaceKey(target.name) : target.name;
+const iconLabel = (type, value) => t(`sidebar.icon.label.${type === 'emoji' ? sidebarEmoji[value] : value}`);
+
+function sidebarIconMenu(target, summary) {
+  return [{ label: t('sidebar.icon.change'), icon: 'palette', run: () => openIconPicker(target, summary) }];
+}
+
+function selectIconTab(tab) {
+  for (const option of iconTabs) {
+    const selected = option === tab;
+    option.setAttribute('aria-selected', String(selected));
+    option.tabIndex = selected ? 0 : -1;
+    $(option.getAttribute('aria-controls')).hidden = !selected;
+  }
+  placeIconPicker();
+}
+
+function placeIconPicker() {
+  if (!iconPicker.matches(':popover-open') || !iconTarget) return;
+  const row = sidebarRow(iconRowKey(iconTarget));
+  const side = row?.closest('.side')?.getBoundingClientRect();
+  const margin = 8;
+  iconPicker.style.left = `${Math.max(margin, Math.min((side?.right ?? 0) + margin, innerWidth - iconPicker.offsetWidth - margin))}px`;
+  iconPicker.style.top = `${Math.max(margin, Math.min(row?.getBoundingClientRect().top ?? margin, innerHeight - iconPicker.offsetHeight - margin))}px`;
+}
+
+function iconChoice(target, type, value, color, selected) {
+  const button = Object.assign(node('button', 'btn btn--ghost btn--icon'), { type: 'button' });
+  const label = iconLabel(type, value);
+  button.setAttribute('aria-label', label);
+  button.dataset.tip = label;
+  if (selected === undefined) {
+    button.append(sidebarMark(target, { type, value, color }));
+  } else {
+    button.setAttribute('aria-pressed', String(selected));
+    button.append(type === 'emoji' ? node('span', 'sidebar-mark__emoji', value) : icon(value));
+  }
+  button.onclick = () => savePickedIcon(target, { type, value, color });
+  return button;
+}
+
+function drawIconChoices(target) {
+  $('sidebar-icon-current').replaceChildren(sidebarMark(target, target.custom));
+  $('sidebar-icon-reset').hidden = !target.custom;
+  const color = target.custom?.color ?? sidebarColor(target);
+  // Line choices use the same marks as groups. Workspace tiles preview the current swatch above.
+  const lineChoices = sidebarIconNames.map((value) =>
+    iconChoice(target, 'icon', value, color, target.custom?.type === 'icon' && target.custom.value === value));
+  $('sidebar-line-choices').replaceChildren(...lineChoices);
+  $('sidebar-icon-colors').hidden = target.kind !== 'workspace';
+  $('sidebar-icon-swatches').replaceChildren(...Object.entries(sidebarColors).map(([value, hue]) => {
+    const button = Object.assign(node('button', 'btn btn--ghost btn--icon sidebar-swatch'), { type: 'button' });
+    button.dataset.tip = iconLabel('color', value);
+    button.setAttribute('aria-label', button.dataset.tip);
+    button.setAttribute('aria-pressed', String(value === color));
+    button.style.setProperty('--tile-hue', hue);
+    button.onclick = () => savePickedIcon(target, { ...(target.custom ?? { type: 'icon', value: target.fallback }), color: value }, null, false);
+    return button;
+  }));
+  drawEmojiChoices(target);
+}
+
+function drawEmojiChoices(target) {
+  const normalize = (text) => text.toLocaleLowerCase(currentLanguage()).normalize('NFD').replace(/\p{M}/gu, '');
+  const query = normalize($('sidebar-emoji-search').value.trim());
+  const items = Object.entries(sidebarEmoji).filter(([emoji, key]) =>
+    emoji.includes(query) || key.includes(query) || normalize(iconLabel('emoji', emoji)).includes(query));
+  const color = target.custom?.color ?? sidebarColor(target);
+  $('sidebar-emoji-choices').replaceChildren(...items.map(([emoji]) =>
+    iconChoice(target, 'emoji', emoji, color, target.custom?.type === 'emoji' && target.custom.value === emoji)));
+  $('sidebar-emoji-empty').hidden = items.length > 0;
+}
+
+function iconStatus(key, values, error = false, id = 'sidebar-icon-status') {
+  const status = $(id);
+  status.textContent = key ? t(key, values) : '';
+  status.classList.toggle('sidebar-icon-error', error);
+  placeIconPicker();
+}
+
+async function savePickedIcon(target, icon, upload = null, close = true) {
+  if (iconTarget !== target || target.saving) return;
+  target.saving = true;
+  iconStatus('sidebar.icon.saving');
+  try {
+    await window.__TAURI__.core.invoke('sidebar_icon_set', { kind: target.kind, name: target.name, icon, upload });
+    if (iconTarget !== target) return;
+    if (close) {
+      iconPicker.hidePopover();
+      sidebarRow(iconRowKey(target))?.querySelector('button:last-child')?.focus({ preventScroll: true });
+    } else {
+      target.custom = icon;
+      drawIconChoices(target);
+      $('sidebar-icon-swatches').querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      iconStatus();
+    }
+  } catch (error) {
+    if (iconTarget === target) iconStatus('sidebar.icon.error.save', { error }, true);
+  } finally {
+    target.saving = false;
+  }
+}
+
+function openIconPicker(target, summary) {
+  iconTarget = { ...target, custom: sidebarIcon(target) };
+  $('sidebar-icon-target').textContent = target.label;
+  $('sidebar-emoji-search').value = '';
+  $('sidebar-image-file').value = '';
+  $('sidebar-image-file').removeAttribute('aria-invalid');
+  $('sidebar-image-preview').hidden = true;
+  $('sidebar-icon-suggestions').replaceChildren();
+  $('sidebar-icon-generate').disabled = false;
+  $('sidebar-icon-generate').removeAttribute('aria-busy');
+  iconStatus();
+  iconStatus(null, null, false, 'sidebar-image-status');
+  iconStatus(null, null, false, 'sidebar-generate-status');
+  drawIconChoices(iconTarget);
+  selectIconTab(iconTabs[0]);
+  iconPicker.showPopover({ source: summary.querySelector('button:last-child') });
+  placeIconPicker();
+  iconTabs[0].focus({ preventScroll: true });
+}
+
+for (const tab of iconTabs) tab.onclick = () => selectIconTab(tab);
+iconPicker.querySelector('[role="tablist"]').onkeydown = (event) => {
+  const index = iconTabs.indexOf(event.target);
+  if (index < 0 || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? iconTabs.length - 1
+    : (index + iconTabs.length + (event.key === 'ArrowRight' ? 1 : -1)) % iconTabs.length;
+  selectIconTab(iconTabs[next]);
+  iconTabs[next].focus();
+};
+iconPicker.addEventListener('beforetoggle', (event) => {
+  if (event.newState === 'closed') iconTarget = undefined;
+});
+iconPicker.onkeydown = (event) => {
+  if (event.key !== 'Escape' || !iconTarget) return;
+  event.preventDefault();
+  const key = iconRowKey(iconTarget);
+  iconPicker.hidePopover();
+  sidebarRow(key)?.querySelector('button:last-child')?.focus({ preventScroll: true });
+};
+$('sidebar-icon-close').onclick = () => {
+  const key = iconRowKey(iconTarget);
+  iconPicker.hidePopover();
+  sidebarRow(key)?.querySelector('button:last-child')?.focus({ preventScroll: true });
+};
+$('sidebar-icon-reset').onclick = () => savePickedIcon(iconTarget, null);
+$('sidebar-emoji-search').oninput = () => {
+  drawEmojiChoices(iconTarget);
+  placeIconPicker();
+};
+window.addEventListener('resize', placeIconPicker);
+
+$('sidebar-image-file').onchange = async (event) => {
+  const target = iconTarget;
+  const input = event.target;
+  const file = input.files[0];
+  $('sidebar-image-preview').hidden = true;
+  input.removeAttribute('aria-invalid');
+  iconStatus(null, null, false, 'sidebar-image-status');
+  if (!file) return;
+  const ext = file.name.split('.').pop()?.toLowerCase();
+  const stillCurrent = () => iconTarget === target && input.files[0] === file;
+  try {
+    if (!Object.hasOwn(sidebarImageTypes, ext)) throw 'sidebar.icon.error.format';
+    if (file.size > 2 * 1024 * 1024) throw 'sidebar.icon.error.size';
+    let content = file;
+    if (ext === 'svg') {
+      const root = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement;
+      if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' || root.querySelector('parsererror')) throw 'sidebar.icon.error.format';
+      content = new XMLSerializer().serializeToString(root);
+    } else {
+      const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      const header = String.fromCharCode(...bytes);
+      const valid = ext === 'png' ? header.slice(0, 8) === String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10)
+        : ext === 'gif' ? header.startsWith('GIF87a') || header.startsWith('GIF89a')
+        : ext === 'webp' ? header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP'
+        : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+      if (!valid) throw 'sidebar.icon.error.format';
+    }
+    const blob = new Blob([content], { type: sidebarImageTypes[ext] });
+    if (blob.size > 2 * 1024 * 1024) throw 'sidebar.icon.error.size';
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject('sidebar.icon.error.decode');
+      reader.readAsDataURL(blob);
+    });
+    const image = Object.assign(new Image(), { src: url });
+    await image.decode().catch(() => { throw 'sidebar.icon.error.decode'; });
+    if (!stillCurrent()) return;
+    const picked = () => ({ type: 'image', value: ext, color: target.custom?.color ?? sidebarColor(target) });
+    $('sidebar-image-sample').replaceChildren(sidebarMark(target, picked(), url));
+    $('sidebar-image-name').textContent = file.name;
+    $('sidebar-image-apply').onclick = () => savePickedIcon(target, picked(), url.slice(url.indexOf(',') + 1));
+    $('sidebar-image-preview').hidden = false;
+  } catch (error) {
+    if (!stillCurrent()) return;
+    input.setAttribute('aria-invalid', 'true');
+    iconStatus(typeof error === 'string' ? error : 'sidebar.icon.error.decode', {}, true, 'sidebar-image-status');
+  }
+  placeIconPicker();
+};
+
+$('sidebar-icon-generate').onclick = async (event) => {
+  const target = iconTarget;
+  if (!summaries.enabled()) {
+    iconStatus('sidebar.icon.error.disabled', {}, true, 'sidebar-generate-status');
+    return;
+  }
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  const list = $('sidebar-icon-suggestions');
+  list.replaceChildren();
+  iconStatus('sidebar.icon.generating', {}, false, 'sidebar-generate-status');
+  const context = target.chats().slice(0, 20).map((chat) => ({
+    title: chat.title?.slice(0, 160),
+    summary: [chat.autoTitle, chat.aiTitle].find((value) => value && value !== chat.title)?.slice(0, 160),
+  }));
+  try {
+    const text = JSON.stringify({ [target.kind]: target.label, chats: context });
+    const suggestions = await window.__TAURI__.core.invoke('sidebar_icon_generate', { text });
+    if (iconTarget !== target) return;
+    list.replaceChildren(...suggestions.map(({ icon: glyph, emoji, color }) => {
+      const pair = node('li', 'sidebar-icon-suggestion');
+      pair.append(iconChoice(target, 'icon', glyph, color), iconChoice(target, 'emoji', emoji, color));
+      return pair;
+    }));
+    iconStatus(null, null, false, 'sidebar-generate-status');
+    if (document.activeElement === document.body && !$('sidebar-icon-panel-generate').hidden) list.querySelector('button')?.focus();
+  } catch (error) {
+    if (iconTarget === target) iconStatus('sidebar.icon.error.generate', { error }, true, 'sidebar-generate-status');
+  } finally {
+    if (iconTarget === target) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+};
+
 const sidebarDays = () => ['7', '30', '90', '0'].find((days) => days === localStorage.getItem('sidebarDays')) ?? '0';
 const NO_TOPIC = 'No topic';
 let sessionView = localStorage.getItem('sessionView') === 'topics' ? 'topics' : 'folders';
@@ -5549,7 +5863,7 @@ function limitedChats(key, chats) {
   return [...(all ? chats : chats.slice(0, limit)).map((chat) => chatElement(chat)), more];
 }
 
-function newChatButton(chats, group, label) {
+function newChatButton(label, start) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn--icon group__new';
@@ -5559,7 +5873,8 @@ function newChatButton(chats, group, label) {
   button.setAttribute('aria-label', text);
   button.onclick = (event) => {
     event.preventDefault();
-    startChat(chats[0].cwd, group);
+    button.closest('details').open = true;
+    start();
   };
   return button;
 }
@@ -5589,7 +5904,10 @@ function addMenu(summary, label, items) {
 }
 
 function renameOpenKey(from, to) {
-  if (openGroups.delete(from)) openGroups.add(to);
+  if (openGroups.delete(from)) {
+    openGroups.add(to);
+    saveOpenGroups();
+  }
 }
 
 // The folder of a workspace's most recent chat, nested workspaces included.
@@ -5682,29 +6000,37 @@ function chatList(elements, className = 'chats') {
   return list;
 }
 
-function treeSummary(iconName, label, count) {
+function treeSummary(mark, label, count) {
   const summary = node('summary', 'row');
   const chevron = icon('chevron');
   chevron.classList.add('icon--sm', 'chev');
-  summary.append(chevron, icon(iconName), node('span', 'row__t', label), node('span', 'count', count));
+  summary.append(chevron, mark, node('span', 'row__t', label), node('span', 'count', count));
   return summary;
 }
 
 function treeElement(key, className) {
   const element = node('details', className);
   element.open = openGroups.has(key);
-  element.ontoggle = () => (element.open ? openGroups.add(key) : openGroups.delete(key));
+  element.dataset.treeKey = key;
+  element.ontoggle = () => {
+    if (!element.isConnected || element.open === openGroups.has(key)) return;
+    if (element.open) openGroups.add(key);
+    else openGroups.delete(key);
+    saveOpenGroups();
+  };
   return element;
 }
 
 function groupElement(key, chats, byTopic) {
   const group = treeElement(key, key === NO_TOPIC ? 'ws ws--none' : 'ws');
   const label = byTopic ? groupLabel(key) : folderName(key);
-  const summary = treeSummary(key === NO_TOPIC ? 'inbox' : byTopic ? 'topic' : 'folder', label, chats.length);
+  const fallback = key === NO_TOPIC ? 'inbox' : byTopic ? 'topic' : 'folder';
+  const target = { kind: 'group', name: key, label, fallback, chats: () => chats };
+  const summary = treeSummary(sidebarMark(target, key === NO_TOPIC ? null : sidebarIcon(target)), label, chats.length);
   summary.dataset.tip = byTopic ? label : key;
   if (key !== NO_TOPIC) {
-    summary.append(newChatButton(chats, byTopic ? key : undefined, label));
-    addMenu(summary, label, () => groupMenu(key, label, byTopic));
+    summary.append(newChatButton(label, () => startChat(chats[0].cwd, byTopic ? key : undefined)));
+    addMenu(summary, label, () => [...sidebarIconMenu(target, summary), ...groupMenu(key, label, byTopic)]);
   }
   group.append(summary, foldLine(group), chatList(limitedChats(key, chats)));
   configureGroupDrag(summary, group, key);
@@ -5715,11 +6041,17 @@ function workspaceElement(workspace, byTopic) {
   const key = spaceKey(workspace.name);
   const group = treeElement(key, 'ws ws--workspace');
   group.dataset.workspace = workspace.name;
-  const nested = workspace.spaces.length > 0;
-  const summary = treeSummary(nested ? 'workspace' : 'topic', workspace.name, workspaceCount(workspace));
-  if (nested) summary.querySelector('.chev + .icon').classList.add('is-group');
-  summary.dataset.tip = workspace.name;
-  addMenu(summary, workspace.name, () => workspaceMenu(workspace.name));
+  const { name } = workspace;
+  const target = {
+    kind: 'workspace', name, label: name, fallback: 'workspace',
+    chats: () => [...chatsById.values()].filter((chat) => withinSpace(
+      chat.space ?? currentIndex.workspaces?.[byTopic ? chat.topic ?? NO_TOPIC : chat.cwd], name, currentIndex,
+    )),
+  };
+  const summary = treeSummary(sidebarMark(target, sidebarIcon(target)), name, workspaceCount(workspace));
+  summary.dataset.tip = name;
+  summary.append(newChatButton(name, async () => startChat(target.chats()[0]?.cwd ?? spaceFolder(name) ?? await deck.defaultFolder(), undefined, name)));
+  addMenu(summary, name, () => [...sidebarIconMenu(target, summary), ...workspaceMenu(name)]);
   group.append(
     summary,
     foldLine(group),
@@ -5831,6 +6163,11 @@ function renderSessions(index) {
   const first = index.cached && !currentIndex?.cached;
   const started = first ? performance.now() : null;
   currentIndex = index;
+  if (sidebarImages.size) {
+    const files = new Set(Object.values(index.sidebarIcons ?? {}).flatMap((icons) =>
+      Object.values(icons).filter((icon) => icon.type === 'image').map((icon) => icon.value)));
+    for (const file of sidebarImages.keys()) if (!files.has(file)) sidebarImages.delete(file);
+  }
   for (const chat of chats.values()) {
     const session = chat.linkFrom && index.sessions.find((s) => s.id === chat.id);
     if (!session) continue;
@@ -5855,7 +6192,7 @@ function renderSessions(index) {
   drawIndexStatus(index);
 
   // Transcripts change every second during a turn; rebuilding only when the list changes keeps focus and scroll.
-  const signature = `${sessionView}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${new Date(s.lastAt).toDateString()}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
+  const signature = `${sessionView}\n${index.modelJoins}\n${index.modelWorkspaces}\n${JSON.stringify(index.workspaces ?? {})}\n${JSON.stringify(index.workspaceParents ?? {})}\n${JSON.stringify(index.sidebarIcons ?? {})}\n${index.ambiguous.length}\n${index.sessions.map((s) => `${s.id}\n${s.chatId}\n${s.title}\n${s.cwd}\n${new Date(s.lastAt).toDateString()}\n${s.pinned}\n${s.deck}\n${s.space}\n${s.tags}\n${s.topic}\n${s.userGroup ?? ''}`).join('\n')}`;
   if (signature === drawnSignature) {
     updateExternalCount();
     return;
@@ -5887,10 +6224,15 @@ function renderSessions(index) {
   const groups = filteredWorkspace ? selected?.groups ?? [] : tree.groups;
   orderGroups(tree);
   const focused = document.activeElement?.dataset?.session;
+  const focusedRow = document.activeElement?.closest('.ws > summary');
+  const focusedButton = focusedRow && [...focusedRow.querySelectorAll('button')].indexOf(document.activeElement);
   const list = $('groups');
   list.replaceChildren(
     ...(pinned.length ? [pinnedElement(pinned)] : []),
-    ...branchElements(spaces, groups, byTopic),
+    ...(filteredWorkspace ? branchElements(spaces, groups, byTopic) : [
+      ...(spaces.length ? [node('h2', 'sidebar-section-title', t('sidebar.workspaces')), ...branchElements(spaces, [], byTopic)] : []),
+      ...(groups.length ? [node('h2', 'sidebar-section-title', t('sidebar.groups')), ...branchElements([], groups, byTopic)] : []),
+    ]),
     ...(selected ? [chatList(limitedChats(spaceKey(selected.name), selected.chats), 'chats chats--flat')] : []),
   );
   // Only a change of view fades: the list also rebuilds while transcripts update.
@@ -5902,7 +6244,11 @@ function renderSessions(index) {
     list.classList.add('fade-in');
   }
   markActiveSession();
-  if (focused) $('groups').querySelector(`[data-session="${focused}"]`)?.focus();
+  if (focused) list.querySelector(`[data-session="${focused}"]`)?.focus();
+  if (focusedRow) {
+    const row = sidebarRow(focusedRow.parentElement.dataset.treeKey);
+    (row?.querySelectorAll('button')[focusedButton] ?? row)?.focus({ preventScroll: true });
+  }
   render();
   updateExternalCount();
   if (first) deck.debugLog('index', `Cached sidebar rendered ${index.sessions.length} sessions in ${Math.round(performance.now() - started)} ms`);

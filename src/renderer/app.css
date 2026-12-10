@@ -130,8 +130,17 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .side .count { margin-inline-start: auto; color: var(--color-muted); font-size: var(--text-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .ws > summary .chev { color: var(--color-muted); transition: rotate var(--dur-short) var(--ease-out); }
 .ws[open] > summary .chev { rotate: 90deg; }
-.ws > summary .icon:not(.chev) { color: var(--color-ink-2); }
-.ws > summary .icon.is-group { color: var(--color-accent); }
+.sidebar-section-title { margin: var(--space-xs) var(--space-xs) var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); font-weight: 500; }
+.sidebar-section-title:first-child { margin-block-start: 0; }
+.side .ws--workspace > summary { color: var(--color-ink); font-weight: 500; }
+.sidebar-mark { display: inline-grid; flex: none; place-items: center; width: var(--icon-sm); height: var(--icon-sm); color: var(--color-muted); }
+.sidebar-mark > .icon { width: 100%; height: 100%; }
+.sidebar-mark--tile { width: var(--icon-lg); height: var(--icon-lg); overflow: hidden; border-radius: var(--radius-sm); background: oklch(var(--sidebar-tile-bg) var(--tile-hue)); color: oklch(var(--sidebar-tile-ink) var(--tile-hue)); }
+.sidebar-mark--tile > .icon { width: 14px; height: 14px; }
+.sidebar-mark img { width: 100%; height: 100%; object-fit: cover; }
+.sidebar-mark__emoji { font-size: var(--icon); line-height: 1; }
+.sidebar-mark:not(.sidebar-mark--tile) :is(.sidebar-mark__emoji, img) { filter: grayscale(1); opacity: 0.78; }
+.sidebar-mark:not(.sidebar-mark--tile) .sidebar-mark__emoji { font-size: var(--icon-sm); }
 .ws[open] > summary { color: var(--color-ink); font-weight: 500; }
 .side .ws--none > summary { color: var(--color-muted); font-style: italic; }
 .chats { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3xs); margin: var(--space-3xs) 0 var(--space-xs) calc(var(--space-xs) + var(--icon-sm) / 2); padding: 0 0 0 var(--space-xs); border-inline-start: var(--rule-hair) solid var(--color-rule); list-style: none; }
@@ -723,6 +732,32 @@ option:not(:has(.opt__meta))::checkmark { margin-inline-start: auto; }
 /* Menus and popovers: the Settings preview's menu. A floating surface, rows like options, a hair rule between groups. */
 .menu { position: fixed; inset: auto; min-width: 12rem; max-height: 16rem; margin: 0; padding: var(--space-2xs); overflow-y: auto; border: 0; border-radius: var(--radius-card); background: var(--color-control-2); box-shadow: var(--shadow-float); color: var(--color-ink); scrollbar-width: thin; }
 .menu:popover-open { display: grid; }
+.sidebar-icon-picker { width: min(22rem, calc(100vw - 16px)); min-width: 0; max-height: calc(100dvh - 16px); padding: var(--space-sm); }
+.sidebar-icon-picker:popover-open { display: grid; align-items: start; gap: var(--space-xs); }
+.sidebar-icon-picker .mdl__head { align-items: center; }
+.sidebar-icon-picker .mdl__head h3, .sidebar-icon-picker .mdl__head p { overflow-wrap: anywhere; }
+.sidebar-icon-tabs, #sidebar-icon-swatches { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.sidebar-icon-tabs [aria-selected="true"] { background: var(--color-control); color: var(--color-ink); }
+.sidebar-icon-picker [role="tabpanel"]:not([hidden]) { display: grid; gap: var(--space-xs); }
+.sidebar-icon-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--size-row)); gap: var(--space-3xs); }
+.sidebar-icon-grid .btn, .sidebar-icon-suggestion .btn { width: var(--size-row); height: var(--size-row); }
+#sidebar-icon-colors { color: var(--color-muted); font-size: var(--text-xs); }
+#sidebar-icon-swatches { margin-block-start: var(--space-2xs); }
+.sidebar-swatch::before { content: ''; width: var(--icon); height: var(--icon); border-radius: 50%; background: oklch(var(--sidebar-swatch) var(--tile-hue)); }
+#sidebar-emoji-search { width: 100%; min-height: var(--size-control-sm); padding-inline: var(--space-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: var(--color-paper-3); box-shadow: var(--shadow-inset); }
+#sidebar-emoji-search:hover { border-color: var(--color-rule-2); }
+#sidebar-emoji-search:focus-visible { border-color: var(--color-accent); box-shadow: var(--shadow-ring); outline: none; }
+#sidebar-icon-picker :is(.sidebar-icon-status, label) { margin: 0; font-size: var(--text-xs); overflow-wrap: anywhere; }
+.sidebar-icon-status:empty, #sidebar-icon-suggestions:empty { display: none; }
+.sidebar-icon-error { color: var(--color-bad); }
+#sidebar-image-file { max-width: 100%; color: var(--color-ink-2); font-size: var(--text-xs); }
+#sidebar-image-file::file-selector-button { min-height: var(--size-control-sm); margin-inline-end: var(--space-xs); padding-inline: var(--space-sm); border: 0; border-radius: var(--radius-pill); background: var(--color-control); color: var(--color-ink); cursor: pointer; }
+#sidebar-image-file:hover::file-selector-button { filter: brightness(1.14); }
+#sidebar-image-preview:not([hidden]), .sidebar-icon-suggestion { display: flex; align-items: center; gap: var(--space-xs); }
+#sidebar-image-name { flex: 1; overflow-wrap: anywhere; }
+#sidebar-icon-suggestions { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.sidebar-icon-suggestion { gap: 0; padding: var(--space-3xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); }
+.sidebar-icon-picker :is(#sidebar-icon-reset, #sidebar-icon-generate) { justify-self: start; }
 .menu__item { display: flex; align-items: center; gap: var(--space-sm); width: 100%; min-height: var(--size-row); padding-inline: var(--space-sm); overflow: hidden; border: 0; border-radius: var(--radius-pill); background: none; color: inherit; font-size: var(--text-sm); line-height: 1.2; text-align: start; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
 .menu__item:hover:not(:disabled), .menu__item:focus-visible { background: var(--color-highlight); outline: none; }
 .menu__item[aria-selected="true"] { background: var(--color-accent-soft); }
