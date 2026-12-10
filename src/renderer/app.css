@@ -1485,3 +1485,40 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .fail__orig:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 .example { display: grid; gap: var(--space-2xs); margin-block-start: var(--space-xs); padding: var(--space-xs) var(--space-md); border-radius: var(--radius-card); background: var(--color-paper-2); }
 .example .act, .example .act:hover { background: none; cursor: default; }
+
+/* The chat popover (the preview's chat-pop): the MCP servers or plugins on in a chat, and what the chat's own rules change. */
+.chat-pop { width: min(var(--popover-width), calc(100vw - var(--space-md))); max-height: calc(100dvh - var(--space-md)); font-size: var(--text-sm); }
+.pop-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); min-height: var(--size-control); padding: var(--space-2xs) var(--space-xs); }
+.pop-head h3 { font-size: var(--text-sm); }
+.menu .scope-chip { min-height: var(--size-control-xs); width: auto; padding-inline: var(--space-xs); background: var(--color-control); color: var(--color-ink-2); font-size: var(--text-xs); }
+.menu .scope-chip--own { background: var(--color-accent-soft); color: var(--color-accent); }
+.chat-pop .row__hint { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
+.pop-hint { padding: 0 var(--space-xs) var(--space-xs); }
+.chat-pop hr { margin: var(--space-2xs) 0; border: 0; border-block-start: var(--rule-hair) solid var(--color-rule); }
+.chat-pop .badge { padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); font-size: var(--text-xs); font-weight: 500; }
+.chat-pop .badge--muted { background: var(--color-control); color: var(--color-muted); }
+.pop-row .badge { flex: none; white-space: nowrap; }
+.pop-row__text { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
+.pop-row__name { flex: none; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-row__text .dot { min-width: 0; }
+.pop-row__text .dot span { overflow: hidden; text-overflow: ellipsis; }
+.pop-row__ctl { display: flex; align-items: center; gap: var(--space-xs); }
+.pop-state .dot { white-space: normal; }
+.menu .inline { display: inline-flex; justify-content: center; width: auto; min-height: var(--size-control-xs); padding-inline: var(--space-xs); font-size: var(--text-xs); }
+.pop-foot { display: flex; flex-wrap: wrap; gap: var(--space-2xs); padding: var(--space-2xs) var(--space-xs); }
+.pop-foot #chat-manage { margin-inline-start: auto; }
+.foot [data-chat][aria-expanded="true"] { background: var(--color-control); color: var(--color-accent); }
+.chat-pop .search { position: relative; }
+.chat-pop .search .icon { position: absolute; inset-block-start: 50%; inset-inline-start: var(--space-sm); translate: 0 -50%; color: var(--color-muted); pointer-events: none; }
+.chat-pop .search input { width: 100%; min-height: var(--size-control-sm); padding-inline: calc(var(--space-sm) + var(--icon) + var(--space-xs)) var(--space-xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: var(--color-paper-3); box-shadow: var(--shadow-inset); transition: border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out); }
+.chat-pop .search input::placeholder { color: var(--color-muted); }
+.chat-pop .search input::-webkit-search-cancel-button { appearance: none; }
+.chat-pop .search input:hover { border-color: var(--color-rule-2); }
+.chat-pop .search input:focus { border-color: var(--color-accent); box-shadow: var(--shadow-ring); outline: none; }
+.chat-pop .search:focus-within > .icon { color: var(--color-accent); }
+.chat-pop .catalog-search { margin: var(--space-2xs) var(--space-xs) var(--space-xs); }
+/* The handoff box's row for the chat's own rules. */
+.handoff .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2xs) var(--space-lg); padding: var(--space-sm) 0; border-radius: 0; border-block: var(--rule-hair) solid var(--color-rule); }
+.handoff .row__label { color: var(--color-ink); }
+.handoff .row__hint { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
+.handoff .row__ctl { display: flex; align-items: center; justify-content: end; gap: var(--space-xs); }

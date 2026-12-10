@@ -19,6 +19,7 @@ mod os;
 mod procs;
 mod rec_windows;
 mod recorder;
+mod rules;
 mod snap;
 mod statusline;
 mod summary;

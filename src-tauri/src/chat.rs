@@ -135,6 +135,9 @@ pub struct ContinueOptions {
     bypass: Value,
     #[serde(default)]
     admin: Value,
+    // false: the new chat starts without the chain's own rules.
+    #[serde(default)]
+    rules: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -405,7 +408,7 @@ fn chat_plugin_dirs(accounts: &Accounts, account: &Value, states: &Value, picked
 
 // main.js launchChat. The place is the session whose chat sets the group and workspace, the source chat's for a handoff.
 #[allow(clippy::too_many_arguments)]
-fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u16), resume: bool, group: &Value, space: &Value, account: &Value, prompt: Option<&str>, bypass: bool, admin: bool, output: Channel<Value>) -> Value {
+fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u16), resume: bool, group: &Value, space: &Value, account: &Value, prompt: Option<&str>, bypass: bool, admin: bool, chain_rules: bool, output: Channel<Value>) -> Value {
     let Some(claude) = find_claude() else {
         return json!({ "error": no_claude() });
     };
@@ -605,7 +608,7 @@ fn start(app: &AppHandle, options: StartOptions, output: Channel<Value>) -> Valu
         let ids = Value::Array(ids);
         index.run(move |db, _| crate::index::save_archived(db, &ids, false));
     }
-    let mut started = launch(app, &options.id, &options.id, folder, (options.cols, options.rows), resume, &options.group, &options.space, &account, prompt, options.bypass == true, options.admin == true, output);
+    let mut started = launch(app, &options.id, &options.id, folder, (options.cols, options.rows), resume, &options.group, &options.space, &account, prompt, options.bypass == true, options.admin == true, true, output);
     if started["ok"] == true {
         started["frugal"] = json!(frugal);
     }
@@ -629,7 +632,7 @@ fn continue_chat(app: &AppHandle, o: ContinueOptions, output: Channel<Value>) ->
         (folder, account, is_uuid(&o.id), chats.is_live(&o.id), text.is_empty(), text.starts_with('-'), is_size(o.cols), is_size(o.rows)) else {
         return invalid();
     };
-    launch(app, &o.id, &o.from, folder, (o.cols, o.rows), false, &Value::Null, &Value::Null, &account, Some(text), o.bypass == true, o.admin == true, output)
+    launch(app, &o.id, &o.from, folder, (o.cols, o.rows), false, &Value::Null, &Value::Null, &account, Some(text), o.bypass == true, o.admin == true, o.rules != Some(false), output)
 }
 
 // Waits for the old claude.exe to exit, so it runs off the main thread.
@@ -687,7 +690,7 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
     let _ = chat.exited.recv();
     drop(chat);
     let _ = app.emit("chat:restarting", [&o.id]);
-    let mut started = launch(app, &o.id, &o.id, folder, (o.cols, o.rows), resume, &group, &space, &account, None, bypass, admin, output);
+    let mut started = launch(app, &o.id, &o.id, folder, (o.cols, o.rows), resume, &group, &space, &account, None, bypass, admin, true, output);
     if started["error"].is_string() {
         started["stopped"] = json!(true);
     }

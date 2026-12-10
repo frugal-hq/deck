@@ -2,24 +2,32 @@ import { Terminal } from '../../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { matchSessions } from './palette.mjs';
 import { groupChats, buildTree } from './chats.mjs';
+import { RULE_KEYS, effectiveSet, setActive, emptyDiff, hasRules, chainOf, rulesRoot } from './rules.mjs';
 import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
-import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
+import { trimSilence, encodeWav, joinChunks, dictatedText, afterLeftover, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
-import { initTooltips, tooltipPlacement } from './tips.mjs';
-import { createSummaries, lineCapacity, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
+import { infoIcons, initTooltips, tooltipPlacement } from './tips.mjs';
+import { createSummaries, lineCapacity, lineChars, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
 applyI18n();
+infoIcons();
 
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
 const settingsDialog = $('settings-dialog');
 const chats = new Map();
 let activeId = null;
+const CLAUDE_UPDATE_NOTICE = 'update:claude-code';
+const CLAUDE_LAST_SEEN = 'update.claude.lastSeen';
+let claudeVersion;
+let claudeHadOldChats = false;
+let claudeUpdateWithoutNotice = false;
+let deckUpdateAvailable = false;
 
 const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -254,11 +262,11 @@ function render() {
   $('empty').hidden = Boolean(chat);
   $('readout').hidden = !chat && $('record').getAttribute('aria-pressed') !== 'true';
   syncInfoPanel();
-  const notice = chat?.error ?? (chat?.pluginRefresh ? t('update.restart.when-idle') : '');
+  const notice = chat?.error ?? (chat?.pluginRefresh ? t(chat.refreshWhy === 'rules' ? 'rules.restart.when-idle' : 'update.restart.when-idle') : '');
   $('notice').hidden = !notice;
   bindSummary($('notice'), 'errors', notice);
   drawHandoff();
-  $('mcp-servers').disabled = !chat;
+  $('mcp-servers').disabled = $('plugins-open').disabled = !chat;
   $('path').disabled = !chat;
   $('path').querySelector('span').textContent = chat?.cwd ?? '';
   if (!chat) return;
@@ -1906,16 +1914,20 @@ async function refreshChatPlugins() {
   }
 }
 
-deck.onPluginsChanged(() => {
+// Plugins and a chat's own rules load at launch: the chats they touch restart once idle.
+function queueChatRefresh(list, why = 'plugins') {
   const refresh = Symbol();
-  for (const chat of chats.values()) {
-    if (!chat.login && ['running', 'starting'].includes(chat.state)) chat.pluginRefresh = refresh;
+  for (const chat of list) {
+    if (chat.login || !['running', 'starting'].includes(chat.state)) continue;
+    chat.pluginRefresh = refresh;
+    chat.refreshWhy = why;
   }
   render();
   if (pluginRefreshPending) return;
   pluginRefreshPending = true;
   void refreshChatPlugins();
-});
+}
+deck.onPluginsChanged(() => queueChatRefresh(chats.values()));
 
 // frugal: readings refresh with each status line, so an idle chat keeps the last one until its next turn.
 function drawMeters() {
@@ -4352,8 +4364,9 @@ const termOptions = () => ({
 
 // chain: the sessions this chat went through before, oldest first. It shows them above its terminal, in a scrolling shell the terminal keeps its full height in.
 // linkFrom: the session a handoff in the same tab came from, linked as its parent once the new session is indexed.
+// detach: a handoff that leaves the chain's own rules behind, recorded as a rules root once indexed so its rules chain starts fresh; its parent link stays.
 // tab: the tab element a handoff reuses, so no second tab appears.
-async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom, tab }) {
+async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom, detach, tab }) {
   const el = document.createElement('div');
   el.className = 'term';
   const shell = chain?.length ? node('div', 'chat-scroll') : null;
@@ -4366,7 +4379,7 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   term.loadAddon(fit);
   term.open(el);
 
-  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, tab, pinned: tab?.classList.contains('is-pinned') };
+  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, detach, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, group, tab, pinned: tab?.classList.contains('is-pinned') };
   chats.set(id, chat);
   if (tab) {
     tab.chat = chat;
@@ -4483,11 +4496,36 @@ function drawHandoff() {
   stop.textContent = counting ? t('common.cancel') : t('undo.dismiss.label');
   stop.dataset.tip = counting ? t('handoff.stop.tip') : t('handoff.dismiss.tip');
   $('handoff-save').hidden = !handoff.paused;
+  drawHandoffRules(handoff);
   $('handoff').classList.toggle('is-paused', Boolean(handoff.paused));
   const bar = $('handoff-bar');
   bar.hidden = !counting;
   // The bar runs one second ahead of the text, so it empties as the count ends; paused, it holds.
   if (counting) bar.style.setProperty('--handoff-left', Math.max(handoff.left - 1, 0) / (handoff.total || 1));
+}
+
+// The chat's own rules, when it has any, can go with the new chat or stay behind; the box asks, on by default.
+async function loadHandoffRules(chat, handoff) {
+  try {
+    const place = chatPlace(chat);
+    const data = await deck.chatRules({ id: chat.linkFrom ?? chat.id, folder: chat.cwd, group: place.group, space: place.space });
+    if (chat.handoff !== handoff || !hasRules(data.diff)) return;
+    handoff.rules = { carry: true, diff: data.diff, source: rulesSource(place) };
+    drawHandoff();
+  } catch (error) {
+    deck.debugLog('handoff', `${chat.id}: rules not read: ${error}`);
+  }
+}
+
+const ruleLabel = (id) => (id.includes('@') ? id.split('@')[0] : mcpLabel(id));
+function drawHandoffRules({ rules }) {
+  $('handoff-rules-row').hidden = !rules;
+  if (!rules) return;
+  const { diff, source, carry } = rules;
+  const summary = [...diff.mcpOn, ...diff.pluginsOn].map((id) => t('rules.summary.added', { name: ruleLabel(id) }))
+    .concat([...diff.mcpOff, ...diff.pluginsOff].map((id) => t('rules.summary.off', { name: ruleLabel(id) })));
+  $('handoff-rules').checked = carry;
+  $('handoff-rules-hint').textContent = carry ? summary.join(', ') : t(`handoff.rules.off.${source.type}`, { name: source.name });
 }
 
 function drawHandoffFiles(files) {
@@ -4524,11 +4562,13 @@ async function continueHandoff(chat) {
   const prompt = extra ? t('handoff.prompt-note', { prompt: chat.handoff.prompt.trimEnd(), note: extra }) : chat.handoff.prompt;
   const mode = handoffMode();
   const id = crypto.randomUUID();
+  // The new chat leaves the chain's own rules behind when the box says so: it starts a chain of its own.
+  const leave = chat.handoff.rules?.carry === false;
   // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
   const chain = mode === 'same' ? [...(chat.chain ?? await sessionHistory(chat.id)), chat.id] : undefined;
   // Except in mode new, the new chat runs in this chat's tab element: no second tab is added.
   const tab = mode === 'new' ? undefined : chat.tab;
-  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt }, chain, linkFrom: chain && chat.id, tab });
+  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt, rules: !leave }, chain, linkFrom: !leave && chain ? chat.id : undefined, detach: leave, tab });
   deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}, mode ${mode}`);
   // A failed start keeps the prompt, so nothing typed into it is lost.
   if (!result.error) {
@@ -4570,7 +4610,8 @@ function offerHandoff(id, { prompt, tokens }) {
   const delay = handoffDelay();
   const auto = handoffAuto() && tokens >= HANDOFF_AUTO_TOKENS;
   deck.debugLog('handoff', `${id}: ${tokens} tokens, auto ${auto} (setting ${handoffAuto()}, from ${HANDOFF_AUTO_TOKENS}), delay ${delay} s, on screen ${activeId === id}`);
-  chat.handoff = { prompt, note: '', files: [], tokens, left: delay, total: delay, timer: null, paused: false, instant: auto && delay === 0 };
+  chat.handoff = { prompt, note: '', files: [], tokens, left: delay, total: delay, timer: null, paused: false, instant: auto && delay === 0, rules: null };
+  loadHandoffRules(chat, chat.handoff);
   if (auto && delay === 0 && activeId === id) {
     continueHandoff(chat);
     return;
@@ -4580,6 +4621,13 @@ function offerHandoff(id, { prompt, tokens }) {
 }
 
 $('handoff-text').addEventListener('focus', pauseCountdown);
+$('handoff-rules').addEventListener('focus', pauseCountdown);
+$('handoff-rules').onchange = (event) => {
+  const handoff = chats.get(activeId)?.handoff;
+  if (!handoff?.rules) return;
+  handoff.rules.carry = event.target.checked;
+  drawHandoff();
+};
 $('handoff-note').addEventListener('focus', pauseCountdown);
 $('handoff-text').addEventListener('input', (event) => {
   const chat = chats.get(activeId);
@@ -6162,8 +6210,14 @@ function renderSessions(index) {
     for (const file of sidebarImages.keys()) if (!files.has(file)) sidebarImages.delete(file);
   }
   for (const chat of chats.values()) {
-    const session = chat.linkFrom && index.sessions.find((s) => s.id === chat.id);
+    const session = (chat.linkFrom || chat.detach) && index.sessions.find((s) => s.id === chat.id);
     if (!session) continue;
+    if (chat.detach) {
+      rulesRoots.add(chat.id);
+      deck.chainRulesRoot(chat.id).then(loadExtChains);
+      delete chat.detach;
+      continue;
+    }
     // The handoff text usually joins the two sessions by itself; one edited past recognition would not, and the tab would lose its history.
     if (session.parentId !== chat.linkFrom) deck.link(chat.id, chat.linkFrom);
     delete chat.linkFrom;
@@ -7599,6 +7653,15 @@ function mcpKnown(scope) {
 }
 
 // "√ Connected" or "✗ Failed to connect - ECONNREFUSED…": the words without the mark, and their first part.
+// Connected only when every account that has it connects; otherwise the first failing account's status, and where it fails.
+function serverHealth({ status, statuses = {} }) {
+  const failing = Object.entries(statuses).filter(([, each]) => !/^connected$/i.test(mcpStatus(each).short));
+  const { full, short } = mcpStatus(failing[0]?.[1] ?? status);
+  const connected = /^connected$/i.test(short);
+  const auth = !connected && /auth/i.test(full);
+  return { full, short, failingAccounts: failing.map(([account]) => account), connected, auth, tone: connected ? 'ok' : auth ? 'warn' : 'bad' };
+}
+
 function mcpStatus(status) {
   const full = status.replace(/^[^\p{L}]+/u, '');
   return { full, short: full.split(/ [—-] |: /)[0] };
@@ -7858,7 +7921,7 @@ function refreshMcp() {
 // An MCP sign-in in a window over the Deck: Claude Code on the chosen account opens /mcp, and closing the window ends it.
 let mcpLogin = null;
 
-function openMcpLogin(row) {
+function openMcpLogin(row, folder = null, done = null) {
   const accounts = accountState.accounts.filter((account) => account.signedIn);
   const fallback = accounts.find((account) => account.id === chats.get(activeId)?.account) ?? accounts[0];
   const select = $('mcp-login-account');
@@ -7866,12 +7929,12 @@ function openMcpLogin(row) {
   select.value = (accounts.find((account) => row.signInOn.includes(account.name)) ?? fallback)?.id ?? '';
   $('mcp-login-title').textContent = t('account.sign-in.folder', { name: row.name });
   $('mcp-login').showModal();
-  mcpLogin = { row };
+  mcpLogin = { row, folder, done };
   startMcpLogin();
 }
 
 async function startMcpLogin() {
-  const { row } = mcpLogin;
+  const { row, folder: chatFolder, done } = mcpLogin;
   stopMcpLogin();
   const term = new Terminal(termOptions());
   const fit = new FitAddon();
@@ -7880,13 +7943,13 @@ async function startMcpLogin() {
   term.open($('mcp-login-term'));
   fit.fit();
   const id = crypto.randomUUID();
-  mcpLogin = { id, row, term };
+  mcpLogin = { id, row, term, folder: chatFolder, done };
   term.onData((data) => deck.input(id, data));
   term.focus();
   const accountId = $('mcp-login-account').value;
   if (!accountId) return term.write(t('mcp-login.no-account'));
   // The home folder asks for trust on every run, so a global sign-in runs in the default chat folder.
-  const folder = mcpScope?.global ? await deck.defaultFolder().catch(() => null) : mcpScope?.folder ?? null;
+  const folder = chatFolder ?? (mcpScope?.global ? await deck.defaultFolder().catch(() => null) : mcpScope?.folder ?? null);
   const result = await deck.mcpLogin({ id, cols: term.cols, rows: term.rows, accountId, folder, deckServer: row.deck ? row.name : null })
     .catch((error) => ({ error: String(error) }));
   if (result?.error && mcpLogin?.id === id) term.write(result.error);
@@ -7901,9 +7964,11 @@ function stopMcpLogin() {
 
 function closeMcpLogin() {
   stopMcpLogin();
+  const done = mcpLogin?.done;
   mcpLogin = null;
   $('mcp-login').close();
   refreshMcp();
+  done?.();
 }
 
 deck.onData((id, data) => { if (mcpLogin?.id === id) mcpLogin.term.write(data); });
@@ -8004,10 +8069,7 @@ function drawMcp(result) {
   const deckUrls = new Set(deckServers.map(([, config]) => config.url).filter(Boolean));
   const moved = (result.servers ?? []).filter(({ name, target }) => /^claude\.ai /.test(name) && deckUrls.has(target)).map(({ name }) => name);
   const rows = (result.servers ?? []).filter(({ name }) => !result.deck?.[name] && !moved.includes(name)).map(({ name, status, target, transport, accounts, accountIds, statuses = {} }) => {
-    // Connected only when every account that has it connects; otherwise the first failing account's status, and where it fails.
-    const failing = Object.entries(statuses).filter(([, each]) => !/^connected$/i.test(mcpStatus(each).short));
-    const { full, short } = mcpStatus(failing[0]?.[1] ?? status);
-    const failingAccounts = failing.map(([account]) => account);
+    const { full, short, failingAccounts, connected, auth, tone } = serverHealth({ status, statuses });
     const withAccounts = (status) => failingAccounts.length && failingAccounts.length < accounts.length
       ? t('mcp.status.in-accounts', { status, accounts: failingAccounts.join(', ') }) : status;
     // A plain account server missing from some account can become a Deck server; claude.ai connectors and plugin servers cannot.
@@ -8016,9 +8078,6 @@ function drawMcp(result) {
     const copy = name.replace(/^claude\.ai /, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|-+$/g, '').slice(0, 64);
     const everywhere = /^claude\.ai /.test(name) && /^https?:\/\/\S+$/.test(target) && copy && !result.deck?.[copy] && accounts.length < result.accounts
       ? { name: copy, transport, target } : null;
-    const connected = /^connected$/i.test(short);
-    const auth = !connected && /auth/i.test(full);
-    const tone = connected ? 'ok' : auth ? 'warn' : 'bad';
     return { name, accounts, tone, status: withAccounts(short), title: t('mcp.status.details', { status: withAccounts(full), target, accounts: accounts.join(', ') }), checked: checked(name),
       connected, auth, source: mcpSource(name), removable: own, access: !name.startsWith('plugin:frugal:'), delegable: own, accountIds, everywhere, import: portable ? { name, transport, target } : null, signIn: connected ? null : /auth/i.test(full) ? t('account.steps.sign-in') : t('mcp.reconnect'), signInAccent: /auth/i.test(full),
       signInOn: failingAccounts.length ? failingAccounts : accounts };
@@ -8484,7 +8543,6 @@ async function openCleanDialog() {
   }
 }
 
-$('plugins-open').onclick = () => openSettings('plugins');
 for (const button of ['plugins-clean', 'mcp-clean']) {
   $(button).onclick = () => { $('mcp-dialog').close(); settingsDialog.close(); openCleanDialog(); };
 }

@@ -147,6 +147,10 @@
       <button id="handoff-attach" class="btn btn--icon btn--ghost" type="button" data-tip="Attach files to the note. You can also paste or drop them" aria-label="Attach files" data-i18n-tip="handoff.attach.tip" data-i18n-aria-label="readout.attach.label"><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg></button>
     </div>
     <ul id="handoff-files" class="editor__files" aria-label="Attached files" data-i18n-aria-label="prompt.attachments" hidden></ul>
+    <div class="row" id="handoff-rules-row" hidden>
+      <div class="row__text"><label class="row__label" for="handoff-rules" data-i18n="handoff.rules.label">Carry this chat's own rules</label><p class="row__hint" id="handoff-rules-hint"></p></div>
+      <div class="row__ctl"><input id="handoff-rules" class="switch" type="checkbox" role="switch" checked></div>
+    </div>
     <div class="handoff__actions">
       <button id="handoff-stop" class="btn btn--ghost" type="button"></button>
       <button id="handoff-save" class="btn" type="button" data-tip="Keep your changes and resume the countdown" hidden data-i18n-tip="handoff.save.tip" data-i18n="handoff.save.label">Save and wait</button>
@@ -163,8 +167,8 @@
         <button id="info-toggle" class="btn btn--icon btn--ghost" type="button" aria-label="Show details" aria-controls="info-panel" aria-expanded="false" data-tip="Show details"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
         <button id="record" class="btn btn--icon btn--ghost" type="button" aria-label="Record screen" data-tip="Record a screen, window or area to show Claude what happens" data-kbd="rec" hidden data-i18n-aria-label="recorder.button.label" data-i18n-tip="recorder.button.tip"><svg class="icon" aria-hidden="true"><use href="#i-record"/></svg><span id="record-time" class="measured" hidden></span></button>
         <button id="screenshot" class="btn btn--icon btn--ghost" type="button" aria-label="Take a screenshot" data-tip="Capture a region, a window or a screen to show Claude" data-kbd="Alt+Shift+S" hidden data-i18n-aria-label="snap.button.label" data-i18n-tip="snap.button.tip"><svg class="icon" aria-hidden="true"><use href="#i-snap"/></svg></button>
-        <button id="mcp-servers" class="btn btn--icon btn--ghost" type="button" aria-label="MCP servers for this folder" data-tip="MCP servers for this folder" data-i18n-aria-label="readout.mcp.label" data-i18n-tip="readout.mcp.label"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></button>
-        <button id="plugins-open" class="btn btn--icon btn--ghost" type="button" aria-label="Plugins" data-tip="Plugins" data-i18n-aria-label="readout.plugins.label" data-i18n-tip="readout.plugins.label"><svg class="icon" aria-hidden="true"><use href="#i-puzzle"/></svg></button>
+        <button id="mcp-servers" class="btn btn--icon btn--ghost" type="button" data-chat="mcp" popovertarget="chat-pop" aria-controls="chat-pop" aria-expanded="false" aria-label="MCP servers in this chat" data-tip="MCP servers in this chat" data-i18n-aria-label="readout.mcp.label" data-i18n-tip="readout.mcp.label"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></button>
+        <button id="plugins-open" class="btn btn--icon btn--ghost" type="button" data-chat="plugins" popovertarget="chat-pop" aria-controls="chat-pop" aria-expanded="false" aria-label="Plugins in this chat" data-tip="Plugins in this chat" data-i18n-aria-label="readout.plugins.label" data-i18n-tip="readout.plugins.label"><svg class="icon" aria-hidden="true"><use href="#i-puzzle"/></svg></button>
         <div id="dock-slot" class="foot__slot"></div>
       </div>
     </div>
@@ -304,21 +308,28 @@
   <p id="sidebar-icon-status" class="sidebar-icon-status" role="status"></p>
   <button id="sidebar-icon-reset" class="btn btn--ghost" type="button" data-i18n="sidebar.icon.reset" hidden>Reset icon</button>
 </div>
+<div id="chat-pop" class="menu chat-pop" popover="auto" role="region" aria-labelledby="chat-pop-title">
+  <div class="pop-head"><h3 id="chat-pop-title"></h3><button id="scope-chip" class="btn scope-chip" type="button"></button></div>
+  <p id="chat-hint" class="row__hint pop-hint" data-i18n="rules.hint" hidden>Applies to this chat and its handoffs.</p>
+  <div id="chat-content" aria-live="polite"></div>
+  <hr>
+  <div class="pop-foot">
+    <button id="chat-add" class="btn btn--ghost inline" type="button" aria-controls="chat-picker" aria-expanded="false"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="rules.add">Add from catalog…</span></button>
+    <button id="chat-back" class="btn btn--ghost inline" type="button" hidden></button>
+    <button id="chat-manage" class="btn btn--ghost inline" type="button" data-i18n="rules.manage">Manage…</button>
+  </div>
+  <div id="chat-picker" hidden>
+    <label class="search catalog-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" placeholder="Filter the catalog" aria-label="Filter the catalog" data-i18n-placeholder="extensions.picker.filter" data-i18n-aria-label="extensions.picker.filter" autocomplete="off"></label>
+    <div class="pop-list catalog-list" aria-live="polite"></div>
+  </div>
+</div>
 <div id="menu" class="menu" popover="auto" role="menu" aria-label="Options" data-i18n-aria-label="menu.label"></div>
 <dialog id="account-dialog" class="mdl" aria-labelledby="account-title">
   <form id="account-form">
-    <div class="mdl__head"><div><h2 id="account-title" class="dialog__title" data-i18n="account.title">Add account</h2></div><button class="btn btn--icon btn--ghost mdl__close" type="button" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-    <label class="organize__field" data-i18n="account.kind.label">Account kind<select id="account-kind" class="kind-select">
-      <button type="button"><selectedcontent></selectedcontent></button>
-      <option value="claude" selected><svg class="icon" aria-hidden="true"><use href="#i-kind-claude"></use></svg>Claude</option>
-      <option value="codex"><svg class="icon" aria-hidden="true"><use href="#i-kind-codex"></use></svg>Codex</option>
-      <option value="grok"><svg class="icon" aria-hidden="true"><use href="#i-kind-grok"></use></svg>Grok</option>
-      <option value="antigravity"><svg class="icon" aria-hidden="true"><use href="#i-kind-antigravity"></use></svg>Antigravity</option>
-      <option value="opencode" data-i18n="account.kind.opencode"><svg class="icon" aria-hidden="true"><use href="#i-kind-opencode"></use></svg>OpenCode</option>
-      <option value="openrouter"><svg class="icon" aria-hidden="true"><use href="#i-kind-openrouter"></use></svg>OpenRouter</option>
-      <option value="deepseek"><svg class="icon" aria-hidden="true"><use href="#i-kind-deepseek"></use></svg>DeepSeek</option>
-      <option value="api" data-i18n="account.kind.api"><svg class="icon" aria-hidden="true"><use href="#i-kind-api"></use></svg>API key</option>
-    </select></label>
+    <div class="mdl__head"><div><h2 id="account-title" class="dialog__title" data-i18n="account.title">Add account</h2><p id="account-sub"></p></div><button class="btn btn--icon btn--ghost mdl__close" type="button" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <input id="account-kind" type="hidden" value="claude">
+    <div id="account-types" class="acct-types"></div>
+    <div id="account-detail" class="acct-detail" hidden>
     <label class="organize__field" data-i18n="account.name.label">Name<input id="account-name" required maxlength="40" pattern=".*\S.*" autocomplete="off" spellcheck="false"></label>
     <div id="account-models-field" hidden></div>
     <label id="account-key-field" class="organize__field" hidden data-i18n="account.key.label">API key<input id="account-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" disabled></label>
