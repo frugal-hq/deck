@@ -453,7 +453,7 @@ async function showFailure(chatId, key) {
   for (const id of ['info-subagents', 'info-commands']) $(id).open = true;
   const find = () => [...$('info-panel').querySelectorAll('[data-card]')].find((row) => row.dataset.card === key);
   for (let tries = 0; tries < 10; tries++) {
-    infoLocalExpanded = infoCommandsExpanded = infoMonitorsExpanded = true;
+    infoTasksExpanded = infoCommandsExpanded = infoMonitorsExpanded = true;
     drawSubagents(infoTasks, infoCommands);
     drawCommands(infoCommands);
     const row = find();
@@ -2770,11 +2770,10 @@ function taskRow(task, twoLine = false) {
   return row;
 }
 
-const LOCAL_SHOWN = 5;
-const COMMANDS_SHOWN = 5;
+const ACTIVITY_SHOWN = 5;
 let infoTasks = [];
 let infoCommands = [];
-let infoLocalExpanded = false;
+let infoTasksExpanded = false;
 let infoCommandsExpanded = false;
 let infoMonitorsExpanded = false;
 const isRunningCommand = (command) => command.status === 'running' || command.status === 'background';
@@ -2797,30 +2796,22 @@ function sectionSum(id, strong, rest) {
     .map((part) => (typeof part === 'string' ? document.createTextNode(part) : part)));
 }
 
-// Keep running work and the latest 20 ended tasks, with five local rows until expanded.
 function drawSubagents(tasks, commands) {
   infoTasks = tasks;
   const items = tasks.map((task) => ({
-    task, local: isLocal(task), running: TASK_RANK[taskState(task)] === 0, at: task.updatedAt ?? 0,
+    task, running: TASK_RANK[taskState(task)] === 0, at: task.updatedAt ?? 0,
   }));
   for (const command of commands) {
     if (command.background !== true || !BACKGROUND_SHELLS.includes(command.shell) || inTasks(command)) continue;
-    items.push({ command, local: true, running: isRunningCommand(command), at: Date.parse(command.at) || 0 });
+    items.push({ command, running: isRunningCommand(command), at: Date.parse(command.at) || 0 });
   }
-  items.sort((a, b) => b.at - a.at);
-  const shown = [...items.filter((item) => item.running), ...items.filter((item) => !item.running).slice(0, 20)];
-  let localCount = 0;
-  const visible = shown.filter((item) => !item.local || ++localCount <= LOCAL_SHOWN || infoLocalExpanded);
-  $('info-subagents').hidden = !shown.length;
-  if ($('info-subagents').open) {
-    replaceRows($('info-tasks-list'), visible.map(({ task, command }) => listItem(task ? taskRow(task, true) : commandRow(command))));
-  }
-  const running = shown.filter((item) => item.running).length;
-  sectionSum('info-tasks', running && t('info.sum.running', { count: running }), String(shown.length));
-  activityMore('info-tasks', localCount - LOCAL_SHOWN, infoLocalExpanded);
+  items.sort((a, b) => b.running - a.running || b.at - a.at);
+  drawActivitySection('info-tasks', items, infoTasksExpanded, ({ task, command }) => task ? taskRow(task, true) : commandRow(command), 'info.tasks.more');
+  const running = items.filter((item) => item.running).length;
+  sectionSum('info-tasks', running && t('info.sum.running', { count: running }), String(items.length));
 }
 $('info-tasks-more').onclick = () => {
-  infoLocalExpanded = !infoLocalExpanded;
+  infoTasksExpanded = !infoTasksExpanded;
   drawSubagents(infoTasks, infoCommands);
 };
 
@@ -2866,10 +2857,12 @@ function commandRow(command) {
   });
   return row;
 }
-function drawCommandSection(id, commands, expanded, label) {
-  $(id).hidden = !commands.length;
-  if ($(id).open) replaceRows($(`${id}-list`), commands.slice(0, expanded ? commands.length : COMMANDS_SHOWN).map((command) => listItem(commandRow(command))));
-  activityMore(id, commands.length - COMMANDS_SHOWN, expanded, label);
+function drawActivitySection(id, items, expanded, row, label) {
+  const list = $(`${id}-list`);
+  const section = list.closest('details');
+  section.hidden = !items.length;
+  if (section.open) replaceRows(list, items.slice(0, expanded ? items.length : ACTIVITY_SHOWN).map((item) => listItem(row(item))));
+  activityMore(id, items.length - ACTIVITY_SHOWN, expanded, label);
 }
 
 function drawCommands(commands) {
@@ -2879,8 +2872,8 @@ function drawCommands(commands) {
     .sort((a, b) => isRunningCommand(b) - isRunningCommand(a) || (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
   const history = newestFirst.filter((command) => command.background !== true && command.shell !== 'Monitor')
     .sort((a, b) => isRunningCommand(b) - isRunningCommand(a));
-  drawCommandSection('info-monitors', monitors, infoMonitorsExpanded);
-  drawCommandSection('info-commands', history, infoCommandsExpanded, 'info.commands.more');
+  drawActivitySection('info-monitors', monitors, infoMonitorsExpanded, commandRow);
+  drawActivitySection('info-commands', history, infoCommandsExpanded, commandRow, 'info.commands.more');
   const live = monitors.filter(isRunningCommand).length;
   sectionSum('info-monitors', live && t('info.sum.live', { count: live }), String(monitors.length));
   sectionSum('info-commands', '', String(history.length));
@@ -3112,7 +3105,7 @@ function syncInfoPanel() {
   const generation = ++infoGeneration;
   clearInterval(infoElapsedClock);
   clearInterval(infoAgentsClock);
-  infoLocalExpanded = false;
+  infoTasksExpanded = false;
   infoCommandsExpanded = false;
   infoMonitorsExpanded = false;
   closeCard();

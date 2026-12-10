@@ -488,7 +488,7 @@
   "info.show": "显示详情",
   "info.state": "状态",
   "info.task": "任务",
-  "info.tasks.more.other": "再显示 {count} 个本地任务",
+  "info.tasks.more.other": "再显示 {count} 个任务",
   "info.title": "聊天详情",
   "info.tokens": "令牌",
   "info.tokens.in-out": "{input} 输入 / {output} 输出",

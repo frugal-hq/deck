@@ -488,7 +488,7 @@
   "info.show": "詳細を表示",
   "info.state": "状態",
   "info.task": "タスク",
-  "info.tasks.more.other": "ローカルタスクをあと {count} 件表示",
+  "info.tasks.more.other": "タスクをあと {count} 件表示",
   "info.title": "チャットの詳細",
   "info.tokens": "トークン",
   "info.tokens.in-out": "入力 {input} / 出力 {output}",

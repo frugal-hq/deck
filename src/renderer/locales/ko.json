@@ -488,7 +488,7 @@
   "info.show": "세부 정보 표시",
   "info.state": "상태",
   "info.task": "작업",
-  "info.tasks.more.other": "로컬 작업 {count}개 더 보기",
+  "info.tasks.more.other": "작업 {count}개 더 보기",
   "info.title": "채팅 세부 정보",
   "info.tokens": "토큰",
   "info.tokens.in-out": "입력 {input} / 출력 {output}",
