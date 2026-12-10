@@ -891,7 +891,7 @@ async function confirmAccountAction(title, message, action, run) {
 const freeModel = (model) => /[-:]free$/.test(model);
 const delegateSignsIn = (account) => {
   const models = account.models?.length ? account.models : [account.model ?? ''];
-  return account.kind !== 'api' && !(account.kind === 'opencode' && models.every(freeModel));
+  return !keyKind(account.kind) && !(account.kind === 'opencode' && models.every(freeModel));
 };
 
 // Claude accounts sign in, sign out and delete their config folder; delegates sign in again when logged out and are removed from frugal.
@@ -900,7 +900,7 @@ function accountMenu(account, opener) {
   if ('kind' in account) {
     if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInDelegate(account) });
     if (account.capsApply === 'ok') items.push({ label: t('account.limits.menu'), run: () => askLimits(account, opener) });
-    if (account.kind === 'api') items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
+    if (keyKind(account.kind)) items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
     if (account.kind === 'opencode') items.push({ label: t('account.models.view'), run: () => askModels(account, opener) });
     items.push({ separator: true }, { label: t('account.remove.action'), danger: true, run: () => confirmAccountAction(
       t('account.remove.title', { name: account.name }),
@@ -1402,15 +1402,13 @@ function accountRow(account, claude) {
   const primary = account.id === accountState.primary;
   const kind = claude ? 'claude' : account.kind;
   const supported = claude || ACCOUNT_KINDS.has(account.kind);
-  // An API key of a provider with its own kind shows that kind's mark and name.
-  const shown = account.kind === 'api' && Object.hasOwn(KEY_PAGES, account.provider) ? account.provider : kind;
   const defaultGone = account.kind === 'opencode' && unavailableModels((account.models ?? []).slice(0, 1), opencodeListed).length > 0;
   card.classList.toggle('is-main', primary);
   card.classList.toggle('is-out', !account.signedIn);
   const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
   const tile = node('span', `ent__tile k-${kind}`);
-  tile.setAttribute('aria-label', kindName(shown));
-  tile.append(kindIcon(shown));
+  tile.setAttribute('aria-label', kindName(kind));
+  tile.append(kindIcon(kind));
   const title = node('span', '', account.name);
   const tip = [account.email, claude ? account.configDir : account.kind === 'opencode' ? '' : account.model, age].filter(Boolean).join('\n');
   if (tip) title.dataset.tip = tip;
@@ -1419,7 +1417,7 @@ function accountRow(account, claude) {
   if (primary) name.append(node('span', 'badge', t('account.primary')));
   const sub = account.sameLogin?.length
     ? node('span', 'ent__sub is-warn', t('account.same-sign-in', { names: account.sameLogin.join(', ') }))
-    : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(shown), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
+    : node('span', 'ent__sub', claude ? account.plan ?? account.email ?? '' : [kindName(kind), account.plan ?? (account.kind === 'opencode' ? '' : account.model)].filter(Boolean).join(' · '));
   if (account.plan && account.planSource === 'google-429') sub.dataset.tip = t('account.plan.google-429');
   const text = node('div', 'ent__text');
   text.append(name, sub);
@@ -1443,7 +1441,7 @@ function accountRow(account, claude) {
   const always = account.signedIn && (kind === 'claude' || kind === 'codex');
   const lines = node('div', 'acct__lims');
   lines.append(...accountLimits(account).filter(([, limit]) => always || limit).map(([limitLabel, limit]) => limitLine(limitLabel, limit)));
-  if (account.kind === 'api') lines.append(spendLine(account));
+  if (keyKind(account.kind)) lines.append(spendLine(account));
   if (lines.childElementCount) card.append(lines);
   const signable = claude || (ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account));
   if (!account.signedIn && supported) {
@@ -1464,8 +1462,11 @@ function accountRow(account, claude) {
 
 // Settings lists accounts by kind in this order; the keys match the kind options in the Add account dialog.
 const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity'], ['opencode', t('account.kind.opencode')], ['openrouter', 'OpenRouter'], ['deepseek', 'DeepSeek'], ['api', t('account.kind.api')]]);
-// Kinds the Add account dialog offers that are API keys with the provider fixed, and where each one's key comes from.
+// Kinds of their own that are paid by API key with the provider fixed, and where each one's key comes from. frugal stores them as `api` accounts of that provider; Deck lists them under their own kind.
 const KEY_PAGES = { openrouter: 'https://openrouter.ai/settings/keys', deepseek: 'https://platform.deepseek.com/api_keys' };
+const keyKind = (kind) => kind === 'api' || Object.hasOwn(KEY_PAGES, kind);
+// frugal's order and training lists name every key account `api`; the account list knows its own kind.
+const listedKind = (entry) => accountState?.others.find((other) => other.id === entry.id)?.kind ?? entry.kind;
 const kindName = (kind) => ACCOUNT_KINDS.get(kind) ?? kind;
 const kindIcon = (kind) => icon(ACCOUNT_KINDS.has(kind) ? `kind-${kind}` : 'puzzle');
 
@@ -1634,14 +1635,41 @@ function orderModels(entry, delegate, name, custom) {
   return list;
 }
 
+const ORDER_OPEN = 'deck.order-open';
+function orderOpen() {
+  try { return new Set(JSON.parse(localStorage.getItem(ORDER_OPEN) ?? '[]')); } catch { return new Set(); }
+}
+
 function orderRow(entry, index, count, custom) {
   const name = accountLabel(entry.id);
   const row = node('li');
   row.dataset.id = entry.id;
   const label = node('span', 'ord__name');
-  const mark = kindIcon(entry.kind);
-  mark.classList.add('icon--sm', `k-${entry.kind}`);
-  label.append(mark, name);
+  const mark = kindIcon(listedKind(entry));
+  mark.classList.add('icon--sm', `k-${listedKind(entry)}`);
+  const delegate = accountState.others.find((other) => other.id === entry.id);
+  const models = entry.kind === 'opencode' && delegate?.models?.length ? orderModels(entry, delegate, name, custom) : null;
+  if (models) {
+    // The account row is the toggle; its models are the indented sub-rows below, remembered per account.
+    const open = orderOpen().has(entry.id);
+    const toggle = node('button', 'ord__toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-controls', models.id = `ord-models-${entry.id}`);
+    const chevron = icon('chevron');
+    chevron.classList.add('icon--sm', 'chev');
+    toggle.append(chevron, mark, name);
+    toggle.onclick = () => {
+      const now = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(now));
+      models.hidden = !now;
+      const ids = orderOpen();
+      ids[now ? 'add' : 'delete'](entry.id);
+      localStorage.setItem(ORDER_OPEN, JSON.stringify([...ids]));
+    };
+    models.hidden = !open;
+    label.append(toggle);
+  } else label.append(mark, name);
   const stats = entry.tries
     ? t('settings.accounts.order.stats', { ok: entry.ok, tries: entry.tries, rate: Math.round((entry.rate ?? 0) * 100) })
     : t('settings.accounts.order.no-tasks');
@@ -1720,8 +1748,8 @@ function trainingRow(candidate, allowed) {
   const row = node('div', 'ent ent--plain');
   const text = node('div', 'ent__text');
   const title = node('span', 'ent__name');
-  const mark = kindIcon(candidate.kind);
-  mark.classList.add('icon--sm', `k-${candidate.kind}`);
+  const mark = kindIcon(listedKind(candidate));
+  mark.classList.add('icon--sm', `k-${listedKind(candidate)}`);
   title.append(mark, node('span', '', name));
   text.append(title, node('span', 'ent__sub', [candidate.model, candidate.reason].filter(Boolean).join(' · ')));
   const box = node('input', 'switch');

@@ -401,7 +401,7 @@ impl Accounts {
         let others: Vec<Value> = self.frugal_accounts().iter().filter(|e| e["kind"] != "claude" && e["enabled"] != false && e["id"].is_string()).map(|e| {
             let id = string(&e["id"]);
             json!({"id": id, "name": coalesce(&s["labels"][id], json!(id.strip_prefix("oc-").unwrap_or(id))),
-                "kind": if e["kind"].is_null() { "".to_owned() } else { js_string(&e["kind"]) },
+                "kind": listed_kind(e),
                 "model": if e["model"].is_string() { e["model"].clone() } else { Value::Null },
                 "models": account_models(e),
                 "provider": e["provider"].clone(), "spendLimit": e["spend_limit"].clone(), "spendPeriod": e["spend_period"].clone(), "spend": e["spend"].clone(),
@@ -1069,6 +1069,16 @@ fn parse_opencode_models(output: &str) -> Vec<String> {
         if valid_opencode_model(line) && !models.iter().any(|m| m == line) { models.push(line.to_owned()); }
     }
     models
+}
+
+// frugal stores an OpenRouter or DeepSeek key as an `api` account of that provider, and its delegation, order and spend read that shape.
+// Deck lists those accounts under their own kind and leaves the stored entry as frugal wrote it, so the key, the account's place in the order and delegation stay intact.
+fn listed_kind(entry: &Value) -> String {
+    match (entry["kind"].as_str(), entry["provider"].as_str()) {
+        (Some("api"), Some(provider @ ("openrouter" | "deepseek"))) => provider.to_owned(),
+        _ if entry["kind"].is_null() => String::new(),
+        _ => js_string(&entry["kind"]),
+    }
 }
 
 // The models on an account: `models`, or the single `model` of an account added before the list existed.
@@ -2071,6 +2081,35 @@ openrouter/meta/llama:free
         assert_eq!(account_models(&json!({"models": ["a/b", 3, "c/d"], "model": "a/b"})), [json!("a/b"), json!("c/d")]);
         assert_eq!(account_models(&json!({"model": "a/b"})), [json!("a/b")], "an account from before the list keeps its one model");
         assert!(account_models(&json!({"kind": "opencode"})).is_empty());
+    }
+
+    #[test]
+    fn openrouter_and_deepseek_keys_list_as_their_own_kinds() {
+        let temp = TempDir::new();
+        let mut accounts = temp.accounts();
+        let stored = json!({
+            "order_mode": "custom",
+            "order": ["deepseek", "gem", "openrouter", "oc"],
+            "accounts": [
+                {"id": "openrouter", "kind": "api", "provider": "openrouter", "model": "openrouter/deepseek/deepseek-v4.1-flash", "data_dir": "d1", "spend_limit": 5.0, "spend_period": "week"},
+                {"id": "gem", "kind": "api", "provider": "google", "model": "google/gemini-3.8-flash", "data_dir": "d2"},
+                {"id": "deepseek", "kind": "api", "provider": "deepseek", "model": "deepseek/deepseek-v4-flash", "data_dir": "d3"},
+                {"id": "oc", "kind": "opencode", "model": "opencode/big-pickle"},
+                {"id": "old", "kind": "api"}
+            ]
+        });
+        write_json(&accounts.frugal_file(), &stored).unwrap();
+        let before = fs::read(accounts.frugal_file()).unwrap();
+        let others = accounts.snapshot(0.0)["others"].clone();
+        let kinds: Vec<(&str, &str)> = others.as_array().unwrap().iter().map(|a| (a["id"].as_str().unwrap(), a["kind"].as_str().unwrap())).collect();
+        assert_eq!(kinds, [("openrouter", "openrouter"), ("gem", "api"), ("deepseek", "deepseek"), ("oc", "opencode"), ("old", "api")], "only OpenRouter and DeepSeek keys change kind; other keys stay api");
+        assert_eq!((&others[0]["provider"], &others[0]["spendLimit"], &others[0]["spendPeriod"]), (&json!("openrouter"), &json!(5.0), &json!("week")));
+        assert_eq!((&others[0]["signedIn"], &others[2]["signedIn"]), (&json!(true), &json!(true)), "a key account is signed in, as before");
+        assert_eq!(fs::read(accounts.frugal_file()).unwrap(), before, "frugal's file, with the keys' accounts, their order and the other accounts, is not rewritten");
+        assert_eq!(read_json(&accounts.frugal_file(), json!({})), stored);
+        assert_eq!(listed_kind(&json!({"kind": "api", "provider": "openrouter"})), "openrouter");
+        assert_eq!(listed_kind(&json!({"kind": "opencode", "provider": "openrouter"})), "opencode", "only an api account takes its provider's kind");
+        assert_eq!(listed_kind(&json!({})), "");
     }
 
     #[test]
