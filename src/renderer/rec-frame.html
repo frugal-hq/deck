@@ -9,11 +9,11 @@
 <link rel="stylesheet" href="./rec.css">
 <style>
   html, body { background: transparent; overflow: hidden; user-select: none; }
-  /* the recorded target: rec-frame.mjs insets it by the window's margins */
-  .area { position: fixed; }
-  .frame__tag { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  /* no room above the target on its screen: the tag goes inside it */
-  .frame ~ .frame__tag[data-inside] { inset: var(--space-xs) auto auto var(--space-xs); }
+  .area { position: fixed; inset: 0; }
+  .area .frame { inset: var(--space-2xs); }
+  .area .frame[data-f="corners"] { border-radius: 0; }
+  .area .frame[data-f="glow"] { box-shadow: inset 0 0 0 2px var(--frame-color, var(--color-rec)), inset 0 0 24px var(--color-rec-glow); }
+  .area .frame__tag { inset: var(--space-xs) auto auto var(--space-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .count { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-md); }
   .count b { display: grid; place-items: center; width: calc(2 * var(--size-tile)); aspect-ratio: 1; border-radius: 50%; background: var(--color-rec); box-shadow: 0 0 24px var(--color-rec-glow); color: var(--color-rec-ink); font-family: var(--font-outlier); font-size: var(--size-tile); font-weight: 500; line-height: 1; animation: count var(--dur-once) var(--ease-out); }
   .count small { padding: var(--space-3xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--color-control-2); color: var(--color-ink-2); font-size: var(--text-xs); }

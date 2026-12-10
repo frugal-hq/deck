@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowDisplayAffinity, SetWindowPos,
-    HWND_TOPMOST, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WDA_EXCLUDEFROMCAPTURE,
+    HWND_TOPMOST, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WDA_EXCLUDEFROMCAPTURE,
     WDA_NONE, WM_HOTKEY, WM_QUIT,
 };
 
@@ -28,7 +28,6 @@ const HOTKEYS: [(VIRTUAL_KEY, &str); 5] = [
     (VK_M, "mic"),
 ];
 
-static WINDOWS: Mutex<()> = Mutex::new(());
 static REC_TAB: Mutex<Pending> = Mutex::new(Pending {
     loaded: false,
     event: None,
@@ -84,12 +83,14 @@ fn pending(label: &str) -> &'static Mutex<Pending> {
 
 // Emits to a tool window now, or once its page loads: the first invocation can arrive before the renderer listens.
 pub(crate) fn deliver(window: &WebviewWindow, event: &'static str, payload: Value) -> Result<()> {
-    let mut state = pending(window.label()).lock().unwrap();
-    if state.loaded {
-        window.emit_to(window.label(), event, payload)?;
-    } else {
-        state.event = Some((event, payload));
+    {
+        let mut state = pending(window.label()).lock().unwrap();
+        if !state.loaded {
+            state.event = Some((event, payload));
+            return Ok(());
+        }
     }
+    window.emit_to(window.label(), event, payload)?;
     Ok(())
 }
 
@@ -131,12 +132,13 @@ fn build_window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
             .center()
             .background_color(Color(0x14, 0x17, 0x1b, 0xff))
             .on_page_load(|window, page| {
-                let mut state = pending(window.label()).lock().unwrap();
-                state.loaded = page.event() == PageLoadEvent::Finished;
-                if state.loaded {
-                    if let Some((event, payload)) = state.event.take() {
-                        let _ = window.emit_to(window.label(), event, payload);
-                    }
+                let event = {
+                    let mut state = pending(window.label()).lock().unwrap();
+                    state.loaded = page.event() == PageLoadEvent::Finished;
+                    if state.loaded { state.event.take() } else { None }
+                };
+                if let Some((event, payload)) = event {
+                    let _ = window.emit_to(window.label(), event, payload);
                 }
             })
             .build()?;
@@ -160,6 +162,19 @@ fn build_window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
     }
 }
 
+fn get_or_build_window(app: &AppHandle, label: &str) -> Result<(WebviewWindow, bool)> {
+    if let Some(window) = app.get_webview_window(label) {
+        return Ok((window, false));
+    }
+
+    // Build on the calling thread: queueing onto the UI thread and waiting deadlocks when the caller is the UI thread.
+    // Two callers racing on the same label: the loser's build fails and it takes the winner's window.
+    match build_window(app, label) {
+        Ok(window) => Ok((window, true)),
+        Err(error) => app.get_webview_window(label).map(|window| (window, false)).ok_or(error),
+    }
+}
+
 #[tauri::command]
 pub async fn rec_open(app: AppHandle, tab: Option<String>) -> Value {
     response((|| {
@@ -179,11 +194,7 @@ pub async fn rec_open(app: AppHandle, tab: Option<String>) -> Value {
 
 // Deck Rec's or Deck Snap's window, built hidden the first time; `show` brings it to the front.
 pub(crate) fn open_tool(app: &AppHandle, label: &str, show: bool) -> Result<WebviewWindow> {
-    let _windows = WINDOWS.lock().unwrap();
-    let window = match app.get_webview_window(label) {
-        Some(window) => window,
-        None => build_window(app, label)?,
-    };
+    let (window, _) = get_or_build_window(app, label)?;
     if show {
         window.show()?;
         window.unminimize()?;
@@ -208,10 +219,9 @@ pub async fn rec_window(
         if rect.as_ref().is_some_and(|rect| rect.w == 0 || rect.h == 0) {
             bail!("Recorder overlay dimensions must be positive");
         }
-        let _windows = WINDOWS.lock().unwrap();
         let (window, created) = match app.get_webview_window(&label) {
             Some(window) => (window, false),
-            None if show => (build_window(&app, &label)?, true),
+            None if show => get_or_build_window(&app, &label)?,
             None => return Ok(json!({ "ok": true })),
         };
         if !show {
@@ -226,8 +236,20 @@ pub async fn rec_window(
             unsafe { SetWindowDisplayAffinity(window.hwnd()?, affinity)? };
         }
         if let Some(rect) = rect {
-            window.set_position(PhysicalPosition::new(rect.x, rect.y))?;
-            window.set_size(PhysicalSize::new(rect.w, rect.h))?;
+            if label == "rec-frame" {
+                // Move and resize together so the old frame never extends past the new target. Landing on a monitor
+                // with another scale sends WM_DPICHANGED, and the window rescales its size and spills onto the next
+                // monitor: the second call puts it back on the exact target, now at the right scale.
+                let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+                for _ in 0..2 {
+                    unsafe {
+                        SetWindowPos(window.hwnd()?, None, rect.x, rect.y, rect.w.try_into()?, rect.h.try_into()?, flags)?;
+                    }
+                }
+            } else {
+                window.set_position(PhysicalPosition::new(rect.x, rect.y))?;
+                window.set_size(PhysicalSize::new(rect.w, rect.h))?;
+            }
         }
         if let Some(ignore) = click_through.or_else(|| {
             (created && matches!(label.as_str(), "rec-ink" | "rec-frame")).then_some(true)
@@ -247,11 +269,17 @@ pub async fn rec_window(
 #[tauri::command]
 pub async fn rec_raise(app: AppHandle) -> Value {
     response((|| {
-        for label in ["rec-cam", "rec-bar"] {
-            if let Some(window) = app.get_webview_window(label) {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                unsafe { SetWindowPos(window.hwnd()?, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)? };
-            }
+        // Snapshot the registry before querying HWNDs or sending window messages.
+        let windows = app.webview_windows();
+        let labels = ["rec-cam", "rec-bar"];
+        let hwnds = labels
+            .into_iter()
+            .filter_map(|label| windows.get(label))
+            .map(|window| window.hwnd())
+            .collect::<tauri::Result<Vec<_>>>()?;
+        for hwnd in hwnds {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)? };
         }
         Ok(json!({ "ok": true }))
     })())

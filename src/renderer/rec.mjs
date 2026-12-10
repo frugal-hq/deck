@@ -2,7 +2,7 @@
 // 'deckRec' (shared with the main window) and maps to recorder_start; the preview, meters and recordings are live.
 import { loadLocale, applyI18n, t, tp, currentLanguage } from './i18n.mjs';
 import { initTooltips } from './tips.mjs';
-import { barRect, camRect, cardRect, frameRect, saveFrameImage, spaceText } from './rec-live.mjs';
+import { barRect, camRect, cameraInputs, cardRect, frameRect, openCamera, saveFrameImage, spaceText } from './rec-live.mjs';
 
 const tauri = window.__TAURI__;
 // Commands answer {error} when they fail; a rejected call (a missing command, a refused permission) takes the same shape.
@@ -205,7 +205,7 @@ function drawPreview() {
   $('pv-frame').dataset.f = s.frame.style;
   document.documentElement.style.setProperty('--frame-color', COLORS[s.frame.color] ?? COLORS.rec);
   const cam = $('pv-cam');
-  cam.hidden = !s.camera.on || s.kind === 'camera';
+  cam.hidden = !s.camera.on || s.kind === 'camera' || recording();
   Object.assign(cam.dataset, { shape: s.camera.shape, size: s.camera.size, pos: s.camera.pos });
   if (s.kind === 'window' && sources && !s.hwnd) $('pv-desk').replaceChildren(emptyState(t('recorder.window.empty')));
   const { name, size } = source();
@@ -403,17 +403,10 @@ async function loadSources() {
   syncLive();
 }
 
-// The screens side by side, scaled into the map and aligned at the bottom, like the preview.
 function drawMap(monitors) {
-  const [width, height, gap] = [84, 26, 3];
-  const scale = Math.min((width - gap * (monitors.length - 1)) / monitors.reduce((sum, monitor) => sum + monitor.width, 0), height / Math.max(...monitors.map((monitor) => monitor.height)));
-  let left = 0;
   $('map').replaceChildren(...monitors.map((monitor) => {
     const button = node('button', null, String(monitor.index + 1));
     button.type = 'button';
-    const [w, h] = [Math.round(monitor.width * scale), Math.round(monitor.height * scale)];
-    Object.assign(button.style, { inset: `${height - h}px auto auto ${Math.round(left)}px`, width: `${w}px`, height: `${h}px` });
-    left += monitor.width * scale + gap;
     button.dataset.monitor = monitor.index;
     button.setAttribute('aria-label', t('rec.screen.name', { n: monitor.index + 1 }));
     button.dataset.tip = t('rec.screen.tip', { n: monitor.index + 1, size: dims(monitor.width, monitor.height) });
@@ -422,13 +415,12 @@ function drawMap(monitors) {
 }
 
 async function loadCameras() {
-  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-  cameras = devices.filter((device) => device.kind === 'videoinput');
+  cameras = await cameraInputs();
   for (const select of [$('camera-source'), $('camera-device')]) {
-    select.replaceChildren(...(cameras.length ? cameras.map((camera, i) => new Option(camera.label || t('rec.camera.n', { n: i + 1 }), camera.deviceId)) : [new Option(t('rec.camera.none'), '')]));
-    select.disabled = !cameras.length;
+    const options = cameras.filter((device) => device.deviceId).map((camera, i) => new Option(camera.label || t('rec.camera.n', { n: i + 1 }), camera.deviceId));
+    select.replaceChildren(new Option(t(cameras.length ? 'rec.camera.default' : 'rec.camera.none'), ''), ...options);
+    select.disabled = !options.length;
   }
-  if (!cameras.some((camera) => camera.deviceId === s.camera.device)) s.camera.device = cameras[0]?.deviceId || null;
   draw();
   syncLive();
 }
@@ -495,6 +487,7 @@ async function showShot(shot) {
 // The camera: the bubble over the preview, or the whole preview for the Camera source.
 let camStream = null;
 let camWanted = null;
+let camRequest = 0;
 const screenVideo = Object.assign(node('video', 'screen__shot'), { muted: true, playsInline: true, autoplay: true });
 screenVideo.addEventListener('loadedmetadata', () => {
   $('pv-screen').style.setProperty('--ar', `${screenVideo.videoWidth} / ${screenVideo.videoHeight}`);
@@ -502,20 +495,27 @@ screenVideo.addEventListener('loadedmetadata', () => {
   drawFooter();
 });
 async function syncCamera() {
-  const want = active() && (s.kind === 'camera' || s.camera.on) ? s.camera.device ?? '' : null;
+  const want = active() && !recording() && !camShown && (s.kind === 'camera' || s.camera.on) ? s.camera.device ?? '' : null;
   if (want !== camWanted) {
     camWanted = want;
+    const request = ++camRequest;
+    const current = () => request === camRequest;
     camStream?.getTracks().forEach((track) => track.stop());
     camStream = null;
     if (want !== null) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: want ? { deviceId: { exact: want } } : true });
-        if (camWanted !== want) return stream.getTracks().forEach((track) => track.stop());
+        const stream = await openCamera(want, current, (id) => {
+          s.camera.device = camWanted = id;
+          save();
+          draw();
+        });
+        if (!stream) return;
+        if (!current()) return stream.getTracks().forEach((track) => track.stop());
         camStream = stream;
         // Device names come with the permission.
-        if (!cameras.some((camera) => camera.label)) loadCameras();
+        if (!cameras.length || cameras.some((camera) => !camera.label)) loadCameras();
       } catch (error) {
-        if (camWanted !== want) return;
+        if (!current()) return;
         camWanted = null;
         if (s.kind === 'camera') $('pv-desk').replaceChildren(emptyState(t('rec.camera.failed', { error: String(error) }), syncCamera));
         else fail(t('rec.camera.failed', { error: String(error) }));
@@ -589,16 +589,57 @@ async function overlay(label, options) {
 }
 const hide = (...labels) => Promise.all(labels.map((label) => invoke('rec_window', { label, show: false })));
 
-// The recorded rectangle and the screen under its middle, in physical pixels.
+// A window can straddle displays or have its center in a gap. Use the display with the most of the target.
+function targetDisplay(displays, target) {
+  let display = displays[0];
+  let area = 0;
+  for (const candidate of displays) {
+    const rect = frameRect(candidate, target);
+    if (rect && rect.w * rect.h > area) {
+      display = candidate;
+      area = rect.w * rect.h;
+    }
+  }
+  return display;
+}
+
+// The recorded rectangle and its display, in physical pixels.
 async function place(options) {
   const [target, found] = await Promise.all([invoke('recorder_target_rect', { options }), invoke('recorder_sources')]);
   if (target.error || found.error) return { error: target.error ?? found.error };
-  const [x, y] = [target.x + target.w / 2, target.y + target.h / 2];
-  const monitor = found.monitors.find((m) => x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height) ?? found.monitors[0];
-  return { target, display: { x: monitor.x, y: monitor.y, w: monitor.width, h: monitor.height, sf: monitor.sf, work: monitor.work } };
+  const displays = found.monitors.map(({ x, y, width: w, height: h, sf, work }) => ({ x, y, w, h, sf, work }));
+  return { target, displays, display: targetDisplay(displays, target) };
 }
 
-const showFrame = () => overlay('rec-frame', { rect: frameRect(session.display, session.target, s.frame.style), exclude: true, clickThrough: true });
+function showFrame() {
+  const { display, target } = session;
+  const rect = frameRect(display, target);
+  session.frameView = { target, rect };
+  return rect ? overlay('rec-frame', { rect, exclude: true, clickThrough: true }) : hide('rec-frame');
+}
+// Window capture follows the HWND. Keep the frame inside its current on-screen bounds too.
+async function followFrame(mine, options) {
+  const { displays } = mine;
+  let previous = JSON.stringify(mine.frameView);
+  while (session === mine && live()) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (session !== mine || !live()) break;
+    const target = await invoke('recorder_target_rect', { options });
+    if (session !== mine || !live()) break;
+    const rect = target.error ? null : frameRect(targetDisplay(displays, target), target);
+    const view = { target, rect };
+    const next = JSON.stringify(view);
+    if (next === previous) continue;
+    if (JSON.stringify(rect) !== JSON.stringify(mine.frameView.rect)) {
+      if (rect) await overlay('rec-frame', { rect, exclude: true, clickThrough: true });
+      else await hide('rec-frame');
+    }
+    previous = next;
+    mine.frameView = view;
+    if (session === mine && live()) publish(['rec-frame']);
+  }
+}
+
 function showCam() {
   // The camera alone is the recorded window: it stays where it is.
   if (s.kind === 'camera') return overlay('rec-cam', { exclude: false });
@@ -606,8 +647,11 @@ function showCam() {
   return overlay('rec-cam', { rect: camRect(session.display, session.target, s.camera.pos, bubble), exclude: false });
 }
 const showInk = () => overlay('rec-ink', { clickThrough: !(session.pen || session.spot) });
-// The camera and the bar stay over the ink.
-const raiseOverlays = () => invoke('rec_raise');
+let raising = Promise.resolve();
+function raiseOverlays() {
+  raising = raising.then(() => invoke('rec_raise'));
+  return raising;
+}
 
 // The camera alone: Deck's camera window, 720p in the middle of the screen, recorded as a window.
 const cameraSize = (monitor) => ({ width: Math.min(1280, monitor.width), height: Math.min(720, monitor.height) });
@@ -618,6 +662,7 @@ async function cameraWindow() {
   const { width: w, height: h } = cameraSize(monitor);
   const rect = { x: monitor.x + Math.round((monitor.width - w) / 2), y: monitor.y + Math.round((monitor.height - h) / 2), w, h };
   camShown = true;
+  syncCamera();
   const shown = await invoke('rec_window', { label: 'rec-cam', show: true, rect, exclude: false });
   return shown?.error ? shown : invoke('rec_hwnd', { label: 'rec-cam' });
 }
@@ -655,8 +700,10 @@ function abort() {
 async function openOverlays() {
   const { x, y, w, h } = session.display;
   await overlay('rec-ink', { rect: { x, y, w, h }, exclude: false, clickThrough: true });
-  if (s.frame.style !== 'none' || s.frame.tag) await showFrame();
-  else await hide('rec-frame');
+  if (s.frame.style !== 'none' || s.frame.tag) {
+    await showFrame();
+    if (s.kind === 'window' && taken?.kind === 'window') followFrame(session, taken);
+  } else await hide('rec-frame');
   if (session.cam) await showCam();
   else await hide('rec-cam');
   // With the bar off its window still loads, hidden: the note shortcut shows it.
@@ -768,6 +815,13 @@ const ACTIONS = {
     if (session.cam) await raiseOverlays();
     publish();
   },
+  'cam-migrate': ({ device, id }) => {
+    if (!id || s.camera.device !== device) return;
+    s.camera.device = id;
+    save();
+    draw();
+    publish();
+  },
   pen: ({ on }) => live() && setTool('pen', Boolean(on)),
   spot: ({ on }) => live() && setTool('spot', Boolean(on)),
   'pen-set': (details) => {
@@ -850,6 +904,7 @@ tauri.event.listen('recorder-state', ({ payload }) => setState(payload));
 const hideCam = () => {
   camShown = false;
   hide('rec-cam');
+  syncCamera();
 };
 
 // recorder_start's options from Deck Rec's own; the camera source adds its window.
@@ -908,7 +963,6 @@ export async function startRecording() {
   if (!recording()) setState({ state: 'recording', id: result.id ?? null });
   if (session.phase === 'stopped') return started(null);
   Object.assign(session, { phase: rec.state === 'paused' ? 'paused' : 'recording', count: 0, ms: rec.ms, at: Date.now(), id: rec.id ?? result.id ?? null, cam: s.camera.on || s.kind === 'camera' });
-  // frugal: the overlays stay where the target started; a recorded window that moves leaves its frame behind.
   await openOverlays();
   if (s.bar.shrink) windowAction('hide');
   return started(null);

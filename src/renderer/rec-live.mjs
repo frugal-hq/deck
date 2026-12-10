@@ -60,11 +60,70 @@ export function cardRect(display, w, h) {
   return { x: Math.round(work.x + work.w * 0.97 - width), y: Math.round(work.y + work.h * 0.96 - height), w: width, h: height };
 }
 
-// The frame window around the target: grown by the margins rec-frame.mjs insets its frame by, in CSS pixels.
-const FRAME_MARGINS = { none: [6, 36, 6, 6], corners: [6, 26, 6, 6], glow: [30, 30, 30, 30], image: [14, 36, 14, 14] };
-export function frameRect({ sf }, target, style) {
-  const [left, top, right, bottom] = (FRAME_MARGINS[style] ?? FRAME_MARGINS.corners).map((n) => Math.round(n * sf));
-  return { x: target.x - left, y: target.y - top, w: target.w + left + right, h: target.h + top + bottom };
+// The frame window covers only the target's visible portion on its recording monitor.
+export function frameRect(display, target) {
+  const x = Math.max(display.x, target.x);
+  const y = Math.max(display.y, target.y);
+  const w = Math.min(display.x + display.w, target.x + target.w) - x;
+  const h = Math.min(display.y + display.h, target.y + target.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+const virtualCamera = /virtual|obs|manycam|snap camera|splitcam|xsplit|droidcam|iriun|epoccam|vcam|mmhmm|nvidia broadcast/i;
+export async function cameraInputs() {
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  return devices.filter((device) => device.kind === 'videoinput')
+    .sort((a, b) => cameraPriority(a) - cameraPriority(b));
+}
+const cameraPriority = ({ label }) => !label ? 1 : virtualCamera.test(label) ? 2 : 0;
+
+// `migrate` gets the physical camera opened in place of a saved virtual one.
+export async function openCamera(device, current, migrate) {
+  const open = (id) => navigator.mediaDevices.getUserMedia({ video: id ? { deviceId: { exact: id } } : true });
+  const physicalId = (inputs) => inputs.find((camera) => camera.deviceId && cameraPriority(camera) === 0)?.deviceId;
+  const savedVirtual = (inputs) => inputs.some((camera) => camera.deviceId === device && cameraPriority(camera) === 2);
+  const replaceVirtual = async (id) => {
+    const stream = await open(id);
+    if (current()) migrate?.(id);
+    return stream;
+  };
+
+  let inputs = await cameraInputs();
+  if (!current()) return null;
+  const preferred = physicalId(inputs);
+  const wasVirtual = device && savedVirtual(inputs);
+  if (preferred && wasVirtual) return replaceVirtual(preferred);
+
+  let stream;
+  if (device) {
+    try {
+      stream = await open(device);
+    } catch (error) {
+      // A saved device can be unplugged, or hidden from enumeration until the camera permission is granted.
+      if (error.name !== 'NotFoundError' && error.name !== 'OverconstrainedError') throw error;
+    }
+    if (!stream) inputs = await cameraInputs();
+  }
+  const physical = physicalId(inputs);
+  if (!stream && physical) {
+    if (!current()) return null;
+    return wasVirtual || (device && savedVirtual(inputs)) ? replaceVirtual(physical) : open(physical);
+  }
+
+  // WebView2 may hide labels and other devices until the first camera is open.
+  if (!current()) return stream ?? null;
+  const openedSaved = Boolean(stream);
+  stream ??= await open();
+  const track = stream.getVideoTracks()[0];
+  if (openedSaved && cameraPriority(track) === 0 && !wasVirtual) return stream;
+  const discovered = await cameraInputs();
+  const id = physicalId(discovered);
+  const replaceSaved = openedSaved && (wasVirtual || cameraPriority(track) === 2 || savedVirtual(discovered));
+  if (current() && id && (!openedSaved || replaceSaved) && id !== track.getSettings().deviceId) {
+    stream.getTracks().forEach((track) => track.stop());
+    return replaceSaved ? replaceVirtual(id) : open(id);
+  }
+  return stream;
 }
 // The camera window: a bubble of `size` CSS pixels in its corner of the target, the preview's 3% and 5% in.
 export function camRect({ sf }, target, pos, size) {

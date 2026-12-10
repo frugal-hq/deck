@@ -28,17 +28,17 @@
 .desk { position: absolute; inset: 0; overflow: hidden; border-radius: var(--radius-sm); background: radial-gradient(120% 90% at 80% 10%, var(--color-wall-2), var(--color-wall)); }
 
 /* frame styles around the recorded area (replaces Windows' yellow border) */
-.frame { position: absolute; inset: -6px; pointer-events: none; border-radius: 10px; }
+/* drawn inside the target, as rec-frame.html draws it on screen: nothing past its edges */
+.frame { position: absolute; inset: 0; pointer-events: none; border-radius: 10px; }
 .frame[data-f="corners"] { --c: var(--frame-color, var(--color-rec)); background:
   linear-gradient(var(--c), var(--c)) top left / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) top left / 3px 22px no-repeat,
   linear-gradient(var(--c), var(--c)) top right / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) top right / 3px 22px no-repeat,
   linear-gradient(var(--c), var(--c)) bottom left / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) bottom left / 3px 22px no-repeat,
   linear-gradient(var(--c), var(--c)) bottom right / 22px 3px no-repeat, linear-gradient(var(--c), var(--c)) bottom right / 3px 22px no-repeat; }
-.frame[data-f="glow"] { box-shadow: 0 0 0 2px var(--frame-color, var(--color-rec)), 0 0 24px var(--color-rec-glow); }
-.frame[data-f="image"] { inset: -14px; border: 10px solid transparent; border-image: repeating-linear-gradient(45deg, var(--color-accent) 0 10px, var(--color-paper-3) 10px 20px) 10; border-radius: 0; }
+.frame[data-f="glow"] { box-shadow: inset 0 0 0 2px var(--frame-color, var(--color-rec)), inset 0 0 24px var(--color-rec-glow); }
+.frame[data-f="image"] { border: 10px solid transparent; border-image: repeating-linear-gradient(45deg, var(--color-accent) 0 10px, var(--color-paper-3) 10px 20px) 10; border-radius: 0; }
 .frame[data-f="none"] { display: none; }
-.frame__tag { position: absolute; inset: -26px auto auto 0; display: flex; align-items: center; gap: var(--space-2xs); padding: 1px var(--space-xs); border-radius: var(--radius-sm); background: var(--color-rec); color: var(--color-rec-ink); font-family: var(--font-outlier); font-size: 0.6875rem; }
-.frame[data-f="none"] + .frame__tag, .frame[data-f="image"] ~ .frame__tag { inset-block-start: -36px; }
+.frame__tag { position: absolute; inset: var(--space-xs) auto auto var(--space-xs); display: flex; align-items: center; gap: var(--space-2xs); padding: 1px var(--space-xs); border-radius: var(--radius-sm); background: var(--color-rec); color: var(--color-rec-ink); font-family: var(--font-outlier); font-size: 0.6875rem; }
 
 .cam { position: absolute; inset: auto 3% 5% auto; width: 14%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: radial-gradient(circle at 50% 38%, oklch(72% 0.05 60) 0 17%, transparent 18%), radial-gradient(ellipse 34% 26% at 50% 92%, oklch(55% 0.06 250) 0 99%, transparent 100%), oklch(35% 0.02 250); box-shadow: 0 0 0 3px var(--color-paper-3), var(--shadow-float); }
 .cam[data-shape="rounded"] { border-radius: var(--radius-card); } .cam[data-shape="square"] { border-radius: var(--radius-xs); }
@@ -66,13 +66,13 @@
 .source__row { display: flex; gap: var(--space-sm); align-items: stretch; }
 .targets > [data-for] { display: none; align-items: center; gap: var(--space-sm); min-width: 0; flex: 1; }
 .targets[data-kind="monitor"] [data-for="monitor"], .targets[data-kind="window"] [data-for="window"], .targets[data-kind="region"] [data-for="region"], .targets[data-kind="camera"] [data-for="camera"] { display: flex; }
-.map { position: relative; width: 132px; height: 54px; flex: none; }
-.map button { position: absolute; display: grid; place-items: center; border: 0; border-radius: var(--radius-xs); background: var(--color-control); color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
+.map { display: flex; align-items: center; gap: var(--space-2xs); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.map button { display: grid; place-items: center; flex: none; width: var(--size-control-xs); height: var(--size-control-xs); padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-control); color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); line-height: 1; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
 .map button:hover { background: var(--color-rule-2); color: var(--color-ink); }
 .map button[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); }
-.map button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.map button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .targets__meta { color: var(--color-muted); font-size: var(--text-xs); }
-.targets select { min-width: 0; flex: 1; }
+.targets select { flex: 0 1 auto; min-width: 0; max-width: 14rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .presets { display: flex; gap: var(--space-2xs); }
 
 /* side settings */
@@ -97,7 +97,6 @@
 .fr[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent); }
 .fr:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 .fr span { position: relative; width: 40px; height: 26px; border-radius: 3px; background: var(--color-control); }
-.fr span .frame { inset: -3px; }
 .fr span .frame[data-f="corners"] { background-size: 9px 2px, 2px 9px, 9px 2px, 2px 9px, 9px 2px, 2px 9px, 9px 2px, 2px 9px; }
 .fr span .frame[data-f="image"] { inset: -5px; border-width: 4px; }
 .rx-swatches { display: flex; gap: var(--space-2xs); }
@@ -199,12 +198,22 @@
 .slide label:has(:checked) .icon { color: var(--color-accent); }
 .slide input { position: absolute; inset: 0; appearance: none; margin: 0; border-radius: var(--radius-pill); cursor: pointer; }
 .slide input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
-.source { display: flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: var(--space-sm); min-width: 0; }
-.targets { flex: none; min-width: 0; max-width: 22rem; height: calc(var(--size-control-sm) + 2 * var(--space-3xs) + 2px); min-height: 0; padding-inline: var(--space-sm); border-radius: var(--radius-pill); }
-.map { width: 84px; height: 26px; }
-.map button { font-size: 0.6875rem; }
+/* one line at any stage width: the sizes, the labels, then the screen name give way first */
+.source { display: flex; align-items: center; justify-content: safe center; gap: var(--space-sm); min-width: 0; container-type: inline-size; }
+.targets :is(.targets__name, .targets__meta), .targets select, .qt { white-space: nowrap; }
+#area { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (width < 1000px) { .qt__t { display: none; } }
+@container (width < 680px) { #monitor-size, #area-size { display: none; } }
+@container (width < 800px) { .rec[data-mode="basic"] :is(#monitor-size, #area-size) { display: none; } }
+@container (width < 600px) { .slide label > span { display: none; } }
+@container (width < 340px) { #monitor-name { display: none; } }
+.targets { flex: 0 1 auto; min-width: 0; max-width: 22rem; height: calc(var(--size-control-sm) + 2 * var(--space-3xs) + 2px); min-height: 0; padding-inline: var(--space-sm); border-radius: var(--radius-pill); }
+.targets[data-kind="monitor"] { padding-inline: var(--space-xs); }
+.targets[data-kind="monitor"] > [data-for="monitor"] { gap: var(--space-xs); }
+#monitor-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#monitor-size { flex: none; }
 .targets__name { font-size: var(--text-sm); }
-.targets__ratio { width: 6.5rem; flex: none !important; }
+.targets__ratio { flex: 0 1 6.5rem !important; min-width: 3.5rem; }
 .quick { display: flex; gap: var(--space-xs); flex: none; padding-left: var(--space-sm); border-left: 1px solid var(--color-rule); }
 .qt { display: inline-flex; align-items: center; gap: var(--space-xs); height: calc(var(--size-control-sm) + 2 * var(--space-3xs) + 2px); padding-inline: var(--space-sm); border: 0; border-radius: var(--radius-pill); background: var(--color-paper-2); color: var(--color-muted); font: inherit; font-size: var(--text-sm); cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .qt:hover { background: var(--color-control-2); color: var(--color-ink); }
