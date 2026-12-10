@@ -165,13 +165,17 @@ fn pick_origin(id: &str, hash: &Value, goal: &Value, at: &str, emissions: &[Valu
 }
 
 // Older Frugal handoffs can use dated section labels, and do not carry a session ID.
-fn handoff_quote(body: &str, first_prompt: bool) -> Option<String> {
+fn handoff_quote<'a>(body: &'a str, first_prompt: bool) -> Option<String> {
     let body = trim(body);
     let body = body.strip_prefix("<pasted_content>").map(trim).unwrap_or(body);
-    let body = body.strip_prefix("<command-message>frugal</command-message>").map(trim).unwrap_or(body);
-    let body = body.strip_prefix("<command-name>/frugal</command-name>").map(trim).unwrap_or(body);
+    // The plugin skill resolves "/frugal" to "frugal:frugal".
+    let strip = |body: &'a str, wrap: &dyn Fn(&str) -> String| ["frugal:frugal", "frugal"].iter()
+        .find_map(|name| body.strip_prefix(wrap(name).as_str())).map(trim).unwrap_or(body);
+    let body = strip(body, &|name| format!("<command-message>{name}</command-message>"));
+    let body = strip(body, &|name| format!("<command-name>/{name}</command-name>"));
     let body = body.strip_prefix("<command-args>").map(trim).unwrap_or(body);
-    let body = if let Some(rest) = body.strip_prefix("/frugal").filter(|rest| rest.starts_with(line_end)) { trim(rest) } else { body };
+    let body = ["/frugal:frugal", "/frugal"].iter().find_map(|command| body.strip_prefix(command).filter(|rest| rest.starts_with(line_end)))
+        .map(trim).unwrap_or(body);
     if first_prompt && !body.starts_with("Goal:") { return None; }
     let end = ["</pasted_content", "</command-args"].iter().filter_map(|tag| body.find(tag)).min().unwrap_or(body.len());
     let mut lines = body[..end].lines().skip_while(|line| !starts(line, "Goal:"));
@@ -314,6 +318,10 @@ pub fn open_index(file: &str) -> Result<Connection> {
     schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_archived (session_id TEXT PRIMARY KEY, at TEXT NOT NULL)"#)?;
     // Message search: a session's prompts and replies, one row per message. Folds case and accents.
     schema.execute_batch(r#"CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(session_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')"#)?;
+    // Version 5 rereads unlinked chats started with the namespaced "/frugal:frugal" command.
+    if version == 4 {
+        schema.execute_batch("UPDATE sessions SET mtime = NULL WHERE handoff_quote IS NULL AND first_prompt LIKE '%frugal:frugal%'")?;
+    }
     schema.execute_batch("PRAGMA user_version = 6")?;
     schema.commit()?;
     Ok(db)
@@ -2006,6 +2014,38 @@ mod tests {
         assert!(links.ambiguous.iter().any(|(child, candidates)| child == &id(2) && candidates.len() == 2));
         save_link(&f.db, &id(2), Some(&id(1)), "user", &mut None).unwrap();
         assert_eq!(session_parent(&f.db, &id(2)).unwrap(), Some(id(1)));
+    }
+
+    #[test]
+    fn namespaced_frugal_prompt_links_to_its_source() {
+        let block = "Goal: Keep the chat together\nProject: deck\nDone: Indexed the transcript\nPending: Restore tabs\nKey context: none\nNext step: Resume the chat";
+        let emitted = format!("Handing off.\n```\n/frugal\n{block}\nUsage: 160k (80%)\n```");
+        let prompt = format!("<command-message>frugal:frugal</command-message>\n<command-name>/frugal:frugal</command-name>\n<command-args>{block}\nUsage: 160k (80%)\n```\n\nGo on.</command-args>");
+        let quote = handoff_quote(&emitted, false);
+        assert!(quote.is_some());
+        assert_eq!(handoff_quote(&prompt, true), quote);
+        assert_eq!(handoff_quote(&format!("/frugal:frugal\n{block}"), true), quote);
+        assert_eq!(handoff_quote(&format!("/frugal\n{block}"), true), quote);
+        assert_eq!(handoff_quote(&prompt.replace("frugal:frugal", "frugal"), true), quote);
+        assert_eq!(handoff_quote(&prompt.replace("frugal:frugal", "other"), true), None);
+        let mut f = Fixture::new();
+        let reply = line(json!({"type": "assistant", "timestamp": "2026-11-05T00:01:00Z", "message": {"content": emitted}}));
+        f.write(1, &(f.user("start", "2026-11-05T00:00:00Z") + &reply));
+        f.write(2, &f.user(&prompt, "2026-11-05T00:02:00Z"));
+        f.write(3, &f.user(&prompt, "2026-11-05T00:03:00Z"));
+        f.scan();
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), Some(id(1)));
+        save_link(&f.db, &id(3), None, "user", &mut None).unwrap();
+        // A version 4 index stored no quote for these prompts.
+        f.db.execute_batch("UPDATE sessions SET handoff_quote = NULL; PRAGMA user_version = 4").unwrap();
+        f.db = open_index(f.dir.0.join("nested/deck.db").to_str().unwrap()).unwrap();
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), None);
+        f.scan();
+        assert_eq!(session_parent(&f.db, &id(2)).unwrap(), Some(id(1)));
+        assert_eq!(f.session(2)["parentId"], id(1));
+        assert_eq!(session_parent(&f.db, &id(3)).unwrap(), None);
+        assert_eq!(all(&f.db, "SELECT origin FROM session_links WHERE session_id = ?", [id(3)]).unwrap()[0]["origin"], "user");
+        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
     }
 
     // indexer.check.js:181-186: 4 assertions ported.
