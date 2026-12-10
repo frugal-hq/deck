@@ -35,4 +35,6 @@ chore: bump version to <version>
 
 [`release.yml`](.github/workflows/release.yml) runs on every push to `main`. If the checks in `test/` pass, it republishes `v<version>` with the version in `package.json`.
 
-The notes list the commits since `chore: bump version to <version>`, so that message must match exactly. A version with a hyphen, such as `0.2.0-beta.1`, is published as a prerelease.
+The release commit range starts with `chore: bump version to <version>`, so that message must match exactly. A version with a hyphen, such as `0.2.0-beta.1`, is published as a prerelease.
+
+Before pushing a release, run `node scripts/release-notes.mjs` to generate notes with Claude locally. Review and edit `docs/releases/<version>.md`, then commit it as `docs: release notes for <version>`. Without that file, the release lists the commits.
