@@ -5,6 +5,7 @@ import { groupChats, buildTree } from './chats.mjs';
 import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
+import { loginNotices, loginPrompt } from './notices.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
 import { initTooltips, tooltipPlacement } from './tips.mjs';
@@ -1972,6 +1973,7 @@ function activate(id) {
   }
   if (chat) chat.root.hidden = false;
   activeId = id;
+  loadNotices();
   render();
   markActiveSession();
   if (!chat) return syncTerminalButton();
@@ -5127,6 +5129,85 @@ async function loadAccounts(refresh = false) {
     drawAccounts();
   }
 }
+
+// Frugal's sign-in notices: a badge beside New chat and a panel with each signed-out account. Cheap: one local python call, no model.
+let notices = [];
+let noticesKey = '';
+let noticesSeq = 0;
+
+async function loadNotices() {
+  const seq = ++noticesSeq;
+  let rows = [];
+  try { rows = await deck.accountNotices('list', null, activeId); } catch { /* No python or no plugin: nothing to show. */ }
+  if (seq === noticesSeq) drawNotices(loginNotices(rows));
+}
+
+function drawNotices(list) {
+  const key = JSON.stringify([list, activeId]);
+  if (key === noticesKey) return;
+  noticesKey = key;
+  notices = list;
+  $('notices-open').hidden = !list.length;
+  $('notices-count').textContent = list.length ? tp('notices.count', list.length) : '';
+  $('notices-status').hidden = true;
+  $('notices-list').replaceChildren(...list.map(noticeRow));
+  if (!list.length && $('notices').matches(':popover-open')) $('notices').hidePopover();
+}
+
+function noticeRow(entry) {
+  const row = node('div', 'notice');
+  const text = node('span', 'notice__name', entry.name);
+  text.append(node('small', 'notice__meta', `${ACCOUNT_KINDS.get(entry.kind) ?? entry.kind} · ${t('account.signed-out')}`));
+  const action = (label, tip, run, className = 'btn') => {
+    const button = node('button', className, label);
+    button.type = 'button';
+    if (tip) button.dataset.tip = tip;
+    button.onclick = () => run(button);
+    return button;
+  };
+  const chat = chats.get(activeId);
+  const hideChat = action(t('notices.hide-chat.label'), t('notices.hide-chat.tip'), (button) => hideNotice(entry, button, false));
+  hideChat.disabled = !chat;
+  row.append(text, node('div', 'notice__acts'));
+  row.lastChild.append(
+    action(t('account.steps.sign-in'), '', () => signInNotice(entry), 'btn btn--accent'),
+    hideChat,
+    action(t('notices.hide-all.label'), t('notices.hide-all.tip'), (button) => hideNotice(entry, button, true)),
+  );
+  return row;
+}
+
+async function hideNotice(entry, button, everywhere) {
+  const buttons = $('notices-list').querySelectorAll('button');
+  for (const other of buttons) other.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  let failed = false;
+  try { await deck.accountNotices('dismiss', entry.id, everywhere ? null : activeId); } catch { failed = true; }
+  noticesKey = '';
+  await loadNotices();
+  if (failed) {
+    $('notices-status').textContent = t('notices.error');
+    $('notices-status').hidden = false;
+  }
+  for (const other of buttons) if (other.isConnected) { other.disabled = false; other.removeAttribute('aria-busy'); }
+}
+
+// The Deck's own login for delegates; any other account signs in with frugal's command typed into the active chat.
+function signInNotice(entry) {
+  $('notices').hidePopover();
+  const account = [...accountState.accounts, ...accountState.others].find((other) => other.id === entry.id);
+  if (account && !('kind' in account)) return signIn(account);
+  if (account && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) return signInDelegate(account);
+  const prompt = loginPrompt(entry.id);
+  if (prompt && activeId) deck.input(activeId, prompt);
+}
+
+$('notices').addEventListener('toggle', (event) => {
+  if (event.newState === 'closed' && !settingsDialog.open && !accountDialog.open) chats.get(activeId)?.term.focus();
+});
+accountDialog.addEventListener('close', loadNotices);
+window.addEventListener('focus', () => { if (!document.hidden) loadNotices(); });
+loadNotices();
 
 for (const id of ['accounts-state', 'settings-accounts-state']) $(id).querySelector('button').onclick = () => loadAccounts(true);
 deck.onAccounts(setAccounts);
