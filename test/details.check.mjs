@@ -77,7 +77,7 @@ class Text extends Element {
 }
 function text(value) { return new Text(value); }
 
-const stored = new Map([['summaries', 'true'], ['summary.tasks', 'line']]);
+const stored = new Map([['summaries', 'true'], ['summaries.ai', 'true'], ['summary.tasks', 'line']]);
 const asked = [];
 const modes = [];
 let broken = false;

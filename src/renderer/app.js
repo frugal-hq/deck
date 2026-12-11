@@ -2275,7 +2275,7 @@ let prefetchTimer = 0;
 function prefetchSummaries() {
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(async () => {
-    if (!summaries.enabled()) return;
+    if (!summaries.enabled() || !summaries.ai()) return;
     const pairs = await openChatTexts().catch(() => []);
     summaries.prefetch(pairs.map(([item, original]) => {
       if (!summaries.oneLine(item)) return [item, original];
@@ -2456,11 +2456,15 @@ async function openChatTexts() {
 
 function syncSummarySettings() {
   const on = summaries.enabled();
+  const ai = summaries.ai();
   $('settings-summaries').checked = on;
+  $('settings-summaries-ai').checked = ai;
+  $('settings-summaries-ai').disabled = !on;
   for (const [item] of SUMMARY_ITEMS) {
     for (const radio of document.getElementsByName(`summary-${item}`)) {
       radio.checked = radio.value === summaries.mode(item);
-      radio.disabled = !on;
+      // A description is new text, which only AI can write.
+      radio.disabled = !on || (item === 'descriptions' && !ai);
     }
   }
 }
@@ -2472,10 +2476,10 @@ function setSummaries(on) {
   if (on) prefetchSummaries();
 }
 
-$('settings-summaries').onchange = async (event) => {
+$('settings-summaries').onchange = (event) => setSummaries(event.target.checked);
+$('settings-summaries-ai').onchange = async (event) => {
   const toggle = event.target;
-  if (!toggle.checked) return setSummaries(false);
-  if (chats.size) {
+  if (toggle.checked && chats.size) {
     toggle.disabled = true;
     // A failed count still asks, with what the tabs alone would cost.
     const count = await openChatTexts().then((pairs) => summaries.pending(pairs)).catch(() => chats.size);
@@ -2486,7 +2490,10 @@ $('settings-summaries').onchange = async (event) => {
       return;
     }
   }
-  setSummaries(true);
+  localStorage.setItem('summaries.ai', toggle.checked);
+  syncSummarySettings();
+  summaries.reset();
+  if (toggle.checked) prefetchSummaries();
 };
 for (const [item] of SUMMARY_ITEMS) {
   for (const radio of document.getElementsByName(`summary-${item}`)) {
@@ -2545,7 +2552,7 @@ function drawCard() {
   const heading = node('strong', 'card__title', data.title);
   // A muted line on what the item is about, under its title; it fits one line like the title does, or as needed takes one or two.
   let about = null;
-  if (data.item && data.about && summaries.enabled() && summaries.mode('descriptions') !== 'off') {
+  if (data.item && data.about && summaries.enabled() && summaries.ai() && summaries.mode('descriptions') !== 'off') {
     about = node('span', 'card__about');
     summaryTitle(about, 'descriptions', data.about, 'about');
   }

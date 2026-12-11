@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createSummaries, commandItem, lineCapacity, lineChars, taskItem, visualLines, NEEDED_LINES } from '../src/renderer/summaries.mjs';
+import { createSummaries, commandItem, lineCapacity, lineChars, localSummary, taskItem, visualLines, NEEDED_CHARS, NEEDED_LINES } from '../src/renderer/summaries.mjs';
 
 const stored = new Map();
 const storage = { getItem: (key) => stored.get(key) ?? null };
@@ -27,7 +27,7 @@ const long = [1, 2, 3, 4, 5].map((n) => `a long enough title ${n}`);
 
 const summaries = create();
 // A line item gets no summary, and no request, until the renderer has measured the room for it.
-assert.equal(summaries.view('tasks', long[0], 20), long[0]);
+assert.equal(summaries.view('tasks', long[0]), long[0]);
 assert.equal(lineCapacity(200, 200, 30), null);
 assert.equal(lineCapacity(200, 100, 30), null);
 assert.equal(lineCapacity(0, 100, 30), null);
@@ -35,15 +35,40 @@ assert.equal(lineCapacity(200, 400, 40), 18);
 assert.equal(lineCapacity(200, 400, 40, 0), 20);
 assert.equal(lineCapacity(10, 400, 40), 12);
 assert.equal(lineCapacity(399, 400, 400), 80);
-// Off by default: nothing is asked and nothing changes.
-assert.equal(summaries.view('tasks', long[0], 20), long[0]);
+// Local summaries need no AI: markup, ANSI and fences go, a long path keeps its file name, the first sentence is cut at a word.
+assert.equal(localSummary('# **Fixed** the `parser` bug. More text follows.'), 'Fixed the parser bug.');
+assert.equal(localSummary('- see [the docs](https://example.com/a) now'), 'see the docs now');
+assert.equal(localSummary('\u001b[31mred\u001b[0m   text'), 'red text');
+assert.equal(localSummary('```js\nconst a = 1;\n```'), 'const a = 1;');
+assert.equal(localSummary('Cannot open C:\\Users\\Guts\\projects\\deck\\summaries.mjs now'), 'Cannot open …/summaries.mjs now');
+assert.equal(localSummary('Cannot open /home/guts/projects/deck/src/summaries.mjs now'), 'Cannot open …/summaries.mjs now');
+assert.equal(localSummary('See src/app.js now'), 'See src/app.js now');
+assert.equal(localSummary('\n\n  Second line wins.  Third. \nnext'), 'Second line wins.');
+assert.equal(localSummary('The quick brown fox jumps over the lazy dog', 20), 'The quick brown fox…');
+assert.equal(localSummary('The quick brown fox jumps over the lazy dog', 15), 'The quick…');
+assert.equal(localSummary('Supercalifragilistic', 8), 'Superca…');
+assert.equal(localSummary('Short one', 40), 'Short one');
+for (const empty of ['', '   ', null, undefined, '```\n```', '***']) assert.equal(localSummary(empty, 20), '');
+
+// Off by default: nothing is asked, nothing is cached, and a long text is shortened locally at no cost.
+assert.equal(summaries.enabled(), true);
+assert.equal(summaries.ai(), false);
+assert.equal(summaries.view('tasks', long[0], 20), 'a long enough title…');
+assert.equal(summaries.view('tasks', long[0]), long[0]);
+assert.equal(summaries.view('descriptions', long[0], 20), long[0]);
 assert.equal(summaries.mode('tasks'), 'line');
 assert.equal(summaries.mode('results'), 'needed');
+const wordy = 'word '.repeat(80);
+assert.ok(summaries.view('results', wordy).endsWith('…') && summaries.view('results', wordy).length <= NEEDED_CHARS);
+assert.equal(summaries.view('results', 'a short result'), 'a short result');
+assert.equal(summaries.view('failures', 'a short reason', true), 'a short reason');
 assert.equal(await summaries.pending([['tasks', long[0]], ['tabs', long[0]], ['tabs', 'short']]), 1);
 await idle();
 assert.equal(calls, 0);
+assert.equal(cache.size, 0);
 
-stored.set('summaries', 'true');
+stored.set('summaries.ai', 'true');
+summaries.reset();
 for (const text of [...long, 'short']) assert.equal(summaries.view('tasks', text, 20), text);
 await idle();
 assert.equal(calls, 5);

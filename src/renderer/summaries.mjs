@@ -1,4 +1,4 @@
-// Settings > Chats > Summaries: which texts get one, and the queue that asks for them. summary.rs makes and caches them.
+// Settings > Chats > Summaries: which texts get one, and the queue that asks for them. Local by default; with AI on, summary.rs makes and caches them.
 export const SUMMARY_ITEMS = [
   ['tasks', 'line'], ['commands', 'line'], ['monitors', 'line'], ['delegates', 'line'], ['tabs', 'line'],
   // What a task, command or monitor is about, under its title in the details card: a line for every item, or as needed one or two
@@ -37,6 +37,39 @@ export function lineChars(item, text, room) {
   return item === 'descriptions' || text.length > room + 2 ? room : null;
 }
 
+// Local summaries cost no tokens: the first sentence or meaningful line of a text, with its markup, ANSI codes and long paths
+// stripped, cut at a word boundary to the characters the box holds. A 'needed' text is cut at this length unless it already fits.
+export const NEEDED_CHARS = 240;
+const PATH = /(?:[A-Za-z]:[\\/]|~?[\\/]|\.{1,2}[\\/])?(?:[^\s\\/:]+[\\/]){2,}[^\s\\/]*/g;
+export function localSummary(text, chars) {
+  const line = String(text ?? '')
+    .replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]/g, '')
+    .split(/\r?\n/)
+    .filter((row) => !/^\s*(```|~~~)/.test(row))
+    .map((row) => row
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/^\s*(?:#{1,6}\s+|>+\s?|[-*+]\s+|\d+[.)]\s+)/, '')
+      .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
+      .replace(/\*(\S(?:.*?\S)?)\*/g, '$1')
+      .replace(/`([^`]*)`/g, '$1')
+      .replace(/<\/?[A-Za-z][^>]*>/g, ''))
+    .find((row) => /[\p{L}\p{N}]/u.test(row));
+  if (!line) return '';
+  const flat = line.replace(PATH, (path) => (path.length > 24 ? `…/${path.split(/[\\/]/).filter(Boolean).pop()}` : path)).replace(/\s+/g, ' ').trim();
+  const sentence = flat.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? flat;
+  if (!(chars > 0) || sentence.length <= chars) return sentence;
+  const head = sentence.slice(0, chars - 1);
+  const space = head.lastIndexOf(' ');
+  const cut = sentence[chars - 1] === ' ' || space <= chars / 2 ? head : head.slice(0, space);
+  return `${cut.replace(/[\s,;:.–-]+$/, '')}…`;
+}
+// What to show without AI: a line item needs the characters its box holds; a description is new text, so it stays as it is.
+function localView(item, mode, text, chars) {
+  if (item === 'descriptions') return text;
+  if (mode === 'line') return chars > 0 ? localSummary(text, Math.round(chars)) || text : text;
+  return chars === true || text.length > NEEDED_CHARS ? localSummary(text, NEEDED_CHARS) || text : text;
+}
+
 // After this many failures in a row (signed out, at a limit) the queue waits for the next settings change.
 const MAX_FAILURES = 3;
 
@@ -58,7 +91,10 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
   let failures = 0;
   let total = 0;
   let finished = 0;
-  const enabled = () => storage.getItem('summaries') === 'true';
+  // The master switch is on unless turned off; AI is its own opt-in, so only then do requests go out.
+  const enabled = () => storage.getItem('summaries') !== 'false';
+  const ai = () => storage.getItem('summaries.ai') === 'true';
+  const usesAi = () => enabled() && ai();
   const mode = (item) => {
     const stored = storage.getItem(`summary.${item}`);
     return MODES.includes(stored) ? stored : DEFAULTS[item];
@@ -72,7 +108,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
   };
 
   function pump() {
-    while (enabled() && running < concurrency && failures < MAX_FAILURES && queue.length) {
+    while (usesAi() && running < concurrency && failures < MAX_FAILURES && queue.length) {
       const entry = queue.shift();
       entry.state = 'busy';
       running++;
@@ -125,13 +161,15 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
 
   return {
     enabled,
+    ai,
     mode,
-    progress: () => ({ done: finished, total, active: enabled() && failures < MAX_FAILURES && total > finished }),
+    progress: () => ({ done: finished, total, active: usesAi() && failures < MAX_FAILURES && total > finished }),
     oneLine: (item) => enabled() && mode(item) === 'line',
     // What to show for a text now: its summary once there is one, else the text itself. Asks for what is missing.
     view(item, text, chars) {
       let length = mode(item);
       if (!enabled() || length === 'off' || !text) return text;
+      if (!ai()) return localView(item, length, text, chars);
       if (length === 'line') {
         if (!(chars > 0)) return text;
         length = `${lineMode(item)}:${Math.round(chars)}`;
@@ -148,6 +186,7 @@ export function createSummaries({ storage, lookup, make, onChange = () => {}, on
     },
     // Asks at once for every [item, text, chars] that is missing, as view() does, so progress() counts the whole set from the start.
     prefetch(entries) {
+      if (!usesAi()) return;
       for (const [item, text, chars] of entries) this.view(item, text, chars);
     },
     // How many of these [item, text] pairs would cost a call; also while the master switch is off.
