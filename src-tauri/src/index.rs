@@ -255,10 +255,10 @@ pub fn open_index(file: &str) -> Result<Connection> {
     let mut db = Connection::open(file)?;
     // Another instance may hold deck.db: rusqlite already waits 5 s for its lock; WAL lets readers run beside a writer.
     db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 6 { return Ok(db); }
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 7 { return Ok(db); }
     let schema = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = schema.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
-    if version >= 6 {
+    if version >= 7 {
         schema.commit()?;
         return Ok(db);
     }
@@ -280,7 +280,9 @@ pub fn open_index(file: &str) -> Result<Connection> {
     handoff_hash TEXT,
     handoff_goal TEXT,
     mtime INTEGER,
-    handoff_quote TEXT
+    handoff_quote TEXT,
+    summary TEXT,
+    code_title TEXT
   )"#)?;
     // Version 4 keeps cached rows visible and rereads transcripts without a fingerprint to import quoted handoffs.
     if version == 3 { schema.execute_batch("ALTER TABLE sessions ADD COLUMN mtime INTEGER; ALTER TABLE sessions ADD COLUMN handoff_quote TEXT")?; }
@@ -322,7 +324,18 @@ pub fn open_index(file: &str) -> Result<Connection> {
     if version == 4 {
         schema.execute_batch("UPDATE sessions SET mtime = NULL WHERE handoff_quote IS NULL AND first_prompt LIKE '%frugal:frugal%'")?;
     }
-    schema.execute_batch("PRAGMA user_version = 6")?;
+    // Version 7 adds what rules read: a session's summary line, the title its first real prompt gives, and the tools and files it used.
+    // Existing sessions keep showing while their transcripts are read again; the person's own tables stay.
+    for column in ["summary", "code_title"] {
+        let has: i64 = schema.query_row("SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = ?", [column], |r| r.get(0))?;
+        if has == 0 { schema.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"))?; }
+    }
+    schema.execute_batch(r#"CREATE TABLE IF NOT EXISTS session_tools (session_id TEXT NOT NULL, tool TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (session_id, tool, path)) WITHOUT ROWID"#)?;
+    schema.execute_batch(r#"CREATE INDEX IF NOT EXISTS session_tools_tool ON session_tools (tool)"#)?;
+    // The words of the message index, for the search that forgives typos and part-words.
+    schema.execute_batch(r#"CREATE VIRTUAL TABLE IF NOT EXISTS session_vocab USING fts5vocab(session_text, 'row')"#)?;
+    if version >= 3 && version < 7 { schema.execute_batch("UPDATE sessions SET mtime = NULL")?; }
+    schema.execute_batch("PRAGMA user_version = 7")?;
     schema.commit()?;
     Ok(db)
 }
@@ -385,11 +398,22 @@ fn message_text(record: &Value) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+// What the tool and file filters read: each tool Claude called, with the file it named (empty when it named none).
+fn tool_uses(record: &Value) -> Vec<(String, String)> {
+    if record["type"] != "assistant" || truthy(&record["isSidechain"]) { return Vec::new(); }
+    record["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use").filter_map(|b| {
+        let name = b["name"].as_str().filter(|name| !name.is_empty())?;
+        let path = ["file_path", "notebook_path", "path"].iter().find_map(|key| b["input"][*key].as_str()).unwrap_or("");
+        Some((name.chars().take(100).collect(), path.chars().take(500).collect()))
+    }).collect()
+}
+
 fn apply_record(row: &mut Value, record: &Value, emissions: &mut Vec<Value>, handoffs: &mut Option<&mut Vec<Value>>) {
     if truthy(&record["isSidechain"]) { return; }
     let kind = record["type"].as_str().unwrap_or("");
     if kind == "custom-title" { row["custom_title"] = text(&record["customTitle"]); }
     if kind == "ai-title" { row["ai_title"] = text(&record["aiTitle"]); }
+    if kind == "summary" { if let Some(summary) = record["summary"].as_str().and_then(crate::suggest::summary_title) { row["summary"] = json!(summary); } }
     if kind == "relocated" && record["relocatedCwd"].is_string() { row["cwd"] = record["relocatedCwd"].clone(); }
     if row["cwd"].is_null() { row["cwd"] = text(&record["cwd"]); }
     if row["entrypoint"].is_null() { row["entrypoint"] = text(&record["entrypoint"]); }
@@ -403,6 +427,7 @@ fn apply_record(row: &mut Value, record: &Value, emissions: &mut Vec<Value>, han
             row["handoff_goal"] = json!(block.as_ref().map(|b| &b.goal));
             row["handoff_quote"] = json!(first_text(content).as_str().and_then(|body| handoff_quote(body, true)));
         }
+        if row["code_title"].is_null() { row["code_title"] = json!(first_text(content).as_str().and_then(crate::suggest::real_prompt)); }
     }
     if kind == "user" || kind == "assistant" {
         if record["timestamp"].is_string() { row["last_at"] = record["timestamp"].clone(); }
@@ -466,18 +491,20 @@ fn sync_transcript(db: &Connection, file: &str, size: u64, mtime: i64, mut hando
         if had_row { handoffs = None; }
         row = json!({"id": id, "file": file, "offset": 0, "cwd": null, "entrypoint": null, "custom_title": null,
             "ai_title": null, "first_prompt": null, "turns": 0, "last_at": null, "started_at": null,
-            "handoff_hash": null, "handoff_goal": null, "handoff_quote": null});
+            "handoff_hash": null, "handoff_goal": null, "handoff_quote": null, "summary": null, "code_title": null});
     }
     row["file"] = json!(file);
     row["size"] = json!(size);
     let mut emissions = Vec::new();
     let mut texts = Vec::new();
+    let mut tools: HashSet<(String, String)> = HashSet::new();
     let start = row["offset"].as_u64().unwrap();
     let mut reader = fs::File::open(file)?;
     let on_line = |line: &str| {
         if let Ok(record) = serde_json::from_str::<Value>(line) {
             if record.is_object() || record.is_array() { apply_record(&mut row, &record, &mut emissions, &mut handoffs); }
             if let Some(text) = message_text(&record) { texts.push(text); }
+            tools.extend(tool_uses(&record));
         }
     };
     let offset = if copy { read_lines(flate2::read::GzDecoder::new(reader), 0, on_line)? } else {
@@ -487,22 +514,27 @@ fn sync_transcript(db: &Connection, file: &str, size: u64, mtime: i64, mut hando
     row["offset"] = json!(offset);
     db.execute_batch("SAVEPOINT sync_transcript")?;
     let saved = (|| -> rusqlite::Result<()> {
+        // A rebuild reads the whole transcript again, so the tools it used are replaced, never added to.
+        if rebuild { db.execute("DELETE FROM session_tools WHERE session_id = ?", [&id])?; }
         if rebuild && had_row {
             db.execute("DELETE FROM session_handoffs WHERE session_id = ?", [&id])?;
             remove_session_text(db, &id, text_rows.filter(|_| needs_import))?;
         }
-        db.prepare_cached(r#"INSERT OR REPLACE INTO sessions (id, file, size, offset, cwd, entrypoint, custom_title, ai_title, first_prompt, turns, last_at, started_at, handoff_hash, handoff_goal, mtime, handoff_quote)
-    VALUES (:id, :file, :size, :offset, :cwd, :entrypoint, :custom_title, :ai_title, :first_prompt, :turns, :last_at, :started_at, :handoff_hash, :handoff_goal, :mtime, :handoff_quote)"#)?.execute(named_params! {
+        db.prepare_cached(r#"INSERT OR REPLACE INTO sessions (id, file, size, offset, cwd, entrypoint, custom_title, ai_title, first_prompt, turns, last_at, started_at, handoff_hash, handoff_goal, mtime, handoff_quote, summary, code_title)
+    VALUES (:id, :file, :size, :offset, :cwd, :entrypoint, :custom_title, :ai_title, :first_prompt, :turns, :last_at, :started_at, :handoff_hash, :handoff_goal, :mtime, :handoff_quote, :summary, :code_title)"#)?.execute(named_params! {
             ":id": row["id"].as_str(), ":file": row["file"].as_str(), ":size": row["size"].as_i64(), ":offset": row["offset"].as_i64(),
             ":cwd": row["cwd"].as_str(), ":entrypoint": row["entrypoint"].as_str(), ":custom_title": row["custom_title"].as_str(),
             ":ai_title": row["ai_title"].as_str(), ":first_prompt": row["first_prompt"].as_str(), ":turns": row["turns"].as_i64(),
             ":last_at": row["last_at"].as_str(), ":started_at": row["started_at"].as_str(), ":handoff_hash": row["handoff_hash"].as_str(),
-            ":handoff_goal": row["handoff_goal"].as_str(), ":mtime": mtime, ":handoff_quote": row["handoff_quote"].as_str()
+            ":handoff_goal": row["handoff_goal"].as_str(), ":mtime": mtime, ":handoff_quote": row["handoff_quote"].as_str(),
+            ":summary": row["summary"].as_str(), ":code_title": row["code_title"].as_str()
         })?;
         let mut save = db.prepare_cached("INSERT OR IGNORE INTO session_handoffs (session_id, hash, goal, at) VALUES (?, ?, ?, ?)")?;
         for e in emissions { save.execute(params![id, e["hash"].as_str(), e["goal"].as_str(), e["at"].as_str()])?; }
         let mut add = db.prepare_cached("INSERT INTO session_text (session_id, body) VALUES (?, ?)")?;
         for text in texts { add.execute(params![id, text])?; }
+        let mut used = db.prepare_cached("INSERT OR IGNORE INTO session_tools (session_id, tool, path) VALUES (?, ?, ?)")?;
+        for (tool, path) in tools { used.execute(params![id, tool, path])?; }
         Ok(())
     })();
     if saved.is_err() { db.execute_batch("ROLLBACK TO sync_transcript; RELEASE sync_transcript")?; }
@@ -524,6 +556,7 @@ fn remove_session_text(db: &Connection, id: &str, text_rows: Option<&[i64]>) -> 
 fn remove_session(db: &Connection, file: &str, text_rows: Option<&[i64]>) -> Result<()> {
     let id = session_id(file);
     db.execute("DELETE FROM session_handoffs WHERE session_id = ?", [&id])?;
+    db.execute("DELETE FROM session_tools WHERE session_id = ?", [&id])?;
     remove_session_text(db, &id, text_rows)?;
     db.execute("DELETE FROM sessions WHERE id = ?", [&id])?;
     Ok(())
@@ -597,9 +630,12 @@ pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, u
 
 // Sessions whose messages hold every word, each word anywhere in the session and matched as a prefix.
 // frugal: words under 2 characters are left out; add a prefix index (fts5 prefix='2 3') if short prefixes get slow.
+fn fts_word(word: &str) -> Option<String> {
+    (word.chars().filter(|c| c.is_alphanumeric()).count() >= 2).then(|| format!("\"{}\"*", word.replace('"', "\"\"")))
+}
+
 fn fts_terms(query: &str) -> impl Iterator<Item = String> + '_ {
-    query.split_whitespace().filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() >= 2).take(8)
-        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+    query.split_whitespace().filter_map(fts_word).take(8)
 }
 
 pub fn search_text(db: &Connection, query: &str) -> Result<Vec<String>> {
@@ -620,6 +656,142 @@ pub fn excerpt(db: &Connection, session_id: &str, queries: &[String]) -> Result<
     if terms.is_empty() { return Ok(None); }
     Ok(db.prepare_cached("SELECT snippet(session_text, 1, '', '', '…', 30) FROM session_text WHERE session_text MATCH ? AND session_id = ? ORDER BY rank LIMIT 1")?
         .query_row(params![terms.join(" OR "), session_id], |r| r.get(0)).optional()?)
+}
+
+const FIND_LIMIT: usize = 100;
+const FIND_ROWS: i64 = 3000;
+// Below this many results, the search also tries words like the typed ones.
+const FIND_ENOUGH: usize = 5;
+
+// The messages that match, best first by bm25, each with the words around the match.
+fn ranked_messages(db: &Connection, expression: &str) -> Result<Vec<(String, f64, String)>> {
+    let mut query = db.prepare_cached("SELECT session_id, bm25(session_text), snippet(session_text, 1, '', '', '…', 16) FROM session_text WHERE session_text MATCH ?1 ORDER BY rank LIMIT ?2")?;
+    let rows = query.query_map(params![expression, FIND_ROWS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+// Sessions whose messages hold every expression (each in any message), best first; a lower score is a better match.
+fn ranked_sessions(db: &Connection, expressions: &[String]) -> Result<Vec<(String, f64, String)>> {
+    let mut found: Option<Vec<(String, f64, String)>> = None;
+    for expression in expressions {
+        let mut seen = HashSet::new();
+        let rows: Vec<_> = ranked_messages(db, expression)?.into_iter().filter(|(id, _, _)| seen.insert(id.clone())).collect();
+        found = Some(match found {
+            None => rows,
+            Some(before) => {
+                let scores: HashMap<&str, f64> = rows.iter().map(|(id, score, _)| (id.as_str(), *score)).collect();
+                before.into_iter().filter_map(|(id, score, snippet)| scores.get(id.as_str()).map(|next| (id, score + next, snippet))).collect()
+            }
+        });
+        if found.as_ref().is_some_and(Vec::is_empty) { break; }
+    }
+    let mut found = found.unwrap_or_default();
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    Ok(found)
+}
+
+// The words of the index that hold `word` or are about its length, for the typo search.
+fn vocabulary(db: &Connection, word: &str) -> Vec<String> {
+    let length = word.chars().count() as i64;
+    let like = format!("%{}%", word.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+    let found = (|| -> rusqlite::Result<Vec<String>> {
+        db.prepare_cached("SELECT term FROM session_vocab WHERE term LIKE ?1 ESCAPE '!' OR length(term) BETWEEN ?2 AND ?3 LIMIT 300000")?
+            .query_map(params![like, length - 3, length + 3], |r| r.get(0))?.collect()
+    })();
+    found.unwrap_or_default()
+}
+
+// Sessions that used every tool or touched every file named, or None when no such filter was typed.
+fn used(db: &Connection, column: &str, values: &[String]) -> Result<Option<HashSet<String>>> {
+    let mut found: Option<HashSet<String>> = None;
+    for value in values {
+        let like = format!("%{}%", value.to_lowercase().replace('\\', "/").replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+        let sql = format!("SELECT DISTINCT session_id FROM session_tools WHERE replace(lower({column}), '\\', '/') LIKE ?1 ESCAPE '!'");
+        let ids: HashSet<String> = db.prepare_cached(&sql)?.query_map([like], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        found = Some(match found { Some(before) => before.intersection(&ids).cloned().collect(), None => ids });
+    }
+    Ok(found)
+}
+
+// The projects folder's parent: the Claude config folder a transcript was written under. Archive copies carry no account.
+fn config_dir(file: &str) -> Option<String> {
+    if archive::is_copy(file) { return None; }
+    let mut up = Path::new(file).ancestors();
+    let projects = up.nth(2)?;
+    if projects.file_name()? != "projects" { return None; }
+    Some(up.next()?.to_string_lossy().replace('\\', "/").to_lowercase())
+}
+
+// What the search box finds: filters typed as folder:, account:, file:, tool:, before: and after:, then the words. Chats whose
+// title or folder holds every word come first, newest first; then those whose messages do, best match first (bm25) with the
+// words around the match. With few results, words like the typed ones (typos, part-words) are tried too.
+// `sessions` are the listed chats and `accounts` the Claude accounts (id, name, configDir), read only for account:.
+pub fn find_text(db: &Connection, sessions: &[Value], query: &str, accounts: &[Value]) -> Result<Vec<Value>> {
+    let q = crate::suggest::parse_query(query);
+    if q.words.is_empty() && !q.has_filters() { return Ok(Vec::new()); }
+    let (files, tools) = (used(db, "path", &q.file)?, used(db, "tool", &q.tool)?);
+    let dirs: Vec<Vec<String>> = q.account.iter().map(|wanted| {
+        let wanted = wanted.to_lowercase();
+        accounts.iter().filter(|a| a["id"].as_str().is_some_and(|id| id.to_lowercase().contains(&wanted)) || a["name"].as_str().is_some_and(|name| name.to_lowercase().contains(&wanted)))
+            .filter_map(|a| a["configDir"].as_str()).map(|dir| dir.replace('\\', "/").to_lowercase()).collect()
+    }).collect();
+    let folders: Vec<String> = q.folder.iter().map(|folder| folder.replace('\\', "/").to_lowercase()).collect();
+    let allowed: Vec<&Value> = sessions.iter().filter(|s| {
+        let id = s["id"].as_str().unwrap_or("");
+        let day = s["lastAt"].as_str().map_or("", |at| at.get(..10).unwrap_or(at));
+        let cwd = s["cwd"].as_str().unwrap_or("").replace('\\', "/").to_lowercase();
+        let account = s["file"].as_str().and_then(config_dir);
+        folders.iter().all(|folder| cwd.contains(folder.as_str()))
+            && dirs.iter().all(|dirs| account.as_ref().is_some_and(|account| dirs.contains(account)))
+            && q.after.as_deref().is_none_or(|after| day >= after) && q.before.as_deref().is_none_or(|before| day < before)
+            && files.as_ref().is_none_or(|ids| ids.contains(id)) && tools.as_ref().is_none_or(|ids| ids.contains(id))
+    }).collect();
+    let mut found: Vec<Value> = Vec::new();
+    if q.words.is_empty() {
+        found.extend(allowed.iter().take(FIND_LIMIT).map(|s| json!({"id": s["id"], "snippet": null})));
+        return Ok(found);
+    }
+    let ids: HashSet<&str> = allowed.iter().filter_map(|s| s["id"].as_str()).collect();
+    let expressions: Vec<String> = q.words.iter().filter_map(|word| fts_word(word)).take(8).collect();
+    let mut hits = if expressions.is_empty() { Vec::new() } else { ranked_sessions(db, &expressions)? };
+    hits.retain(|(id, _, _)| ids.contains(id.as_str()));
+    let snippet = |hit: Option<&(String, f64, String)>| hit.map_or(Value::Null, |(_, _, text)| json!(single_line(text, 160)));
+    let words: Vec<String> = q.words.iter().map(|word| word.to_lowercase()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    for s in &allowed {
+        let tags = s["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+        let text = format!("{} {} {} {}", s["title"].as_str().unwrap_or(""), s["cwd"].as_str().unwrap_or(""), s["space"].as_str().unwrap_or(""), tags).to_lowercase();
+        let id = s["id"].as_str().unwrap_or("");
+        if words.iter().all(|word| text.contains(word.as_str())) && seen.insert(id.to_owned()) {
+            found.push(json!({"id": id, "snippet": snippet(hits.iter().find(|hit| hit.0 == id))}));
+        }
+    }
+    for hit in &hits {
+        if seen.insert(hit.0.clone()) { found.push(json!({"id": hit.0, "snippet": snippet(Some(hit))})); }
+    }
+    if found.len() < FIND_ENOUGH {
+        let mut like: Vec<String> = Vec::new();
+        for word in &words {
+            let near = crate::suggest::similar_terms(word, &vocabulary(db, word), 12);
+            match (near.is_empty(), fts_word(word)) {
+                (false, _) => like.push(near.iter().map(|term| format!("\"{}\"", term.replace('"', "\"\""))).collect::<Vec<_>>().join(" OR ")),
+                (true, Some(exact)) => like.push(exact),
+                (true, None) => {}
+            }
+        }
+        if !like.is_empty() {
+            for hit in ranked_sessions(db, &like).unwrap_or_default() {
+                if ids.contains(hit.0.as_str()) && seen.insert(hit.0.clone()) { found.push(json!({"id": hit.0, "snippet": snippet(Some(&hit))})); }
+            }
+        }
+    }
+    found.truncate(FIND_LIMIT);
+    Ok(found)
+}
+
+fn single_line(text: &str, max: usize) -> String {
+    let line = collapse_ws(text);
+    if line.chars().count() <= max { line } else { line.chars().take(max).collect::<String>() + "…" }
 }
 
 pub fn open_read() -> Result<Connection> {
@@ -695,7 +867,7 @@ pub fn list_index(db: &Connection) -> Result<Value> {
     let mut folders = HashMap::new();
     let mut sessions = Vec::new();
     for mut row in all(db, r#"SELECT id, file, cwd, COALESCE(NULLIF(custom_title, ''), NULLIF(a.title, ''), NULLIF(ai_title, ''), first_prompt, 'Untitled') AS title, last_at AS lastAt, started_at AS startedAt, turns, COALESCE(pinned, 0) AS pinned, space, COALESCE(tags, '[]') AS tags,
-      CASE WHEN g.name = '' THEN NULL ELSE COALESCE(g.name, a.topic) END AS topic, NULLIF(g.name, '') AS userGroup, COALESCE(g.name = '', 0) AS noGroup, a.title AS autoTitle, NULLIF(custom_title, '') AS customTitle, NULLIF(ai_title, '') AS aiTitle, first_prompt AS firstPrompt, ar.at AS archivedAt,
+      CASE WHEN g.name = '' THEN NULL ELSE COALESCE(g.name, a.topic) END AS topic, NULLIF(g.name, '') AS userGroup, COALESCE(g.name = '', 0) AS noGroup, a.title AS autoTitle, NULLIF(custom_title, '') AS customTitle, NULLIF(ai_title, '') AS aiTitle, first_prompt AS firstPrompt, summary, code_title AS codeTitle, ar.at AS archivedAt,
       EXISTS(SELECT 1 FROM deck_sessions d WHERE d.id = sessions.id) AS deck
     FROM sessions LEFT JOIN session_org o ON o.session_id = id LEFT JOIN session_auto a ON a.session_id = id LEFT JOIN session_group g ON g.session_id = id LEFT JOIN session_archived ar ON ar.session_id = id
     WHERE turns > 0 AND cwd IS NOT NULL AND last_at IS NOT NULL AND COALESCE(entrypoint, '') <> 'sdk-cli'
@@ -715,12 +887,22 @@ pub fn list_index(db: &Connection) -> Result<Value> {
     }
     let listed: HashMap<_, _> = sessions.iter().map(|s| (s["id"].as_str().unwrap().to_owned(), s)).collect();
     let brief = |s: &Value| json!({"id": s["id"], "title": s["title"], "cwd": s["cwd"], "lastAt": s["lastAt"]});
+    // Rules settle most of the joins that have several possible origins; what is left is a tie for Claude or the person.
+    let settle = |info: &Value, kept: &[String]| -> Option<String> {
+        let rows: Vec<&Value> = std::iter::once(info).chain(kept.iter().map(|id| listed[id])).collect();
+        let accounts: Vec<Option<String>> = rows.iter().map(|s| s["file"].as_str().and_then(config_dir)).collect();
+        let joined: Vec<crate::suggest::Joined> = rows.iter().zip(&accounts).map(|(s, account)| crate::suggest::Joined {
+            cwd: s["cwd"].as_str().unwrap_or(""), account: account.as_deref(), started: s["startedAt"].as_str().unwrap_or(""), ended: s["lastAt"].as_str().unwrap_or(""),
+        }).collect();
+        crate::suggest::pick_join(&joined[0], &joined[1..]).map(|at| kept[at].clone())
+    };
     let ChatLinks { mut parents, ambiguous } = chat_links(db)?;
     let mut unresolved = Vec::new();
     for (id, candidates) in ambiguous {
         let Some(info) = listed.get(&id) else { continue };
         let kept: Vec<_> = candidates.into_iter().filter(|id| listed.contains_key(id)).collect();
         if kept.len() == 1 { parents.insert(id, kept[0].clone()); }
+        else if let Some(parent) = settle(info, &kept).filter(|_| kept.len() > 1) { parents.insert(id, parent); }
         else if !kept.is_empty() {
             let mut entry = brief(info);
             entry["candidates"] = json!(kept.iter().map(|id| brief(listed[id])).collect::<Vec<_>>());
@@ -1494,6 +1676,22 @@ pub fn sessions_all(index: State<Index>, ids: Option<HashSet<String>>) -> Value 
     }
 }
 
+// The palette's search: ranked chats, each with the words around the match in its messages.
+#[tauri::command]
+pub async fn sessions_find(app: AppHandle, query: String) -> std::result::Result<Vec<Value>, String> {
+    if query.encode_utf16().count() > 500 { return Ok(Vec::new()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        (|| -> Result<Vec<Value>> {
+            let sessions = app.state::<Index>().get("sessions");
+            let accounts = if query.to_lowercase().contains("account:") {
+                let home = PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(|| crate::i18n::t("error.no-user-folder", &[]))?);
+                crate::accounts::Accounts::new(home.clone(), home.join(".codex")).claude_accounts()
+            } else { Vec::new() };
+            find_text(&open_read()?, sessions.as_array().map_or(&[][..], Vec::as_slice), &query, &accounts)
+        })().map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn sessions_search(query: String) -> std::result::Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || open_read().and_then(|db| search_text(&db, &query)).map_err(|e| e.to_string()))
@@ -2045,7 +2243,7 @@ mod tests {
         assert_eq!(f.session(2)["parentId"], id(1));
         assert_eq!(session_parent(&f.db, &id(3)).unwrap(), None);
         assert_eq!(all(&f.db, "SELECT origin FROM session_links WHERE session_id = ?", [id(3)]).unwrap()[0]["origin"], "user");
-        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
+        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 7);
     }
 
     // indexer.check.js:181-186: 4 assertions ported.
@@ -2165,7 +2363,7 @@ mod tests {
         assert_eq!(f.index()["modelWorkspaces"], 0);
         assert!(save_workspace(&f.db, Some("SUPPORT"), Some("  ")).unwrap());
         assert_eq!(f.index()["workspaces"], json!({"plan": "User"}));
-        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
+        assert_eq!(all(&f.db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 7);
         f.write("a", &f.user("alpha", "2026-05-01T00:00:00Z"));
         f.write("b", &f.user("beta", "2026-05-02T00:00:00Z"));
         f.write("c", &f.user("gamma", "2026-05-03T00:00:00Z"));
@@ -2473,7 +2671,7 @@ mod tests {
         assert_eq!(f.index(), json!({"sidebarIcons": {"workspace": {}, "group": {}}, "workspaces": {}, "workspaceParents": {}, "modelWorkspaces": 0, "ambiguous": [], "modelJoins": 0,
             "sessions": [{"id": id(1), "file": f.file(1), "cwd": f.cwd, "title": "original", "lastAt": "2026-01-01T00:00:00Z",
                 "startedAt": "2026-01-01T00:00:00Z", "turns": 1, "missing": false, "pinned": false, "space": null, "tags": [], "topic": null,
-                "userGroup": null, "noGroup": false, "autoTitle": null, "customTitle": null, "aiTitle": null, "firstPrompt": "original",
+                "userGroup": null, "noGroup": false, "autoTitle": null, "customTitle": null, "aiTitle": null, "firstPrompt": "original", "summary": null, "codeTitle": "original",
                 "archivedAt": null, "archived": false, "stored": false, "deck": false, "parentId": null, "chatId": id(1)}]}));
         for value in [Value::Null, json!(false), json!(0), json!("")] {
             f.append(1, &f.user_extra("count", "2026-01-02T00:00:00Z", json!({"toolUseResult": value, "isMeta": value, "isSidechain": value})));
@@ -2608,7 +2806,7 @@ mod tests {
         f.db.close().unwrap();
         let db = open_index(file.to_str().unwrap()).unwrap();
         assert!(all(&db, "SELECT id, file FROM sessions", []).unwrap().is_empty());
-        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 6);
+        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 7);
         assert_eq!(all(&db, "SELECT session_id, pinned, space, tags FROM session_org", []).unwrap(),
             vec![json!({"session_id": id(1), "pinned": 1, "space": "Work", "tags": "[\"keep\"]"})]);
         assert_eq!(all(&db, "SELECT session_id, name FROM session_group", []).unwrap(), vec![json!({"session_id": id(1), "name": "Manual"})]);
@@ -2739,5 +2937,96 @@ mod tests {
         fs::remove_file(f.file(1)).unwrap();
         scan(&f.db, &[root], |_, _| {}).unwrap();
         assert!(find("icono").is_empty());
+    }
+
+    #[test]
+    fn summary_first_real_prompt_and_tools_are_indexed() {
+        let f = Fixture::new();
+        let tools = line(json!({"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": "C:\\work\\deck\\src\\app.js"}}, {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": "C:\\work\\deck\\src\\app.js"}}]}}));
+        let side = line(json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "tool_use", "name": "Task", "input": {}}]}}));
+        f.write(1, &format!("{}{}{}{tools}{side}", line(json!({"type": "summary", "summary": "  Login   fix ", "leafUuid": "x"})),
+            f.user("/clear", "2026-01-01T00:00:00Z"), f.user("fix the **login** in C:\\work\\deck\\src\\app.js", "2026-01-01T00:00:00Z")));
+        f.sync(1);
+        let row = f.row(1);
+        assert_eq!((row["summary"].as_str(), row["code_title"].as_str()), (Some("Login fix"), Some("fix the login in app.js")));
+        let used = all(&f.db, "SELECT tool, path FROM session_tools ORDER BY tool", []).unwrap();
+        assert_eq!(used, vec![json!({"tool": "Bash", "path": ""}), json!({"tool": "Edit", "path": "C:\\work\\deck\\src\\app.js"})]);
+        assert_eq!(f.session(1)["codeTitle"], "fix the login in app.js");
+        f.write(1, &f.user("short", "2026-02-01T00:00:00Z"));
+        f.sync(1);
+        assert!(all(&f.db, "SELECT * FROM session_tools", []).unwrap().is_empty(), "a rebuilt session forgets the tools it no longer has");
+        f.write(1, &f.user("short", "2026-02-01T00:00:00Z"));
+        fs::remove_file(f.file(1)).unwrap();
+        f.scan();
+        assert!(all(&f.db, "SELECT * FROM session_tools", []).unwrap().is_empty());
+    }
+
+    #[test]
+    fn version_six_index_gains_columns_and_rereads_without_losing_user_data() {
+        let f = Fixture::new();
+        f.write(1, &(line(json!({"type": "summary", "summary": "Kept"})) + &f.user("hello there", "2026-01-01T00:00:00Z")));
+        f.sync(1);
+        save_group(&f.db, &id(1), Some("Manual")).unwrap();
+        f.db.execute_batch("ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN code_title; DROP TABLE session_tools; DROP TABLE session_vocab; PRAGMA user_version = 6").unwrap();
+        let file = f.dir.0.join("nested/deck.db");
+        f.db.close().unwrap();
+        let db = open_index(file.to_str().unwrap()).unwrap();
+        assert_eq!(all(&db, "PRAGMA user_version", []).unwrap()[0]["user_version"], 7);
+        assert_eq!(all(&db, "SELECT mtime, summary, code_title FROM sessions", []).unwrap(), vec![json!({"mtime": null, "summary": null, "code_title": null})]);
+        assert_eq!(all(&db, "SELECT session_id, name FROM session_group", []).unwrap(), vec![json!({"session_id": id(1), "name": "Manual"})]);
+        assert_eq!(list_sessions(&db).unwrap().len(), 1, "the cached session shows while it is read again");
+        scan(&db, &[f.dir.0.join("projects").to_string_lossy().into_owned()], |_, _| {}).unwrap();
+        assert_eq!(all(&db, "SELECT summary, code_title FROM sessions", []).unwrap(), vec![json!({"summary": "Kept", "code_title": "hello there"})]);
+        assert_eq!(all(&db, "SELECT COUNT(*) AS n FROM session_text", []).unwrap()[0]["n"], 1, "the message index is not doubled");
+        assert!(all(&db, "SELECT term FROM session_vocab", []).unwrap().iter().any(|row| row["term"] == "hello"));
+    }
+
+    #[test]
+    fn find_ranks_filters_and_forgives_typos() {
+        let f = Fixture::new();
+        let edit = |path: &str| line(json!({"type": "assistant", "timestamp": "2026-03-01T00:00:01Z", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": path}}]}}));
+        f.write(1, &(f.user("billing invoice invoice invoice", "2026-03-01T00:00:00Z") + &edit("C:\\work\\deck\\src\\billing.rs")));
+        f.write(2, &f.user(&format!("{} invoice {}", "lorem ipsum dolor sit amet ".repeat(8), "consectetur adipiscing ".repeat(8)), "2026-06-01T00:00:00Z"));
+        f.write(3, &f.user("gardening notes about tomatoes", "2026-04-01T00:00:00Z"));
+        f.scan();
+        let sessions = list_sessions(&f.db).unwrap();
+        let find = |query: &str| find_text(&f.db, &sessions, query, &[]).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let ranked = find_text(&f.db, &sessions, "invoice", &[]).unwrap();
+        assert_eq!(ranked.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), [json!(id(1)), json!(id(2))], "the denser message ranks first");
+        assert!(ranked[0]["snippet"].as_str().unwrap().contains("invoice"));
+        assert_eq!(find("tomato"), [id(3)], "a prefix finds the word");
+        assert_eq!(find("invoise"), [id(1), id(2)], "a typo finds the closest words");
+        assert_eq!(find("nvoic"), [id(1), id(2)], "so does the middle of a word");
+        assert!(find("zzzzqq").is_empty());
+        assert_eq!(find("invoice tool:edit"), [id(1)]);
+        assert_eq!(find("tool:EDIT"), [id(1)]);
+        assert_eq!(find("file:src/billing.rs"), [id(1)]);
+        assert_eq!(find("invoice file:SRC\\BILLING"), [id(1)]);
+        assert!(find("file:nothing.rs").is_empty());
+        assert_eq!(find("invoice after:2026-05-01"), [id(2)]);
+        assert_eq!(find("invoice before:2026-05-01"), [id(1)]);
+        assert_eq!(find("after:2026-03-15 before:2026-05-01"), [id(3)], "filters alone list the chats that pass");
+        assert_eq!(find("invoice folder:nowhere"), Vec::<String>::new());
+        let home = Path::new(&f.cwd).file_name().unwrap().to_string_lossy().to_lowercase();
+        assert_eq!(find(&format!("tomato folder:{home}")), [id(3)]);
+        assert!(find("").is_empty() && find("folder:").is_empty());
+        let accounts = [json!({"id": "main", "name": "Main account", "configDir": f.dir.0.to_string_lossy()}), json!({"id": "other", "name": "Other", "configDir": "X:\\nowhere"})];
+        let by = |query: &str| find_text(&f.db, &sessions, query, &accounts).unwrap().len();
+        assert_eq!((by("account:main"), by("account:MAIN tomato"), by("account:other"), by("account:nobody")), (3, 1, 0, 0));
+    }
+
+    #[test]
+    fn joins_with_several_origins_go_to_the_latest_one() {
+        let f = Fixture::new();
+        f.joined();
+        f.write(8, &fs::read_to_string(f.file(9)).unwrap());
+        f.sync(8);
+        assert!(f.index()["ambiguous"].as_array().unwrap().iter().any(|s| s["id"] == id(10)), "two origins that ended together stay for Claude");
+        f.append(8, &f.user("a later turn", "2026-04-01T12:00:00Z"));
+        f.sync(8);
+        assert_eq!(f.session(10)["parentId"], id(8));
+        assert!(!f.index()["ambiguous"].as_array().unwrap().iter().any(|s| s["id"] == id(10)));
     }
 }

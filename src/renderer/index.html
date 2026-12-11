@@ -243,17 +243,18 @@
 </div>
 <dialog id="palette" class="palette" closedby="any" aria-label="Search chats" data-i18n-aria-label="palette.label">
   <div class="palette__search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="palette-query" class="palette__query" type="text" role="combobox" aria-controls="palette-list" aria-expanded="true" aria-autocomplete="list" aria-label="Search chats" placeholder="Search titles, folders and messages" autocomplete="off" spellcheck="false" data-i18n-aria-label="palette.label" data-i18n-placeholder="palette.query.placeholder"></div>
+  <p id="palette-hint" class="palette__note" data-i18n="palette.hint">Filters: folder: account: file: tool: before: after: (dates as YYYY-MM-DD)</p>
+  <div id="palette-list" class="palette__list" role="listbox" aria-label="Chats" data-i18n-aria-label="palette.list.label"></div>
+  <div id="palette-state" class="empty" hidden>
+    <p id="palette-empty" role="status"></p>
+    <button id="palette-retry" class="btn" type="button" hidden data-i18n="common.retry">Retry</button>
+  </div>
   <div id="palette-ai" class="palette__ai" hidden>
     <select id="palette-model" aria-label="Model for AI search" data-i18n-aria-label="palette.model.label"><option value="haiku" selected>Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
     <select id="palette-effort" aria-label="Effort for AI search" data-i18n-aria-label="palette.effort.label"><option value="low" selected data-i18n="common.effort.low">Low</option><option value="medium" data-i18n="common.effort.medium">Medium</option><option value="high" data-i18n="common.effort.high">High</option></select>
     <button id="palette-ask" class="btn" type="button" data-tip="Describe the chat you are looking for and Claude finds it in your messages" data-i18n-tip="palette.ask.tip" data-i18n="palette.ask.label">Ask AI<kbd class="kbd" aria-hidden="true"><b>Ctrl</b><b>Enter</b></kbd></button>
   </div>
   <p id="palette-sends" class="palette__note" hidden></p>
-  <div id="palette-list" class="palette__list" role="listbox" aria-label="Chats" data-i18n-aria-label="palette.list.label"></div>
-  <div id="palette-state" class="empty" hidden>
-    <p id="palette-empty" role="status"></p>
-    <button id="palette-retry" class="btn" type="button" hidden data-i18n="common.retry">Retry</button>
-  </div>
 </dialog>
 <dialog id="organize" class="mdl" closedby="any" aria-labelledby="organize-title">
   <form id="organize-form" method="dialog">
@@ -443,28 +444,33 @@
       </div>
       <button class="btn btn--icon btn--ghost mdl__close" type="button" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <label class="organize__field" data-i18n="sort.scope.label">Sort with Claude<select id="sort-scope">
+    <label class="organize__field" data-i18n="sort.scope.label">Sort<select id="sort-scope">
       <option value="new" selected data-i18n="sort.scope.new">Chats without a topic</option>
       <option value="groups" data-i18n="sort.scope.groups">Groups I choose</option>
       <option value="all" data-i18n="sort.scope.all">Every chat</option>
     </select></label>
     <fieldset id="sort-groups" class="sort__groups" hidden><legend class="sort__legend" data-i18n="sort.groups.legend">Sorted again. Groups you set by hand stay</legend><div id="sort-group-list" class="sort__group-list"></div></fieldset>
-    <label class="organize__field" data-i18n="sort.notes.label">What you work on<textarea id="sort-notes" rows="2" maxlength="2000" placeholder="Your projects and how to split them, such as one group per product or client" spellcheck="false" data-i18n-placeholder="sort.notes.placeholder"></textarea></label>
     <div class="sort__options">
       <label class="organize__check" data-i18n="sort.rename.label"><input id="sort-rename" class="switch" type="checkbox" role="switch"> Rewrite titles</label>
-      <label class="organize__check" data-tip="After sorting, Claude moves your groups into workspaces. Workspaces you set by hand stay" data-i18n-tip="sort.nest.tip" data-i18n="sort.nest.label"><input id="sort-nest" class="switch" type="checkbox" role="switch"> Move groups into workspaces</label>
-    </div>
-    <div class="sort__options">
-      <label class="organize__field sort__pick" data-tip="Token counts are rough, from one measured run. Opus uses your plan limits faster per token than Sonnet, and Haiku slower" data-i18n-tip="sort.model.tip" data-i18n="sort.model.label">Model<select id="sort-model"><option value="opus">Opus</option><option value="sonnet" selected>Sonnet</option><option value="haiku">Haiku</option></select></label>
-      <label class="organize__field sort__pick" data-i18n="sort.effort.label">Effort<select id="sort-effort"><option value="low" data-i18n="common.effort.low">Low</option><option value="medium" selected data-i18n="common.effort.medium">Medium</option><option value="high" data-i18n="common.effort.high">High</option></select></label>
+      <label class="organize__check" data-tip="After sorting, move your groups into workspaces. Workspaces you set by hand stay" data-i18n-tip="sort.nest.tip" data-i18n="sort.nest.label"><input id="sort-nest" class="switch" type="checkbox" role="switch"> Move groups into workspaces</label>
     </div>
     <p id="sort-warning" class="organize__text" role="note"></p>
     <p id="sort-status" class="sort__status" role="status" hidden></p>
     <progress id="sort-progress" class="sort__progress" aria-label="Sorting progress" hidden data-i18n-aria-label="sort.progress.label"></progress>
+    <details id="sort-ai" class="sort__more">
+      <summary data-i18n="sort.claude.label">Claude options<svg class="icon disclosure" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+    <label class="organize__field" data-i18n="sort.notes.label">What you work on<textarea id="sort-notes" rows="2" maxlength="2000" placeholder="Your projects and how to split them, such as one group per product or client" spellcheck="false" data-i18n-placeholder="sort.notes.placeholder"></textarea></label>
+    <div class="sort__options">
+      <label class="organize__field sort__pick" data-tip="Token counts are rough, from one measured run. Opus uses your plan limits faster per token than Sonnet, and Haiku slower" data-i18n-tip="sort.model.tip" data-i18n="sort.model.label">Model<select id="sort-model"><option value="opus">Opus</option><option value="sonnet" selected>Sonnet</option><option value="haiku">Haiku</option></select></label>
+      <label class="organize__field sort__pick" data-i18n="sort.effort.label">Effort<select id="sort-effort"><option value="low" data-i18n="common.effort.low">Low</option><option value="medium" selected data-i18n="common.effort.medium">Medium</option><option value="high" data-i18n="common.effort.high">High</option></select></label>
+    </div>
+      <p id="sort-ai-cost" class="organize__text" role="note"></p>
+    </details>
     <details id="sort-more" class="sort__more">
       <summary data-i18n="sort.more.label">More tools<svg class="icon disclosure" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
       <div id="join-row" class="sort__joins" hidden><p id="join-text" class="organize__text"></p><button id="join-run" class="btn" type="button" data-tip="Let Claude choose the origin of these sessions" data-i18n-tip="sort.join.tip" data-i18n="sort.join.label">Resolve with Claude</button></div>
       <div class="sort__undo">
+        <button id="workspace-code" class="btn" type="button" data-tip="Move your groups into workspaces by parent folder, git owner and similar names. Nothing is sent" data-i18n-tip="sort.workspace-code.tip" data-i18n="sort.workspace-code.label">Group into workspaces</button>
         <button id="sort-restore" class="btn" type="button" data-tip="Put back the original session titles" data-i18n-tip="sort.restore.tip" data-i18n="sort.restore.label">Restore titles</button>
         <button id="join-undo" class="btn" type="button" data-tip="Remove the joins Claude chose" hidden data-i18n-tip="sort.join-undo.tip" data-i18n="sort.join-undo.label">Undo Claude's joins</button>
         <button id="workspace-undo" class="btn" type="button" data-tip="Remove the workspaces Claude chose" hidden data-i18n-tip="sort.workspace-undo.tip" data-i18n="sort.workspace-undo.label">Undo Claude's workspaces</button>
@@ -472,7 +478,8 @@
     </details>
     <div class="mdl__foot">
       <button id="sort-close" class="btn btn--ghost" type="button" data-tip="Close this menu" data-i18n-tip="sort.close.tip" data-i18n="common.close">Close</button>
-      <button id="sort-run" class="btn btn--accent" type="button" data-tip="Let Claude sort your chats into topics" data-i18n-tip="sort.run.tip" data-i18n="sort.run.label">Find topics</button>
+      <button id="sort-run" class="btn" type="button" data-tip="Let Claude sort your chats into topics" data-i18n-tip="sort.run.tip" data-i18n="sort.ai.label">Ask Claude instead</button>
+      <button id="sort-code-run" class="btn btn--accent" type="button" data-tip="Sort your chats into topics by folder, git repo and title words. Nothing is sent" data-i18n-tip="sort.code.tip" data-i18n="sort.code.label">Sort chats</button>
     </div>
   </form>
 </dialog>

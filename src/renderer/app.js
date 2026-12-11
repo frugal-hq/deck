@@ -6530,7 +6530,7 @@ let paletteSessions = [];
 let paletteRow = 0;
 let paletteChoose = null;
 // Message matches arrive after the title matches; an AI answer replaces both until the query changes.
-let paletteText = new Set();
+let paletteFound = null;
 let paletteAi = null;
 let paletteError = '';
 let paletteLoading = '';
@@ -6556,6 +6556,8 @@ function chooseFromPalette(session) {
 
 function paletteOption(session, index) {
   const row = sessionButton(session);
+  const snippet = paletteFound?.get(session.id);
+  if (snippet) row.append(node('span', 'session__snippet', snippet));
   row.id = `palette-option-${index}`;
   row.role = 'option';
   row.tabIndex = -1;
@@ -6565,10 +6567,12 @@ function paletteOption(session, index) {
   return addFolderLabel(row, session);
 }
 
+// Until the search answers, titles are matched here; a filter such as folder: only means something to the search.
+const PALETTE_FILTER = /\b(?:folder|account|file|tool|before|after):/i;
 function drawPalette() {
-  const titled = matchSessions(paletteSessions, paletteQuery.value);
-  const shown = new Set(titled.map((session) => session.id));
-  const matches = paletteAi ?? [...titled, ...paletteSessions.filter((session) => paletteText.has(session.id) && !shown.has(session.id))];
+  const byId = new Map(paletteSessions.map((session) => [session.id, session]));
+  const titled = PALETTE_FILTER.test(paletteQuery.value) ? [] : matchSessions(paletteSessions, paletteQuery.value);
+  const matches = paletteAi ?? (paletteFound ? [...paletteFound.keys()].map((id) => byId.get(id)).filter(Boolean) : titled);
   paletteList.replaceChildren(...matches.map(paletteOption));
   $('palette-empty').textContent = paletteLoading || paletteError || t('palette.empty');
   $('palette-state').hidden = matches.length > 0 && !paletteLoading && !paletteError;
@@ -6579,7 +6583,7 @@ function drawPalette() {
 function resetPaletteSearch() {
   paletteSearch += 1;
   clearTimeout(paletteTimer);
-  paletteText = new Set();
+  paletteFound = null;
   paletteAi = null;
   paletteError = '';
   paletteLoading = '';
@@ -6594,10 +6598,10 @@ function searchMessages() {
   if (!paletteLoading) return;
   paletteTimer = setTimeout(async () => {
     if (!palette.open) return;
-    const ids = await deck.searchMessages(query).catch((error) => (console.warn('Message search failed', error), null));
+    const found = await deck.findMessages(query).catch((error) => (console.warn('Message search failed', error), null));
     if (search !== paletteSearch || !palette.open) return;
     paletteLoading = '';
-    if (ids) paletteText = new Set(ids);
+    if (found) paletteFound = new Map(found.map(({ id, snippet }) => [id, snippet]));
     else {
       paletteError = t('palette.error.messages');
       $('palette-retry').onclick = searchMessages;
@@ -7188,6 +7192,7 @@ async function drawSortEstimate() {
   const options = sortOptions();
   const [topics, workspaces] = await Promise.all([deck.estimateTopics(options), deck.estimateWorkspaces()]);
   const nest = $('sort-nest').checked && workspaces.groups > 0;
+  $('workspace-code').disabled = !(workspaces.groups > 0);
   const extra = nest ? workspaces.tokens : 0;
   const plus = (costs) => costs && Object.fromEntries(Object.entries(costs).map(([key, value]) => [key, value + extra]));
   labelCosts($('sort-model'), plus(topics.byModel));
@@ -7198,13 +7203,16 @@ async function drawSortEstimate() {
   const sessions = topics.sessions && tp('sort.estimate.sessions', topics.sessions, { count: topics.sessions.toLocaleString('en-US') });
   const moving = nest && tp('sort.estimate.groups', workspaces.groups);
   const parts = sessions && moving ? t('sort.estimate.both', { sessions, moving }) : sessions || moving;
-  $('sort-run').disabled = !parts;
+  $('sort-run').disabled = $('sort-code-run').disabled = !parts;
   const warning = $('sort-warning');
+  const cost = $('sort-ai-cost');
+  cost.textContent = '';
   if (options.groups?.length === 0 && !nest) {
     warning.textContent = t('sort.estimate.choose-group');
   } else if (parts) {
+    warning.textContent = t('sort.estimate.local', { parts });
     const estimate = tp('sort.estimate.warning', tokens, { count: tokens.toLocaleString('en-US'), parts });
-    warning.textContent = time ? t('sort.estimate.with-time', { estimate, duration: time }) : estimate;
+    cost.textContent = time ? t('sort.estimate.with-time', { estimate, duration: time }) : estimate;
   } else {
     warning.textContent = t('sort.estimate.nothing');
   }
@@ -10084,6 +10092,30 @@ function lockSortDialog(locked) {
   for (const control of sortDialog.querySelector('form').elements) control.disabled = locked;
   $('sort-run').setAttribute('aria-busy', locked);
 }
+
+// The default run: topics, titles and workspaces from folders, git remotes and title words. Nothing leaves the computer.
+$('sort-code-run').onclick = async () => {
+  lockSortDialog(true);
+  sortStatus(t('sort.code.working'));
+  setSessionView('topics');
+  const result = await deck.runTopicsCode({ ...sortOptions(), nest: $('sort-nest').checked }).catch((error) => ({ error: error.message }));
+  lockSortDialog(false);
+  if (result.error) {
+    sortStatus(result.error, true);
+    drawSortEstimate();
+    return;
+  }
+  sortStatus('');
+  sortDialog.close();
+};
+$('workspace-code').onclick = async () => {
+  lockSortDialog(true);
+  sortStatus(t('sort.code.working'));
+  const result = await deck.runWorkspacesCode(sortOptions()).catch((error) => ({ error: error.message }));
+  lockSortDialog(false);
+  sortStatus(result.error ?? t('sort.workspace-code.done'), Boolean(result.error));
+  drawSortEstimate();
+};
 
 $('sort-run').onclick = async () => {
   lockSortDialog(true);

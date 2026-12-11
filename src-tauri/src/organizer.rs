@@ -1,6 +1,8 @@
-// Sorts sessions into topics and rewrites titles with one-shot `claude -p` calls. Sends titles only, never transcripts.
+// Sorts sessions into topics and rewrites titles, by rules (suggest.rs: folders, git remotes, title words) or with one-shot `claude -p` calls.
+// The calls send titles only, never transcripts.
 use crate::chat::{clean_env, find_claude};
 use crate::index::{self, Index};
+use crate::suggest;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -474,6 +476,80 @@ pub fn resolve_workspaces(claude: &str, env: &Value, sessions: &[Value], options
     Ok(clean_workspaces(&groups, &items["items"]))
 }
 
+// By rules: the same rows the calls above give, from the folders, git remotes and title words, with no model and no tokens.
+// A project is its git repo's name, else the folder of its git root, else the session's folder; a folder that names none is no project.
+pub fn project_of(cwd: &str) -> (Option<String>, Option<String>) {
+    let mut dir = Some(std::path::Path::new(cwd));
+    for _ in 0..12 {
+        let Some(at) = dir else { break };
+        let git = at.join(".git");
+        if git.exists() {
+            return match std::fs::read_to_string(git.join("config")).ok().and_then(|config| suggest::remote_slug(&config)) {
+                Some((owner, repo)) => (Some(repo), Some(owner)),
+                None => (at.file_name().map(|name| name.to_string_lossy().into_owned()), None),
+            };
+        }
+        dir = at.parent();
+    }
+    (None, None)
+}
+
+fn home_name() -> String {
+    std::env::var_os("USERPROFILE").and_then(|home| PathBuf::from(home).file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_default()
+}
+
+// The title rules give: the session's own summary line, else its first real prompt.
+fn code_title(session: &Value) -> Option<String> {
+    ["summary", "codeTitle"].iter().find_map(|key| session[*key].as_str().filter(|title| !title.is_empty()).map(str::to_owned))
+        .or_else(|| session["firstPrompt"].as_str().and_then(suggest::real_prompt))
+}
+
+// Topics (and titles, when `rename`) for the sessions `organize` would send, as the rows it saves. `home` is the folder name of the person's home.
+pub fn organize_code(sessions: &[Value], options: &Value, home: &str, mut project: impl FnMut(&str) -> (Option<String>, Option<String>)) -> Vec<Value> {
+    let rename = truthy(&options["rename"]);
+    let resort = truthy(&options["resort"]);
+    let groups = options.get("groups");
+    let pending: Vec<&Value> = sessions.iter().filter(|session| needs_work_at(session, rename, resort, groups)).collect();
+    let resorted = |session: &Value| resort || (groups.is_some_and(truthy) && in_groups(session, groups));
+    let mut known: Vec<(String, String)> = Vec::new();
+    for session in sessions.iter().filter(|session| truthy(&session["topic"]) && (truthy(&session["userGroup"]) || !resorted(session))) {
+        let topic = session["topic"].as_str().unwrap_or("").to_owned();
+        upsert(&mut known, topic.to_lowercase(), topic);
+    }
+    let sorting: Vec<&Value> = pending.iter().copied()
+        .filter(|session| !truthy(&session["noGroup"]) && (!truthy(&session["topic"]) || ((resort || groups.is_some_and(truthy)) && !truthy(&session["userGroup"])))).collect();
+    let items: Vec<suggest::Topiced> = sorting.iter().map(|session| {
+        let cwd = session["cwd"].as_str().unwrap_or("");
+        let name = project(cwd).0.or_else(|| Some(folder(cwd).to_owned())).filter(|name| !suggest::generic_folder(name, home));
+        suggest::Topiced { title: nullish_string(session, &["customTitle", "aiTitle", "firstPrompt"]), project: name }
+    }).collect();
+    let chosen: HashMap<&str, String> = sorting.iter().filter_map(|session| session["id"].as_str()).zip(suggest::topics(&items, &known.iter().map(|(_, topic)| topic.clone()).collect::<Vec<_>>())).collect();
+    pending.iter().filter_map(|session| {
+        let id = session["id"].as_str()?;
+        let topic = chosen.get(id).map(|topic| slice_16(&single_line(topic), 40)).or_else(|| session["topic"].as_str().map(str::to_owned));
+        let title = (rename && !truthy(&session["autoTitle"]) && !truthy(&session["customTitle"])).then(|| code_title(session)).flatten();
+        Some(json!({"id": id, "topic": topic, "title": title}))
+    }).collect()
+}
+
+// Groups into workspaces by the folder that holds their projects, the git owner of their repos and the first word of their names.
+pub fn workspaces_by_code(sessions: &[Value], mut project: impl FnMut(&str) -> (Option<String>, Option<String>)) -> Vec<Value> {
+    let mut grouped: Vec<suggest::GroupPlace> = Vec::new();
+    for session in sessions {
+        let Some(topic) = session["topic"].as_str().filter(|topic| !topic.is_empty()) else { continue };
+        let at = match grouped.iter().position(|group| group.name == topic) {
+            Some(at) => at,
+            None => { grouped.push(suggest::GroupPlace { name: topic.to_owned(), folders: Vec::new(), owners: Vec::new() }); grouped.len() - 1 }
+        };
+        let cwd = session["cwd"].as_str().unwrap_or("");
+        if !grouped[at].folders.iter().any(|folder| folder == cwd) {
+            grouped[at].folders.push(cwd.to_owned());
+            if let Some(owner) = project(cwd).1 { grouped[at].owners.push(owner); }
+        }
+    }
+    suggest::workspaces(&grouped).into_iter().map(|(group, workspace)| json!({"group": group, "workspace": slice_16(&workspace, 40)})).collect()
+}
+
 // AI search: one call turns the person's description into words to look for in messages, the message index finds
 // the sessions that hold them, and a second call picks and orders those by their titles and first prompts.
 const SEARCH_CANDIDATES: usize = 40;
@@ -610,6 +686,59 @@ pub async fn topics_run(app: AppHandle, options: Value) -> Value {
             });
             let _ = app.emit("topics:progress", json!([done, total]));
         }, BATCH_TIMEOUT_MS)
+    }).await
+}
+
+// The rule-based runs need no Claude, only that no run is under way.
+async fn by_rules(app: AppHandle, options: Value, work: impl FnOnce(&AppHandle, &Value) + Send + 'static) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_options(&options) || app.state::<Organizer>().0.lock().unwrap().is_some() { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); }
+        work(&app, &options);
+        json!({ "ok": true })
+    }).await.unwrap_or_else(|error| json!({ "error": error.to_string() }))
+}
+
+// Sorts by rules; with `nest`, also moves the groups into workspaces, from the topics this run just chose.
+#[tauri::command]
+pub async fn topics_run_code(app: AppHandle, options: Value) -> Value {
+    by_rules(app, options, |app, options| {
+        let index = app.state::<Index>();
+        let (sessions, workspaces) = (index.get("sessions"), index.get("workspaces"));
+        let mut cache: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        let mut project = |cwd: &str| cache.entry(cwd.to_owned()).or_insert_with(|| project_of(cwd)).clone();
+        let rows = organize_code(slice(&sessions), options, &home_name(), &mut project);
+        let workspace = workspace_of(&workspaces, &options["groups"]);
+        let mut placed: HashSet<String> = workspaces.as_object().into_iter().flatten().map(|(group, _)| group.to_lowercase()).collect();
+        let moves: Vec<(String, String)> = workspace.iter().flat_map(|workspace| {
+            rows.iter().filter_map(|row| row["topic"].as_str()).filter(|topic| placed.insert(topic.to_lowercase())).map(|topic| (topic.to_owned(), workspace.clone())).collect::<Vec<_>>()
+        }).collect();
+        let mut nested: Vec<Value> = Vec::new();
+        if truthy(&options["nest"]) {
+            let topics: HashMap<&str, &Value> = rows.iter().filter_map(|row| Some((row["id"].as_str()?, &row["topic"]))).collect();
+            let after: Vec<Value> = slice(&sessions).iter().map(|session| {
+                let mut session = session.clone();
+                if let Some(topic) = session["id"].as_str().and_then(|id| topics.get(id)) { session["topic"] = (*topic).clone(); }
+                session
+            }).collect();
+            nested = workspaces_by_code(&after, &mut project);
+        }
+        let (rows, nested) = (json!(rows), json!(nested));
+        index.run(move |db, _| {
+            index::save_automatic(db, &rows)?;
+            for (group, workspace) in &moves { index::save_workspace(db, Some(group), Some(workspace))?; }
+            index::save_model_workspaces(db, &nested)?;
+            Ok(true)
+        });
+    }).await
+}
+
+#[tauri::command]
+pub async fn workspaces_run_code(app: AppHandle, options: Value) -> Value {
+    by_rules(app, options, |app, _| {
+        let index = app.state::<Index>();
+        let mut cache: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        let rows = json!(workspaces_by_code(slice(&index.get("sessions")), |cwd| cache.entry(cwd.to_owned()).or_insert_with(|| project_of(cwd)).clone()));
+        index.run(move |db, _| index::save_model_workspaces(db, &rows).map(|()| true));
     }).await
 }
 
@@ -969,5 +1098,57 @@ fn main() {
         let hits = HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1), ("c".to_owned(), 1), ("gone".to_owned(), 5)]);
         let ids: Vec<&str> = search_candidates(&sessions, &hits).iter().map(|s| s["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn organize_code_sorts_by_project_then_title_words_and_titles_by_summary_or_prompt() {
+        let sessions = [
+            session("a", json!({"summary": "Login fix", "codeTitle": "fix the login"})),
+            session("b", json!({"cwd": "C:\\work\\deck\\src", "codeTitle": "rename the tab", "customTitle": "mine", "firstPrompt": "rename the tab"})),
+            session("c", json!({"cwd": "C:\\Users\\Guts\\Downloads", "firstPrompt": "invoice pdf layout", "codeTitle": null})),
+            session("d", json!({"cwd": "C:\\Users\\Guts\\Downloads", "firstPrompt": "invoice email reminders"})),
+            session("e", json!({"topic": "Keep", "autoTitle": "x"})),
+            session("f", json!({"topic": "Old", "codeTitle": "old chat title"})),
+            session("g", json!({"cwd": "C:\\Users\\Guts\\Downloads", "firstPrompt": "/clear", "noGroup": true})),
+        ];
+        let project = |cwd: &str| if cwd.contains("deck") { (Some("frugal-deck".to_owned()), Some("croa".to_owned())) } else { (None, None) };
+        let rows = organize_code(&sessions, &json!({"rename": true}), "Guts", project);
+        assert_eq!(values(rows), json!([
+            {"id": "a", "topic": "Frugal Deck", "title": "Login fix"},
+            {"id": "b", "topic": "Frugal Deck", "title": null},
+            {"id": "c", "topic": "Invoice", "title": "invoice pdf layout"},
+            {"id": "d", "topic": "Invoice", "title": "invoice email reminders"},
+            {"id": "f", "topic": "Old", "title": "old chat title"},
+            {"id": "g", "topic": null, "title": null},
+        ]));
+        let sorted = organize_code(&sessions, &json!({"rename": false}), "Guts", project);
+        assert!(sorted.iter().all(|row| row["title"].is_null()) && sorted.len() == 4);
+        let again = organize_code(&sessions, &json!({"rename": false, "groups": ["Old"]}), "Guts", project);
+        assert_eq!(values(again), json!([{"id": "f", "topic": "Frugal Deck", "title": null}]));
+        assert!(organize_code(&sessions[4..5], &json!({"rename": false}), "Guts", project).is_empty());
+    }
+
+    #[test]
+    fn workspaces_by_code_groups_by_folder_and_owner() {
+        let sessions = [
+            session("a", json!({"topic": "Api", "cwd": "F:\\clients\\acme\\api"})), session("b", json!({"topic": "Web", "cwd": "F:\\clients\\acme\\web"})),
+            session("c", json!({"topic": "Tool", "cwd": "F:\\tool"})), session("d", json!({"topic": "Lib", "cwd": "F:\\lib"})), session("e", json!({"topic": null, "cwd": "F:\\x"})),
+        ];
+        let rows = workspaces_by_code(&sessions, |cwd| (None, if cwd == "F:\\tool" || cwd == "F:\\lib" { Some("team".to_owned()) } else { None }));
+        assert_eq!(values(rows), json!([{"group": "Api", "workspace": "Acme"}, {"group": "Web", "workspace": "Acme"}, {"group": "Tool", "workspace": "Team"}, {"group": "Lib", "workspace": "Team"}]));
+        assert!(workspaces_by_code(&[], |_| (None, None)).is_empty());
+    }
+
+    #[test]
+    fn project_of_reads_the_git_remote_or_the_root_folder() {
+        let dir = TempDir::new();
+        fs::create_dir_all(dir.0.join("repo/.git")).unwrap();
+        fs::create_dir_all(dir.0.join("repo/src/deep")).unwrap();
+        fs::create_dir_all(dir.0.join("plain/.git")).unwrap();
+        fs::write(dir.0.join("repo/.git/config"), "[remote \"origin\"]\n\turl = git@github.com:acme/frugal-deck.git\n").unwrap();
+        let at = |path: &str| project_of(&dir.0.join(path).to_string_lossy());
+        assert_eq!(at("repo/src/deep"), (Some("frugal-deck".to_owned()), Some("acme".to_owned())));
+        assert_eq!(at("plain"), (Some("plain".to_owned()), None));
+        assert_eq!(project_of("Z:\\nowhere\\missing"), (None, None));
     }
 }

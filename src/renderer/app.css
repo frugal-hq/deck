@@ -574,6 +574,7 @@ meter::-webkit-meter-even-less-good-value { background: var(--color-bad); border
 .palette__list { display: grid; gap: var(--space-3xs); min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--color-control) transparent; }
 .palette__list .session { align-items: center; gap: var(--space-sm); padding: var(--space-2xs) var(--space-xs) var(--space-2xs) var(--space-sm); color: var(--color-ink-2); }
 .palette__list .session[aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-ink); }
+.session__snippet { flex: 1; min-width: 0; overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .palette__ai { display: flex; justify-content: flex-end; gap: var(--space-xs); font-size: var(--text-sm); }
 .palette__note { margin: 0; padding-inline: var(--space-sm); color: var(--color-muted); font-size: var(--text-xs); text-align: end; }
 .session__folder { max-width: 16ch; overflow: hidden; color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
