@@ -7532,10 +7532,10 @@ function busyPerf(button, busy) {
 const perfSuggestButton = $('perf-suggest');
 const perfSuggestion = $('perf-suggestion');
 async function askPerf(profile) {
-  perfSuggestion.replaceChildren(emptyState(t('settings.performance.suggest.asking')));
+  perfSuggestion.replaceChildren(emptyState(t('common.loading')));
   perfSuggestion.hidden = false;
   busyPerf(perfSuggestButton, true);
-  const reply = await deck.perfSuggest(profile, currentLanguage()).catch((error) => ({ error: String(error) }));
+  const reply = await deck.perfSuggest(profile).catch((error) => ({ error: String(error) }));
   busyPerf(perfSuggestButton, false);
   const restoreFocus = !settingsDialog.contains(document.activeElement);
   if (!reply.ok) {
@@ -7603,11 +7603,7 @@ async function suggestPerf() {
   perfSuggestion.replaceChildren();
   if (!settingsDialog.open || !perfSuggestButton.getClientRects().length) return;
   perfSuggestButton.focus();
-  const none = t('settings.performance.suggest.none');
-  const text = t('settings.performance.suggest.text', {
-    machine: machineText(profile), programs: profile.programs.join(', ') || none, games: profile.games.join(', ') || none,
-  });
-  if (await askConfirm(t('settings.performance.suggest.title'), text, t('settings.performance.suggest.action'))) askPerf(profile);
+  askPerf(profile);
 }
 perfSuggestButton.onclick = suggestPerf;
 
@@ -8459,13 +8455,25 @@ mcpBody.onchange = ({ target }) => {
     target.dispatchEvent(new Event('input'));
   });
 };
-// One Haiku request at low effort, as mcp_from_prompt in organizer.rs sends it: ~1,400 tokens of overhead, ~110 of instructions, ~80 out, plus the description.
+// The AI fallback is one Haiku request at low effort, as mcp_from_prompt in organizer.rs sends it: ~1,400 tokens of overhead, ~110 of instructions, ~80 out, plus the description.
 const mcpAskTokens = (text) => 1590 + Math.ceil(text.length / 4);
 function syncMcpAsk() {
-  const text = $('mcp-ask').value.trim();
-  $('mcp-ask-run').disabled = !text;
-  const tokens = mcpAskTokens(text);
-  $('mcp-ask-cost').textContent = text ? tp('mcp.add.estimate', tokens, { count: tokens.toLocaleString() }) : '';
+  $('mcp-ask-run').disabled = !$('mcp-ask').value.trim();
+  $('mcp-ask-ai').hidden = true;
+  $('mcp-ask-cost').textContent = '';
+}
+// A server the Deck already knows by name, or a URL, needs no search.
+function knownMcp(text) {
+  const lower = text.toLowerCase().replace(/\/+$/, '');
+  const known = MCP_RECOMMENDED.find((server) => server.name === lower || server.target.toLowerCase() === lower);
+  if (known) return known;
+  if (!/^https:\/\/\S+$/i.test(text)) return null;
+  try {
+    const host = new URL(text).hostname.split('.').find((part) => !['mcp', 'www', 'api'].includes(part)) ?? 'server';
+    return { name: host.replace(/[^A-Za-z0-9_-]/g, '-'), transport: /\/sse\/?$/.test(text) ? 'sse' : 'http', target: text };
+  } catch {
+    return null;
+  }
 }
 $('mcp-ask').oninput = syncMcpAsk;
 $('mcp-ask').onkeydown = (event) => {
@@ -8473,18 +8481,48 @@ $('mcp-ask').onkeydown = (event) => {
   event.preventDefault();
   $('mcp-ask-run').click();
 };
+// Free first: a known server or a URL, then the official MCP registry. Only when nothing fits does the AI action show, and it runs only when clicked.
 $('mcp-ask-run').onclick = async () => {
   const scope = mcpScope;
   const text = $('mcp-ask').value.trim();
   if (!scope || !text || $('mcp-ask-run').disabled) return;
+  const known = knownMcp(text);
+  if (known) {
+    showMcpForm(known);
+    $('mcp-ask-cost').textContent = t('mcp.add.check-target');
+    return;
+  }
+  $('mcp-ask-run').disabled = true;
+  $('mcp-ask-ai').hidden = true;
+  $('mcp-ask-cost').textContent = t('mcp.add.searching');
+  const reply = await deck.mcpLookup(text).catch((error) => ({ error: String(error) }));
+  if (mcpScope !== scope) return;
+  $('mcp-ask-run').disabled = false;
+  const server = reply?.server;
+  if (server?.name) {
+    showMcpForm({ name: server.name, transport: server.transport, target: server.target ?? '' });
+    $('mcp-ask-cost').textContent = server.note || t('mcp.add.check-target');
+    return;
+  }
+  const tokens = mcpAskTokens(text);
+  $('mcp-ask-cost').textContent = `${reply?.error ?? t('mcp.add.no-server')} ${tp('mcp.add.estimate', tokens, { count: tokens.toLocaleString() })}.`;
+  $('mcp-ask-ai').hidden = false;
+};
+$('mcp-ask-ai').onclick = async () => {
+  const scope = mcpScope;
+  const text = $('mcp-ask').value.trim();
+  if (!scope || !text || $('mcp-ask-ai').disabled) return;
+  $('mcp-ask-ai').disabled = true;
   $('mcp-ask-run').disabled = true;
   $('mcp-ask-cost').textContent = t('mcp.add.asking');
   const reply = await deck.mcpFromPrompt(text).catch((error) => ({ error: String(error) }));
+  $('mcp-ask-ai').disabled = false;
   if (mcpScope !== scope) return;
   syncMcpAsk();
   const server = reply?.server;
   if (reply?.error || !server?.name) {
     $('mcp-ask-cost').textContent = reply?.error ?? t('mcp.add.no-server');
+    $('mcp-ask-ai').hidden = false;
     return;
   }
   showMcpForm({ name: server.name, transport: server.transport, target: server.target ?? '' });
@@ -8813,6 +8851,25 @@ $('clean-apply').onclick = async () => {
 deck.onCleanProgress(({ done, total, step }) => {
   if (!$('clean-busy').hidden) cleanBusy(tp('clean.progress', total, { step, done }), done, total);
 });
+// The best match to install, the other matches as chips to switch to.
+function drawPluginSuggestion(results, index = 0) {
+  const { id, why } = results[index];
+  pluginSuggestion = id;
+  $('plugins-suggestion').textContent = t('plugins.install.suggestion', { id, why });
+  const others = results.flatMap((result, at) => {
+    if (at === index) return [];
+    const button = node('button', '', result.id);
+    button.type = 'button';
+    button.dataset.tip = result.why;
+    button.onclick = () => {
+      drawPluginSuggestion(results, at);
+      $('plugins-install').focus();
+    };
+    return [button];
+  });
+  $('plugins-others').replaceChildren(...others);
+  $('plugins-others').hidden = !others.length;
+}
 $('plugins-find').onclick = async () => {
   const request = $('plugins-request').value.trim();
   if (!request) return;
@@ -8824,8 +8881,7 @@ $('plugins-find').onclick = async () => {
     const result = await deck.pluginFind(request);
     if (visit !== pluginsVisit || !settingsDialog.open) return;
     if (result.none) { $('plugins-error').textContent = result.none; $('plugins-error').hidden = false; return; }
-    pluginSuggestion = result.id;
-    $('plugins-suggestion').textContent = t('plugins.install.suggestion', { id: result.id, why: result.why });
+    drawPluginSuggestion(result.results);
     $('plugins-confirm').hidden = false;
   } catch (error) {
     if (visit === pluginsVisit) { $('plugins-error').textContent = String(error); $('plugins-error').hidden = false; }
@@ -8872,6 +8928,7 @@ for (const prefix of ['mcp', 'plugins']) {
     try {
       const reply = await deck.recommend(task);
       if (!(prefix === 'mcp' ? mcpOpen() : settingsDialog.open) || (prefix === 'mcp' ? scope !== mcpScope : visit !== pluginsVisit)) return;
+      if (!Object.keys(reply.mcp).length && !Object.keys(reply.plugins).length) return showStatus(prefix + '-error', t('common.recommend.none'));
       // Applied and saved at once; a failed save puts back each choice nobody changed since.
       const undo = [];
       if (prefix === 'mcp') {

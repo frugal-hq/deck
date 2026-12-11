@@ -22,6 +22,7 @@ mod recorder;
 mod rules;
 mod snap;
 mod statusline;
+mod suggest;
 mod summary;
 mod tasks;
 mod transcript;
@@ -384,6 +385,7 @@ fn main() {
             organizer::topics_run,
             organizer::search_ai,
             organizer::mcp_from_prompt,
+            mcp::mcp_lookup,
             organizer::perf_suggest,
             organizer::workspaces_estimate,
             organizer::workspaces_run,

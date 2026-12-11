@@ -305,6 +305,36 @@ pub fn mcp_add(accounts: State<'_, Mutex<Accounts>>, server: Value) -> Value {
     }
 }
 
+const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
+
+fn registry_search(word: &str) -> std::result::Result<Value, String> {
+    let url = format!("{REGISTRY}?search={word}&version=latest&limit=30");
+    let output = crate::update::curl().args(["-fsSL", "--max-time", "15", "-A", "frugal-deck", &url]).output().map_err(|error| error.to_string())?;
+    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()); }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+}
+
+// Fills the Add form from the official MCP registry, no model: each word of the description searches server names (3 letters or more),
+// and the best named match that can run comes back as {server}, or {server: null} when nothing fits.
+#[tauri::command]
+pub async fn mcp_lookup(prompt: String) -> Value {
+    if prompt.trim().is_empty() || prompt.encode_utf16().count() > 2000 { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let query = crate::suggest::term_list(&prompt);
+        let (mut servers, mut failure) = (Vec::new(), None);
+        for word in query.iter().filter(|word| word.len() >= 3 && word.chars().all(|c| c.is_ascii_alphanumeric())).take(3) {
+            match registry_search(word) {
+                Ok(reply) => servers.extend(crate::accounts::array(&reply["servers"]).iter().cloned()),
+                Err(error) => failure = Some(error),
+            }
+        }
+        match crate::suggest::registry_server(&servers, &query) {
+            Some(server) => json!({ "server": server }),
+            None => failure.map_or_else(|| json!({ "server": null }), |error| json!({ "error": error })),
+        }
+    }).await.unwrap_or_else(|error| json!({ "error": error.to_string() }))
+}
+
 // main.js:460-477. Every account's servers, unfiltered, merged by name with the accounts that have them; the global list runs in the home folder.
 // The allowlist entries seen are kept for chat launches.
 #[tauri::command]

@@ -98,7 +98,7 @@ pub async fn update_claude() -> Result<Value, String> {
 }
 
 // Windows ships curl.exe, so no HTTP client is compiled in.
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     let mut command = Command::new(crate::elevated::system32().join("curl.exe"));
     command.creation_flags(NO_WINDOW);
     command

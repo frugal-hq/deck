@@ -38,15 +38,15 @@ enum Scope {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Budget {
-    cpu: i64,
-    ram: i64,
-    gpu: i64,
-    parallel: i64,
+    pub(crate) cpu: i64,
+    pub(crate) ram: i64,
+    pub(crate) gpu: i64,
+    pub(crate) parallel: i64,
 }
 
-const LIGHT: Budget = Budget { cpu: 10, ram: 10, gpu: 0, parallel: 1 };
-const BALANCED: Budget = Budget { cpu: 40, ram: 40, gpu: 30, parallel: 3 };
-const PERFORMANCE: Budget = Budget { cpu: 90, ram: 85, gpu: 90, parallel: 0 };
+pub(crate) const LIGHT: Budget = Budget { cpu: 10, ram: 10, gpu: 0, parallel: 1 };
+pub(crate) const BALANCED: Budget = Budget { cpu: 40, ram: 40, gpu: 30, parallel: 3 };
+pub(crate) const PERFORMANCE: Budget = Budget { cpu: 90, ram: 85, gpu: 90, parallel: 0 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 struct Config {
@@ -313,11 +313,12 @@ pub fn perf_machine() -> Value {
         "ram_bytes": platform::ram_bytes(), "ram_kind": platform::ram_kind(), "gpus": platform::gpus() })
 }
 
-// What "Suggest for this PC" sends: the machine, the names of the biggest running programs and installed games. No paths.
+// What "Suggest for this PC" looks at: the machine, free space on the system drive, the names of the biggest running programs and installed games. No paths.
 #[tauri::command]
 pub async fn perf_profile() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let mut profile = perf_machine();
+        profile["disk_free_bytes"] = json!(platform::disk_free_bytes());
         profile["programs"] = json!(platform::top_programs(15));
         profile["games"] = json!(installed_games());
         profile
@@ -459,6 +460,16 @@ mod platform {
     pub fn ram_bytes() -> u64 {
         let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         unsafe { GlobalMemoryStatusEx(&mut memory) }.map_or(0, |()| memory.ullTotalPhys)
+    }
+
+    // Free bytes on the system drive; 0 when unknown.
+    pub fn disk_free_bytes() -> u64 {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let wide: Vec<u16> = std::ffi::OsStr::new(&format!("{drive}/")).encode_wide().chain([0]).collect();
+        let mut free = 0;
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }.map_or(0, |()| free)
     }
 
     fn wide_text(text: &[u16]) -> String {
@@ -1132,6 +1143,7 @@ mod platform {
 
     pub fn cores() -> u32 { std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32) }
     pub fn ram_bytes() -> u64 { 0 }
+    pub fn disk_free_bytes() -> u64 { 0 }
     pub fn cpu_name() -> Option<String> { None }
     pub fn physical_cores() -> u32 { 0 }
     pub fn ram_kind() -> Option<String> { None }
