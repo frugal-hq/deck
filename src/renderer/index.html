@@ -100,8 +100,10 @@
   <span class="brand" data-tauri-drag-region><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg>Frugal Deck</span>
   <nav id="tabs" class="tabs" data-tauri-drag-region aria-label="Open chats" data-i18n-aria-label="bar.tabs.label"></nav>
   <div class="bar__end">
-    <button id="new" class="btn btn--icon" type="button" aria-label="New chat" data-tip="Start a new chat in the default folder" data-i18n-aria-label="bar.new.label" data-i18n-tip="bar.new.tip"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
-    <button id="new-more" class="btn btn--icon" type="button" aria-label="New chat options" aria-haspopup="menu" aria-expanded="false" data-tip="New chat options" data-i18n-aria-label="bar.new.more" data-i18n-tip="bar.new.more"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+    <span class="split">
+      <button id="new" class="btn btn--icon" type="button" aria-label="New chat" data-tip="Start a new chat in the default folder" data-i18n-aria-label="bar.new.label" data-i18n-tip="bar.new.tip"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <button id="new-more" class="btn btn--icon" type="button" aria-label="New chat options" aria-haspopup="menu" aria-expanded="false" data-tip="New chat options" data-i18n-aria-label="bar.new.more" data-i18n-tip="bar.new.more"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+    </span>
     <button id="notices-open" class="btn btn--acct" type="button" popovertarget="notices" aria-haspopup="dialog" data-tip="Accounts that need to sign in" data-i18n-tip="notices.tip" hidden><span class="dot" aria-hidden="true"></span><span id="notices-count"></span></button>
     <button id="update-badge" class="btn btn--icon btn--dl" type="button" aria-label="Update available" data-tip="Update available" data-i18n-aria-label="bar.update.label" data-i18n-tip="bar.update.label" hidden><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg></button>
     <button id="settings-open" class="btn btn--icon" type="button" aria-label="Settings" data-tip="Settings" data-i18n-aria-label="settings.title" data-i18n-tip="settings.title"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
