@@ -4,12 +4,14 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use crate::index::{trim, truthy};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -1103,6 +1105,16 @@ fn frugal_script(app: &AppHandle) -> Result<PathBuf> {
     Ok(a.chat_frugal_dir(&a.primary()).ok_or_else(|| crate::i18n::t("error.install-frugal-first", &[]))?.join("accounts/server.py"))
 }
 
+// Old add commands opened an external terminal; reject those before registration.
+fn current_frugal_script(app: &AppHandle) -> Result<PathBuf> {
+    let script = frugal_script(app)?;
+    let source = fs::read_to_string(&script)?;
+    if !source.contains("login-command") || !source.contains("status") {
+        return Err(crate::i18n::t("error.update-frugal-for-kind", &[]).into());
+    }
+    Ok(script)
+}
+
 #[tauri::command]
 pub async fn accounts_order(app: AppHandle) -> std::result::Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
@@ -1128,12 +1140,7 @@ pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String
     let stored = app.state::<Mutex<Accounts>>().lock().unwrap().frugal_ids();
     if !valid_cli_args_with(&args, stdin.as_deref(), &stored) { return Err(crate::i18n::t("error.invalid-request", &[]).into()); }
     tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
-        let script = frugal_script(&app)?;
-        // Old add commands opened an external terminal; reject those before registration.
-        let source = fs::read_to_string(&script)?;
-        if !source.contains("login-command") || !source.contains("status") {
-            return Err(crate::i18n::t("error.update-frugal-for-kind", &[]).into());
-        }
+        let script = current_frugal_script(&app)?;
         let timeout = Duration::from_secs(if args[0] == "add" { 600 } else { 30 });
         if args[0] == "providers" {
             // The whole JSON list goes back to the renderer, not the last line.
@@ -1157,6 +1164,137 @@ pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String
         command.arg("-u").arg(script).args(args);
         cli_lines(&app, &mut command, stdin, timeout)
     })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?
+}
+
+// OpenRouter sign-in (OAuth PKCE): the browser goes to openrouter.ai, which sends the user back to a one-shot listener on this
+// computer with a code; the code is exchanged for an API key that never leaves Rust until frugal reads it from stdin.
+const OPENROUTER_AUTH: &str = "https://openrouter.ai/auth";
+const OPENROUTER_KEYS: &str = "https://openrouter.ai/api/v1/auth/keys";
+const OPENROUTER_DONE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Frugal Deck</title><p>You can close this tab and return to Frugal Deck.</p>";
+// The sign-in being waited on, so the renderer can cancel it.
+static OPENROUTER_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+fn percent_encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn random_token() -> Result<String> {
+    use base64::Engine;
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+// S256 code challenge of a PKCE verifier.
+fn pkce_challenge(verifier: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn openrouter_auth_url(callback: &str, challenge: &str, state: &str) -> String {
+    format!("{OPENROUTER_AUTH}?callback_url={}&code_challenge={challenge}&code_challenge_method=S256&state={state}&key_label={}",
+        percent_encode(callback), percent_encode("Frugal Deck"))
+}
+
+// The code of `/callback?code=..&state=..`; None for any other path, a missing code or a state that is not ours.
+fn callback_code(target: &str, state: &str) -> Option<String> {
+    let url = tauri::Url::parse(&format!("http://localhost{target}")).ok()?;
+    if url.path() != "/callback" { return None; }
+    let pair = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    if pair("state")? != state { return None; }
+    pair("code").filter(|code| !code.is_empty())
+}
+
+// The target of a `GET <target> HTTP/1.1` request line.
+fn request_target(head: &str) -> Option<&str> {
+    head.lines().next()?.strip_prefix("GET ")?.split(' ').next()
+}
+
+// Answers one browser request; its code when it is the callback.
+fn answer_callback(mut stream: TcpStream, state: &str) -> Option<String> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while head.len() < 8192 && !head.windows(2).any(|w| w == b"\r\n") {
+        match stream.read(&mut chunk) { Ok(0) | Err(_) => break, Ok(n) => head.extend_from_slice(&chunk[..n]) }
+    }
+    let code = request_target(&String::from_utf8_lossy(&head)).and_then(|target| callback_code(target, state));
+    let (status, body) = if code.is_some() { ("200 OK", OPENROUTER_DONE) } else { ("404 Not Found", "") };
+    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    code
+}
+
+// Waits for the callback until the timeout or a cancel (None).
+fn wait_for_code(listener: &TcpListener, state: &str, cancel: &AtomicBool, timeout: Duration) -> Result<Option<String>> {
+    listener.set_nonblocking(true)?;
+    let start = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) { return Ok(None); }
+        if start.elapsed() >= timeout { return Err(crate::i18n::t("error.openrouter-sign-in-timeout", &[]).into()); }
+        match listener.accept() {
+            Ok((stream, _)) => if let Some(code) = answer_callback(stream, state) { return Ok(Some(code)); },
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+// No HTTP client is compiled in (see update.rs): Windows ships curl.exe, and the body goes through stdin.
+fn openrouter_exchange(code: &str, verifier: &str) -> Result<String> {
+    let mut command = Command::new(crate::elevated::system32().join("curl.exe"));
+    command.args(["-sS", "--max-time", "30", "-A", "frugal-deck", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", OPENROUTER_KEYS]);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let body = json!({"code": code, "code_verifier": verifier, "code_challenge_method": "S256"}).to_string();
+    child.stdin.take().ok_or("no stdin")?.write_all(body.as_bytes())?;
+    let output = child.wait_with_output()?;
+    let reply: Value = if output.status.success() { serde_json::from_slice(&output.stdout).unwrap_or(Value::Null) } else { Value::Null };
+    match reply["key"].as_str() {
+        Some(key) if !key.is_empty() => Ok(key.to_owned()),
+        _ => {
+            let why = reply["error"]["message"].as_str().map(str::to_owned).unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            Err(if why.is_empty() { crate::i18n::t("error.openrouter-no-key", &[]) } else { crate::i18n::t("error.openrouter-sign-in-failed", &[("error", &why)]) }.into())
+        }
+    }
+}
+
+// Signs in to OpenRouter in the browser and registers the key as the api account `id` on `model`, like `add api` with the key typed in.
+#[tauri::command]
+pub async fn account_openrouter_sign_in(app: AppHandle, id: String, model: String) -> std::result::Result<Value, String> {
+    let stored = app.state::<Mutex<Accounts>>().lock().unwrap().frugal_ids();
+    let args: Vec<String> = ["add", "api", &id, "openrouter", &model].map(str::to_owned).into();
+    if !valid_cli_args_with(&args, Some("key\n"), &stored) { return Err(crate::i18n::t("error.invalid-request", &[])); }
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(previous) = OPENROUTER_CANCEL.lock().unwrap().replace(cancel.clone()) { previous.store(true, Ordering::Relaxed); }
+    let flag = cancel.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
+        let script = current_frugal_script(&app)?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let (verifier, state) = (random_token()?, random_token()?);
+        let callback = format!("http://localhost:{}/callback", listener.local_addr()?.port());
+        app.opener().open_url(openrouter_auth_url(&callback, &pkce_challenge(&verifier), &state), None::<&str>)?;
+        let cancelled = || crate::i18n::t("error.openrouter-sign-in-cancelled", &[]);
+        let code = wait_for_code(&listener, &state, &flag, Duration::from_secs(300))?.ok_or_else(cancelled)?;
+        drop(listener);
+        let key = openrouter_exchange(&code, &verifier)?;
+        if flag.load(Ordering::Relaxed) { return Err(cancelled().into()); }
+        let key = format!("{key}\n");
+        if !valid_key(Some(&key)) { return Err(crate::i18n::t("error.openrouter-no-key", &[]).into()); }
+        let mut command = Command::new("python");
+        command.arg("-u").arg(script).args(args);
+        cli_lines(&app, &mut command, Some(key), Duration::from_secs(600))
+    })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?;
+    let mut pending = OPENROUTER_CANCEL.lock().unwrap();
+    if pending.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancel)) { *pending = None; }
+    result
+}
+
+#[tauri::command]
+pub fn account_openrouter_cancel() {
+    if let Some(cancel) = OPENROUTER_CANCEL.lock().unwrap().as_ref() { cancel.store(true, Ordering::Relaxed); }
 }
 
 // A Claude session id, as frugal's `notice dismiss --session` accepts it.
@@ -2114,6 +2252,53 @@ openrouter/meta/llama:free
         assert_eq!(account_models(&json!({"models": ["a/b", 3, "c/d"], "model": "a/b"})), [json!("a/b"), json!("c/d")]);
         assert_eq!(account_models(&json!({"model": "a/b"})), [json!("a/b")], "an account from before the list keeps its one model");
         assert!(account_models(&json!({"kind": "opencode"})).is_empty());
+    }
+
+    #[test]
+    fn openrouter_sign_in_helpers() {
+        // RFC 7636 appendix B.
+        assert_eq!(pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(random_token().unwrap().len(), 43);
+        assert_ne!(random_token().unwrap(), random_token().unwrap());
+        assert_eq!(percent_encode("http://localhost:5/callback a"), "http%3A%2F%2Flocalhost%3A5%2Fcallback%20a");
+        let url = openrouter_auth_url("http://localhost:5/callback", "abc", "st");
+        assert_eq!(url, "https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A5%2Fcallback&code_challenge=abc&code_challenge_method=S256&state=st&key_label=Frugal%20Deck");
+        assert_eq!(request_target("GET /callback?code=a HTTP/1.1\r\nHost: x\r\n\r\n"), Some("/callback?code=a"));
+        assert_eq!(request_target("POST /callback HTTP/1.1\r\n"), None);
+        assert_eq!(callback_code("/callback?code=a%2Bb&state=st", "st"), Some("a+b".into()));
+        assert_eq!(callback_code("/callback?state=st&code=c", "st"), Some("c".into()));
+        assert_eq!(callback_code("/callback?code=c&state=other", "st"), None, "a state that is not ours");
+        assert_eq!(callback_code("/callback?code=c", "st"), None);
+        assert_eq!(callback_code("/callback?code=&state=st", "st"), None);
+        assert_eq!(callback_code("/favicon.ico", "st"), None);
+        assert_eq!(callback_code("/other?code=c&state=st", "st"), None);
+    }
+
+    #[test]
+    fn openrouter_callback_is_answered_and_cancelled() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let visit = move |target: &'static str| thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        });
+        let answer = |target: &'static str| {
+            let client = visit(target);
+            let code = answer_callback(listener.accept().unwrap().0, "st");
+            (code, client.join().unwrap())
+        };
+        let (code, reply) = answer("/favicon.ico");
+        assert!(code.is_none() && reply.starts_with("HTTP/1.1 404"));
+        let (code, reply) = answer("/callback?code=c&state=bad");
+        assert!(code.is_none() && reply.starts_with("HTTP/1.1 404"));
+        let (code, reply) = answer("/callback?code=c&state=st");
+        assert_eq!(code, Some("c".into()));
+        assert!(reply.contains("You can close this tab and return to Frugal Deck."));
+        let cancel = AtomicBool::new(true);
+        assert_eq!(wait_for_code(&listener, "st", &cancel, Duration::from_secs(10)).unwrap(), None);
     }
 
     #[test]

@@ -4043,43 +4043,47 @@ function accountStep(index, state) {
   $('account-progress').hidden = ![...$('account-steps').children].some((li) => li.dataset.state === 'running');
 }
 
+// OpenRouter signs in through the browser and Deck gets its key from there; every other API key is typed in, whichever provider it is for.
+const accountOAuth = () => $('account-kind').value === 'openrouter';
+
 function accountFields() {
   const choice = $('account-kind').value;
-  const fixed = Object.hasOwn(KEY_PAGES, choice);
-  const kind = fixed ? 'api' : choice;
+  const oauth = accountOAuth();
+  const kind = oauth ? 'api' : choice;
   const locked = Boolean(accountAdd?.busy || accountAdd?.registered);
   const api = kind === 'api';
+  if (oauth) $('account-provider').value = 'openrouter';
+  const provider = $('account-provider').value;
+  // A fixed provider asks only for the key (and model): its name and no spend limit are filled in.
+  const fixed = oauth || (api && Object.hasOwn(KEY_PAGES, provider));
+  const keyed = api && !oauth;
   for (const input of accountForm.querySelectorAll('input, select')) input.disabled = locked;
   $('account-models-field').hidden = kind !== 'opencode';
   accountPicker.setDisabled(locked || kind !== 'opencode');
   if (kind === 'opencode') accountPicker.start();
-  $('account-steps').children[1].hidden = !delegateSignsIn({ kind, models: accountPicker.selected() });
+  $('account-steps').children[1].hidden = !oauth && !delegateSignsIn({ kind, models: accountPicker.selected() });
   $('account-paid-field').hidden = kind !== 'antigravity';
   $('account-agy-hint').hidden = kind !== 'antigravity';
   $('account-paid').disabled = locked || kind !== 'antigravity';
   apiPaidField();
-  $('account-key-field').hidden = !api;
-  // A fixed provider asks only for the key (and model, when selectable or entered): its name, provider and no spend limit are filled in.
-  for (const id of ['account-provider-field', 'account-spend-field']) $(id).hidden = !api || fixed;
+  $('account-key-field').hidden = !keyed;
+  $('account-provider-field').hidden = !keyed;
+  $('account-spend-field').hidden = !keyed || fixed;
   $('account-name').closest('label').hidden = fixed;
   $('account-name').required = !fixed;
-  $('account-key-where').hidden = !fixed;
-  if (fixed) {
+  $('account-key-where').hidden = !keyed || !fixed;
+  if (keyed && fixed) {
     const link = $('account-key-where').querySelector('a');
-    link.href = link.textContent = KEY_PAGES[choice];
+    link.href = link.textContent = KEY_PAGES[provider];
   }
-  for (const id of ['account-key', 'account-provider', 'account-spend', 'account-period']) $(id).disabled = locked || !api;
-  $('account-provider').required = api && !fixed;
-  $('account-key').required = api && !accountAdd?.registered;
-  if (!api) {
-    $('account-key').value = '';
-    $('account-providers-state').hidden = true;
-  } else if (accountProviders) providersStatus();
+  for (const id of ['account-key', 'account-provider', 'account-spend', 'account-period']) $(id).disabled = locked || !keyed;
+  $('account-provider').required = keyed;
+  $('account-key').required = keyed && !accountAdd?.registered;
+  if (!keyed) $('account-key').value = '';
+  if (!api) $('account-providers-state').hidden = true;
+  else if (accountProviders) providersStatus();
   else loadProviders();
-  if (fixed) {
-    $('account-provider').value = choice;
-    fillModels();
-  }
+  if (oauth) fillModels();
   const hasModels = $('account-api-model').options.length > 0;
   const providersReady = Boolean(accountProviders?.list || accountProviders?.error);
   const showModelSelect = api && hasModels;
@@ -4099,8 +4103,7 @@ let accountProviders = null;
 
 function providersStatus() {
   const { list, error } = accountProviders;
-  const choice = $('account-kind').value;
-  const found = Object.hasOwn(KEY_PAGES, choice) ? list?.some((provider) => provider.id === choice) : list?.length;
+  const found = accountOAuth() ? list?.some((provider) => provider.id === 'openrouter') : list?.length;
   drawState($('account-providers-state'), error || (!list ? t('common.loading') : found ? '' : t('account.providers.empty')), Boolean(error));
 }
 
@@ -4128,7 +4131,7 @@ const KEY_PREFIXES = [['sk-ant-', 'anthropic'], ['sk-or-', 'openrouter'], ['xai-
   ['hf_', 'huggingface'], ['csk-', 'cerebras'], ['fw_', 'fireworks-ai'], ['nvapi-', 'nvidia'], ['sk-', 'openai']];
 
 function guessProvider() {
-  if (Object.hasOwn(KEY_PAGES, $('account-kind').value)) return;
+  if (accountOAuth()) return;
   const key = $('account-key').value.trim();
   const id = KEY_PREFIXES.find(([prefix]) => key.startsWith(prefix))?.[1];
   const select = $('account-provider');
@@ -4142,9 +4145,7 @@ const modelLabel = (model) => (model.input == null || model.output == null ? mod
   : t('account.model.price', { name: model.name, input: usd.format(model.input), output: usd.format(model.output) }));
 
 function fillModels() {
-  const choice = $('account-kind').value;
-  const providerId = Object.hasOwn(KEY_PAGES, choice) ? choice : $('account-provider').value;
-  const provider = accountProviders?.list?.find((entry) => entry.id === providerId);
+  const provider = accountProviders?.list?.find((entry) => entry.id === $('account-provider').value);
   const models = provider?.models ?? [];
   const select = $('account-api-model');
   const fallback = (provider?.id === 'openrouter' ? models.find((model) => model.id.endsWith(':free')) : null) ?? models[0];
@@ -4164,7 +4165,10 @@ function apiPaidField() {
   $('account-api-paid').disabled = !google || Boolean(accountAdd?.busy || accountAdd?.registered);
 }
 
-$('account-key').oninput = guessProvider;
+$('account-key').oninput = () => {
+  guessProvider();
+  accountFields();
+};
 $('account-provider').addEventListener('change', () => {
   $('account-api-model-text').value = '';
   fillModels();
@@ -4172,6 +4176,8 @@ $('account-provider').addEventListener('change', () => {
 // Step one lists the account types; picking one shows its form in the same dialog, and Back returns to the list.
 const accountTypes = $('account-types');
 for (const [kind, name] of ACCOUNT_KINDS) {
+  // DeepSeek keys are added through API key; its accounts still list as their own kind.
+  if (kind === 'deepseek') continue;
   const option = node('button', 'acct-type');
   option.type = 'button';
   option.dataset.kind = kind;
@@ -4206,7 +4212,7 @@ function pickAccountKind(kind) {
   fillModels();
   accountView('form');
   accountFields();
-  (Object.hasOwn(KEY_PAGES, kind) ? $('account-key') : $('account-name')).focus();
+  (kind === 'openrouter' ? $('account-back') : $('account-name')).focus();
 }
 
 $('account-back').onclick = () => {
@@ -4283,6 +4289,7 @@ function cancelAccountAdd() {
   const run = accountAdd;
   accountAdd = null;
   run?.exit?.(1);
+  if (run?.oauth && run.busy) deck.accountOpenrouterCancel();
   $('account-key').value = '';
   closeAccountAdd();
   if (run?.tab) closeChat(run.tab, true);
@@ -4311,14 +4318,15 @@ deck.onExit((id, code) => {
 accountForm.onsubmit = async (event) => {
   event.preventDefault();
   if (accountAdd?.busy) return;
-  const choice = $('account-kind').value;
-  const fixed = Object.hasOwn(KEY_PAGES, choice);
-  const kind = fixed ? 'api' : choice;
+  const oauth = accountOAuth();
+  const kind = oauth ? 'api' : $('account-kind').value;
+  const provider = oauth ? 'openrouter' : $('account-provider').value;
+  const fixed = oauth || (kind === 'api' && Object.hasOwn(KEY_PAGES, provider));
   const taken = (value) => [...accountState.accounts, ...accountState.others].some((a) => a.id === value);
   let name = $('account-name').value.trim();
   if (fixed) {
-    name = choice;
-    for (let n = 2; taken(name); n++) name = `${choice}-${n}`;
+    name = provider;
+    for (let n = 2; taken(name); n++) name = `${provider}-${n}`;
   }
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
   $('account-error').textContent = '';
@@ -4329,12 +4337,12 @@ accountForm.onsubmit = async (event) => {
   }
   const models = accountPicker.selected();
   if (kind === 'opencode' && !accountAdd?.registered && !models.length) { $('account-error').textContent = t('account.models.required'); return; }
-  runAccountAdd(accountAdd?.registered ? accountAdd : { kind, id, name, models, registered: false });
+  runAccountAdd(accountAdd?.registered ? accountAdd : { kind, id, name, models, oauth, registered: false });
 };
 
 // Registers the account unless it already is, signs it in, then reloads the accounts. Add account and a delegate's Sign in both run it.
 async function runAccountAdd(run) {
-  const { kind, id, name } = run;
+  const { kind, id, name, oauth } = run;
   accountAdd = run;
   run.busy = true;
   run.step = 0;
@@ -4348,7 +4356,19 @@ async function runAccountAdd(run) {
     if (!run.registered) {
       for (let i = 0; i < 3; i++) accountStep(i, 'pending');
       accountStep(0, 'running');
-      if (kind === 'claude') {
+      if (oauth) {
+        accountStep(0, 'skipped');
+        run.step = 1;
+        accountStep(1, 'running');
+        $('account-log').textContent = t('account.openrouter.waiting');
+        $('account-cancel').disabled = false;
+        const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
+        const result = accountResult(await deck.accountOpenrouterSignIn(id, model), true);
+        if (accountAdd !== run) return;
+        if (result.ok !== true || result.id !== id || result.kind !== 'api' || typeof result.loggedIn !== 'boolean') throw new Error(t('account.error.add'));
+        run.registered = true;
+        accountStep(1, 'done');
+      } else if (kind === 'claude') {
         const result = accountResult(await deck.installCli(kind));
         accountStep(0, result.skipped ? 'skipped' : 'done');
       } else {
@@ -4356,8 +4376,7 @@ async function runAccountAdd(run) {
         if (kind === 'opencode') args.push(run.models[0]);
         if (kind === 'antigravity' && $('account-paid').checked) args.push('--paid');
         if (kind === 'api') {
-          const choice = $('account-kind').value;
-          const provider = Object.hasOwn(KEY_PAGES, choice) ? choice : $('account-provider').value;
+          const provider = $('account-provider').value;
           const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
           const amount = $('account-spend').value.trim();
           args.push(provider, model, ...(amount ? ['--limit', amount, $('account-period').value] : []));
@@ -4375,8 +4394,9 @@ async function runAccountAdd(run) {
       }
     }
     run.step = 1;
-    accountStep(1, 'running');
-    if (kind === 'api') accountStep(1, 'skipped');
+    if (!oauth) accountStep(1, 'running');
+    if (oauth) accountStep(1, 'done');
+    else if (kind === 'api') accountStep(1, 'skipped');
     else if (kind !== 'claude' || !run.registered) {
       const command = kind === 'claude' ? null : accountResult(await deck.accountCli(['login-command', id]), true);
       if (command && command.argv === null) accountStep(1, 'skipped');

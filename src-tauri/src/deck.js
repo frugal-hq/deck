@@ -184,6 +184,8 @@
     setAttention: (count) => send('window:attention', { count }),
     login: (options) => invoke('accounts:login', { options, output: output(options.id) }),
     accountCli: (args, stdin = null) => invoke('account:cli', { args, stdin }),
+    accountOpenrouterSignIn: (id, model) => invoke('account:openrouter-sign-in', { id, model }),
+    accountOpenrouterCancel: () => invoke('account:openrouter-cancel', {}),
     accountNotices: (action, id = null, session = null) => invoke('account:notices', { action, id, session }),
     installCli: (kind) => invoke('install:cli', { kind }),
     opencodeModels: (refresh) => invoke('opencode:models', { refresh }),
