@@ -24,6 +24,7 @@ mod snap;
 mod statusline;
 mod suggest;
 mod summary;
+mod svg_icons;
 mod tasks;
 mod transcript;
 mod update;
@@ -398,6 +399,9 @@ fn main() {
             summary::summary_lookup,
             summary::summary_make,
             summary::sidebar_icon_generate,
+            svg_icons::sidebar_icon_library,
+            svg_icons::sidebar_icon_library_remove,
+            svg_icons::sidebar_icon_library_add,
             update::update_check,
             update::update_pick,
             update::update_install,

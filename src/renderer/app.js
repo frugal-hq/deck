@@ -5672,13 +5672,14 @@ function openIconPicker(target, summary) {
   $('sidebar-image-file').value = '';
   $('sidebar-image-file').removeAttribute('aria-invalid');
   $('sidebar-image-preview').hidden = true;
-  $('sidebar-icon-suggestions').replaceChildren();
   $('sidebar-icon-generate').disabled = false;
   $('sidebar-icon-generate').removeAttribute('aria-busy');
   iconStatus();
   iconStatus(null, null, false, 'sidebar-image-status');
   iconStatus(null, null, false, 'sidebar-generate-status');
+  iconStatus(null, null, false, 'sidebar-saved-status');
   drawIconChoices(iconTarget);
+  loadIconLibrary(iconTarget);
   selectIconTab(iconTabs[0]);
   iconPicker.showPopover({ source: summary.querySelector('button:last-child') });
   placeIconPicker();
@@ -5768,6 +5769,98 @@ $('sidebar-image-file').onchange = async (event) => {
   placeIconPicker();
 };
 
+// Generated icons are sanitized SVG from Rust. They show as an image, so currentColor is set to a fixed ink before they are used.
+const generatedInk = '#d5d9df';
+const iconSvgUrl = (svg) => `data:image/svg+xml;base64,${btoa(svg.replaceAll('currentColor', generatedInk))}`;
+
+function generatedChoice(target, entry, number) {
+  const item = node('li', 'sidebar-icon-suggestion');
+  const pick = Object.assign(node('button', 'btn btn--ghost btn--icon'), { type: 'button' });
+  const label = `${t('sidebar.icon.label.generated')} ${number}`;
+  pick.setAttribute('aria-label', label);
+  pick.dataset.tip = label;
+  const picked = { type: 'image', value: 'svg', color: target.custom?.color ?? sidebarColor(target) };
+  const url = iconSvgUrl(entry.svg);
+  pick.append(sidebarMark(target, picked, url));
+  pick.onclick = () => savePickedIcon(target, picked, url.slice(url.indexOf(',') + 1));
+  const remove = Object.assign(node('button', 'btn btn--ghost btn--icon sidebar-icon-remove'), { type: 'button' });
+  remove.setAttribute('aria-label', t('sidebar.icon.remove'));
+  remove.dataset.tip = t('sidebar.icon.remove');
+  remove.append(icon('x'));
+  remove.onclick = () => removeSavedIcon(target, entry);
+  item.append(pick, remove);
+  return item;
+}
+
+// The top list is the icons just generated, or the saved ones for this name; "Saved" below holds the rest of the library.
+function drawGenerated(target) {
+  const library = target.library ?? [];
+  const top = target.fresh ?? library.filter((entry) => entry.name.toLowerCase() === target.name.toLowerCase());
+  const shown = new Set(top.map((entry) => entry.id));
+  const rest = library.filter((entry) => !shown.has(entry.id));
+  let number = 0;
+  $('sidebar-icon-suggestions').replaceChildren(...top.map((entry) => generatedChoice(target, entry, ++number)));
+  $('sidebar-icon-saved').replaceChildren(...rest.map((entry) => generatedChoice(target, entry, ++number)));
+  $('sidebar-saved-heading').hidden = rest.length === 0;
+  $('sidebar-saved-empty').hidden = !target.library || library.length > 0;
+  const key = top.length ? 'sidebar.icon.generate-new' : 'sidebar.icon.suggest';
+  const button = $('sidebar-icon-generate');
+  button.dataset.i18n = key;
+  button.textContent = t(key);
+  placeIconPicker();
+}
+
+async function loadIconLibrary(target) {
+  target.library = null;
+  $('sidebar-icon-retry').hidden = true;
+  iconStatus('sidebar.icon.loading', {}, false, 'sidebar-generate-status');
+  drawGenerated(target);
+  try {
+    const library = await window.__TAURI__.core.invoke('sidebar_icon_library');
+    if (iconTarget !== target) return;
+    target.library = library;
+    if (!target.generating) iconStatus(null, null, false, 'sidebar-generate-status');
+  } catch (error) {
+    if (iconTarget !== target) return;
+    $('sidebar-icon-retry').hidden = false;
+    iconStatus('sidebar.icon.error.library', { error }, true, 'sidebar-generate-status');
+  }
+  drawGenerated(target);
+}
+
+async function removeSavedIcon(target, entry) {
+  try {
+    await window.__TAURI__.core.invoke('sidebar_icon_library_remove', { id: entry.id });
+  } catch (error) {
+    if (iconTarget === target) iconStatus('sidebar.icon.error.remove', { error }, true, 'sidebar-saved-status');
+    return;
+  }
+  const fresh = target.fresh?.some((item) => item.id === entry.id);
+  const without = (list) => list?.filter((item) => item.id !== entry.id);
+  target.library = without(target.library);
+  target.fresh = without(target.fresh);
+  if (iconTarget === target) {
+    iconStatus(null, null, false, 'sidebar-saved-status');
+    drawGenerated(target);
+    $('sidebar-icon-generate').focus({ preventScroll: true });
+  }
+  showUndo(t('sidebar.icon.removed'), async () => {
+    try {
+      await window.__TAURI__.core.invoke('sidebar_icon_library_add', { name: entry.name, svg: entry.svg, at: entry.at });
+    } catch (error) {
+      if (iconTarget === target) iconStatus('sidebar.icon.error.remove', { error }, true, 'sidebar-saved-status');
+      else showUndo(t('sidebar.icon.error.remove', { error }), null, true);
+      return;
+    }
+    if (!target.library) return;
+    target.library = [...target.library, entry].sort((a, b) => b.at - a.at);
+    if (fresh) target.fresh = [...target.fresh, entry];
+    if (iconTarget === target) drawGenerated(target);
+  });
+}
+
+$('sidebar-icon-retry').onclick = () => loadIconLibrary(iconTarget);
+
 $('sidebar-icon-generate').onclick = async (event) => {
   const target = iconTarget;
   if (!summaries.enabled()) {
@@ -5777,8 +5870,7 @@ $('sidebar-icon-generate').onclick = async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
-  const list = $('sidebar-icon-suggestions');
-  list.replaceChildren();
+  target.generating = true;
   iconStatus('sidebar.icon.generating', {}, false, 'sidebar-generate-status');
   const context = target.chats().slice(0, 20).map((chat) => ({
     title: chat.title?.slice(0, 160),
@@ -5786,18 +5878,19 @@ $('sidebar-icon-generate').onclick = async (event) => {
   }));
   try {
     const text = JSON.stringify({ [target.kind]: target.label, chats: context });
-    const suggestions = await window.__TAURI__.core.invoke('sidebar_icon_generate', { text });
+    const icons = await window.__TAURI__.core.invoke('sidebar_icon_generate', { text, name: target.name });
     if (iconTarget !== target) return;
-    list.replaceChildren(...suggestions.map(({ icon: glyph, emoji, color }) => {
-      const pair = node('li', 'sidebar-icon-suggestion');
-      pair.append(iconChoice(target, 'icon', glyph, color), iconChoice(target, 'emoji', emoji, color));
-      return pair;
-    }));
+    target.fresh = icons;
+    target.library = [...icons, ...(target.library ?? []).filter((old) => !icons.some((entry) => entry.id === old.id))];
+    drawGenerated(target);
     iconStatus(null, null, false, 'sidebar-generate-status');
-    if (document.activeElement === document.body && !$('sidebar-icon-panel-generate').hidden) list.querySelector('button')?.focus();
+    if (document.activeElement === button || document.activeElement === document.body) {
+      if (!$('sidebar-icon-panel-generate').hidden) $('sidebar-icon-suggestions').querySelector('button')?.focus();
+    }
   } catch (error) {
     if (iconTarget === target) iconStatus('sidebar.icon.error.generate', { error }, true, 'sidebar-generate-status');
   } finally {
+    target.generating = false;
     if (iconTarget === target) {
       button.disabled = false;
       button.removeAttribute('aria-busy');
