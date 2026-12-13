@@ -136,6 +136,7 @@
   "account.sgn.google-hint": "Escolha a sua conta Google no navegador. O Deck continua assim que o Google responde.",
   "account.sgn.copy-code": "Copiar código",
   "account.sgn.provider-hint": "Escolha o fornecedor em Detalhes.",
+  "account.sgn.method-hint": "Escolha o método de início de sessão em Detalhes.",
   "account.sgn.provider-selected": "O Deck selecionou {provider}.",
   "account.sgn.reading": "A ler o terminal…",
   "account.sgn.browser-waiting": "A aguardar a sua ação no navegador…",

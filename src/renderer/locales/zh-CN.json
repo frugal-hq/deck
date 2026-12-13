@@ -135,6 +135,7 @@
   "account.sgn.google-hint": "在浏览器中选择你的 Google 账号。Google 响应后，Deck 会继续。",
   "account.sgn.copy-code": "复制代码",
   "account.sgn.provider-hint": "请在详细信息中选择提供商。",
+  "account.sgn.method-hint": "请在详细信息中选择登录方式。",
   "account.sgn.provider-selected": "Deck 已选择 {provider}。",
   "account.sgn.reading": "正在读取终端…",
   "account.sgn.browser-waiting": "等待你在浏览器中操作…",

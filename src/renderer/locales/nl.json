@@ -136,6 +136,7 @@
   "account.sgn.google-hint": "Kies je Google-account in de browser. Deck gaat verder zodra Google reageert.",
   "account.sgn.copy-code": "Code kopiëren",
   "account.sgn.provider-hint": "Kies de provider onder Details.",
+  "account.sgn.method-hint": "Kies de aanmeldmethode onder Details.",
   "account.sgn.provider-selected": "Deck heeft {provider} geselecteerd.",
   "account.sgn.reading": "Terminal uitlezen…",
   "account.sgn.browser-waiting": "Wachten op je actie in de browser…",

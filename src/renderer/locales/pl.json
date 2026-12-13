@@ -138,6 +138,7 @@
   "account.sgn.google-hint": "Wybierz konto Google w przeglądarce. Deck wznowi pracę, gdy Google odpowie.",
   "account.sgn.copy-code": "Kopiuj kod",
   "account.sgn.provider-hint": "Wybierz dostawcę w sekcji Szczegóły.",
+  "account.sgn.method-hint": "Wybierz metodę logowania w sekcji Szczegóły.",
   "account.sgn.provider-selected": "Deck wybrał {provider}.",
   "account.sgn.reading": "Odczytywanie terminala…",
   "account.sgn.browser-waiting": "Oczekiwanie na twoje działanie w przeglądarce…",

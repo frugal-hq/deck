@@ -135,6 +135,7 @@
   "account.sgn.google-hint": "ブラウザーで Google アカウントを選択してください。Google から応答があると Deck が続行します。",
   "account.sgn.copy-code": "コードをコピー",
   "account.sgn.provider-hint": "「詳細」でプロバイダーを選択してください。",
+  "account.sgn.method-hint": "「詳細」でサインイン方法を選択してください。",
   "account.sgn.provider-selected": "Deck が {provider} を選択しました。",
   "account.sgn.reading": "ターミナルを読み取り中…",
   "account.sgn.browser-waiting": "ブラウザーでの操作を待っています…",

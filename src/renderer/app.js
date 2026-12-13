@@ -4390,14 +4390,36 @@ function accountPrompt(run, password) {
 function readAccountPrompt(run) {
   const text = accountTerminalText(run.term);
   const { kind } = run;
+  let urlText = text;
+  if (kind === 'antigravity') {
+    if (!run.loginMethodSent && run.pty && /Select login method/i.test(text) && /^\s*>\s*1\.\s*Continue with Google/m.test(text)) {
+      run.loginMethodSent = true;
+      deck.input(run.pty.id, '\r');
+    }
+    urlText = text.replace(/(https:\/\/\S+)((?:\n \S+)+)/g, (_, url, rest) => url + rest.replaceAll('\n ', ''));
+  }
+  const current = text.slice(Math.max(text.lastIndexOf('◆'), text.lastIndexOf('◇'), 0));
+  const dropMethodHint = () => { run.methodHintEl?.remove(); run.methodHintEl = null; };
+  if (kind === 'opencode' && !run.methodHint && /^│\s+[●○]\s/m.test(current)) {
+    run.methodHint = true;
+    accountStep(2, 'waiting');
+    run.methodHintEl = node('p', 'stp__hint', t('account.sgn.method-hint'));
+    accountBody(2).append(run.methodHintEl);
+    accountDetails.open = true;
+  }
   if (!run.urlComplete) {
-    const links = text.matchAll(/https:\/\/[^\s"'<>]+/gi);
+    const links = urlText.matchAll(/https:\/\/[^\s"'<>]+/gi);
     for (const match of links) {
       const url = match[0].replace(/[),.;!?]+$/, '');
       const host = URL.parse(url)?.hostname.replace(/\.$/, '');
       if (!host || /(?:^|\.)localhost$|^127\.|^\[::1\]$/i.test(host)) continue;
       if (!run.link) {
-        if (kind === 'opencode') accountLink(run, 2, 'key-hint');
+        if (kind === 'opencode') {
+          dropMethodHint();
+          const key = /\bAPI key\b/i.test(current);
+          if (!key) accountSteps.children[2].querySelector('.stp__t').textContent = t('account.sgn.authorize');
+          accountLink(run, 2, key ? 'key-hint' : 'browser-hint');
+        }
         else {
           accountLink(run, 1, 'browser-hint');
           if (run.step === 1) {
@@ -4412,15 +4434,16 @@ function readAccountPrompt(run) {
         }
       }
       run.link.textContent = url;
-      run.urlComplete = match.index + match[0].length < text.length;
+      run.urlComplete = match.index + match[0].length < urlText.length;
       if (kind === 'opencode' && run.prompt) run.link.closest('.pull').append(run.prompt);
       break;
     }
   }
-  const device = (kind === 'grok' || kind === 'codex') && [...text.matchAll(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/g)]
+  const device = (kind === 'grok' || kind === 'codex' || kind === 'opencode') && [...text.matchAll(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/g)]
     .find((match) => /\bcode\b/i.test(text.slice(Math.max(0, match.index - 64), match.index + match[0].length + 16)));
   if (!run.deviceCode && device) {
     run.deviceCode = node('b');
+    dropMethodHint();
     run.step = 2;
     accountStep(2, 'waiting');
     accountSignInStatus('browser-waiting');
@@ -4435,11 +4458,13 @@ function readAccountPrompt(run) {
     showAccountProviderMenu(run);
   }
   if (!run.prompt && ((kind === 'claude' && /Paste code here/i.test(text)) ||
-      (kind === 'opencode' && /\b(?:enter|paste|provide|type)(?: your| an?| the)? API key\b|\bAPI key\s*[:>?]/i.test(text)))) {
+      (kind === 'antigravity' && /paste the authorization code/i.test(text)) ||
+      (kind === 'opencode' && /\b(?:enter|paste|provide|type)(?: your| an?| the)? API key\b|\bAPI key\s*[:>?]/i.test(current.replace(/^│\s+[●○].*$/gm, ''))))) {
     run.step = 2;
+    dropMethodHint();
     accountStep(2, 'waiting');
     accountPrompt(run, kind === 'opencode');
-    if (kind === 'claude') accountSignInStatus('browser-waiting');
+    if (kind === 'claude' || kind === 'antigravity') accountSignInStatus('browser-waiting');
   }
 }
 

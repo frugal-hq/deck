@@ -138,6 +138,7 @@
   "account.sgn.google-hint": "Выберите аккаунт Google в браузере. Deck продолжит работу, когда Google ответит.",
   "account.sgn.copy-code": "Копировать код",
   "account.sgn.provider-hint": "Выберите провайдера в разделе «Подробности».",
+  "account.sgn.method-hint": "Выберите способ входа в разделе «Подробности».",
   "account.sgn.provider-selected": "Deck выбрал {provider}.",
   "account.sgn.reading": "Чтение вывода терминала…",
   "account.sgn.browser-waiting": "Ожидание вашего действия в браузере…",

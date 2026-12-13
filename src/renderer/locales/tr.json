@@ -136,6 +136,7 @@
   "account.sgn.google-hint": "Tarayıcıda Google hesabınızı seçin. Google yanıt verdiğinde Deck devam eder.",
   "account.sgn.copy-code": "Kodu kopyala",
   "account.sgn.provider-hint": "Sağlayıcıyı Ayrıntılar bölümünden seçin.",
+  "account.sgn.method-hint": "Oturum açma yöntemini Ayrıntılar bölümünden seçin.",
   "account.sgn.provider-selected": "Deck {provider} sağlayıcısını seçti.",
   "account.sgn.reading": "Terminal okunuyor…",
   "account.sgn.browser-waiting": "Tarayıcıda işlem yapmanız bekleniyor…",
