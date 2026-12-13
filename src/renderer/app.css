@@ -476,7 +476,7 @@ details[open] > summary > .disclosure { transform: rotate(90deg); }
 #empty .btn { margin-top: var(--space-sm); }
 :is(.usage, .procs, .models__list) .empty { padding: 0; border-radius: 0; background: none; }
 
-.notice {
+#notice {
   position: absolute;
   inset: var(--space-md) var(--space-md) auto;
   padding: var(--space-xs) var(--space-sm);
