@@ -339,9 +339,9 @@
   </div>
 </div>
 <div id="menu" class="menu" popover="auto" role="menu" aria-label="Options" data-i18n-aria-label="menu.label"></div>
-<dialog id="account-dialog" class="mdl" aria-labelledby="account-title">
+<dialog id="account-dialog" class="mdl" aria-labelledby="account-title" aria-describedby="account-sub">
   <form id="account-form">
-    <div class="mdl__head"><div><h2 id="account-title" class="dialog__title" data-i18n="account.title">Add account</h2><p id="account-sub"></p></div><button class="btn btn--icon btn--ghost mdl__close" type="button" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="mdl__head"><div class="sgn__who"><span class="sgn__mark" id="account-mark" hidden></span><div><h3 id="account-title" class="dialog__title" data-i18n="account.title">Add account</h3><p id="account-sub"></p></div></div><button class="btn btn--icon btn--ghost mdl__close" type="button" aria-label="Close" data-tip="Close" data-i18n-aria-label="common.close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <input id="account-kind" type="hidden" value="claude">
     <div id="account-types" class="acct-types"></div>
     <div id="account-detail" class="acct-detail" hidden>
@@ -364,19 +364,21 @@
     <label id="account-api-paid-field" class="organize__check" hidden data-i18n="account.api-paid.label"><input id="account-api-paid" class="switch" type="checkbox" role="switch" disabled> Billing on (paid tier)</label>
     <p id="account-api-paid-hint" class="organize__text" hidden data-i18n="account.api-paid.hint">Google trains on free-tier API traffic; frugal only uses a free-tier key if you allow training.</p>
     <p id="account-agy-hint" class="organize__text" hidden data-i18n="account.agy-hint">Google may train on free-plan Antigravity traffic; frugal only uses a free-plan Antigravity account if you allow training.</p>
-    <ol id="account-steps" aria-label="Account setup steps" aria-live="polite" data-i18n-aria-label="account.steps.label">
-      <li data-state="pending" data-i18n="account.steps.install">Install</li>
-      <li data-state="pending" data-i18n="account.steps.sign-in">Sign in</li>
-      <li data-state="pending" data-i18n="account.steps.ready">Ready</li>
-    </ol>
-    <progress id="account-progress" class="sort__progress" aria-label="Account setup progress" hidden data-i18n-aria-label="account.progress.label"></progress>
-    <pre id="account-log" aria-label="Account setup output" data-i18n-aria-label="account.log.label"></pre>
-    <p id="account-error" class="sort__status" data-failed="true" role="alert"></p>
+    <p id="account-error" class="stp__warn" role="alert" hidden></p>
+    </div>
+    <div id="account-sign-in" hidden>
+      <ol id="account-timeline" class="stp-list" aria-label="Account setup steps" aria-live="polite" data-i18n-aria-label="account.steps.label"></ol>
+      <p class="sgn__status" id="account-status" role="status"><span id="account-status-text"></span><time id="account-clock" aria-live="off"></time></p>
+      <details class="log" id="account-details">
+        <summary><svg class="icon icon--sm chev" aria-hidden="true"><use href="#i-chevron"/></svg><span data-i18n="account.sgn.details">Details</span> <span class="cmd" id="account-command"></span><button class="btn btn--xs btn--ghost btn--icon" type="button" id="account-copy-output" aria-label="Copy output" data-tip="Copy output" data-i18n-aria-label="account.sgn.copy-output" data-i18n-tip="account.sgn.copy-output"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-copy"/></svg></button></summary>
+        <div id="account-terminal" class="log__term" role="group" aria-label="Account setup output" data-i18n-aria-label="account.log.label"></div>
+      </details>
     </div>
     <div class="mdl__foot">
       <button id="account-back" class="btn btn--ghost" type="button" hidden data-i18n="account.back">Back</button>
       <button id="account-cancel" class="btn btn--ghost" type="button" data-i18n="common.cancel">Cancel</button>
       <button id="account-submit" class="btn btn--accent" type="submit" hidden data-i18n="common.add">Add</button>
+      <button id="account-primary" class="btn btn--accent" type="button" hidden disabled data-i18n="account.sgn.done">Done</button>
     </div>
   </form>
 </dialog>

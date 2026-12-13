@@ -6,7 +6,7 @@ import { RULE_KEYS, effectiveSet, setActive, emptyDiff, hasRules, chainOf, rules
 import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
 import { trustPromptKey } from './trust.mjs';
-import { loginNotices, loginPrompt } from './notices.mjs';
+import { loginNotices } from './notices.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, afterLeftover, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
 import { infoIcons, initTooltips, tooltipPlacement } from './tips.mjs';
@@ -876,12 +876,6 @@ function showVoiceOptions() {
   for (const row of document.querySelectorAll('.settings__voice')) row.hidden = voiceMode() !== 'local';
 }
 
-function signIn(account) {
-  $('usage').hidePopover();
-  if (settingsDialog.open) settingsDialog.close();
-  openChat({ id: crypto.randomUUID(), cwd: t('account.sign-in.folder', { name: account.name }), name: t('account.sign-in.title', { name: account.name }), login: account.name, accountId: account.id });
-}
-
 async function confirmAccountAction(title, message, action, run) {
   const usage = $('usage');
   const reopen = usage.matches(':popover-open');
@@ -901,7 +895,7 @@ const delegateSignsIn = (account) => {
 function accountMenu(account, opener) {
   const items = [{ label: t('account.rename.menu'), run: () => askRename(account) }];
   if ('kind' in account) {
-    if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInDelegate(account) });
+    if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInAccount(account, opener) });
     if (account.capsApply === 'ok') items.push({ label: t('account.limits.menu'), run: () => askLimits(account, opener) });
     if (keyKind(account.kind)) items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
     if (account.kind === 'opencode') items.push({ label: t('account.models.view'), run: () => askModels(account, opener) });
@@ -913,7 +907,7 @@ function accountMenu(account, opener) {
     ) });
     return items;
   }
-  if (account.signedIn === false) items.push({ label: t('account.steps.sign-in'), run: () => signIn(account) });
+  if (account.signedIn === false) items.push({ label: t('account.steps.sign-in'), run: () => signInAccount(account, opener) });
   else if (account.signedIn) items.push({ label: t('account.sign-out.action'), run: () => confirmAccountAction(
     t('account.sign-out.title', { name: account.name }),
     t(account.id === 'main' ? 'account.sign-out.main' : 'account.sign-out.text'),
@@ -1453,7 +1447,7 @@ function accountRow(account, claude) {
     if (signable) {
       const signInButton = node('button', 'btn btn--accent', t('account.steps.sign-in'));
       signInButton.type = 'button';
-      signInButton.onclick = () => (claude ? signIn(account) : signInDelegate(account));
+      signInButton.onclick = () => signInAccount(account, signInButton);
       foot.append(signInButton);
     }
     card.append(foot);
@@ -1829,8 +1823,8 @@ $('settings-training-state').querySelector('button').onclick = loadTraining;
 for (const radio of document.getElementsByName('order-mode')) radio.onchange = () => setOrder(radio.value, delegateOrder().flat().map((entry) => entry.id));
 $('settings-order-state').querySelector('button').onclick = loadOrder;
 
-// Open chats on another account; login chats keep theirs.
-const restartable = () => [...chats.values()].filter((chat) => !chat.login && chat.account && chat.state === 'running');
+// Open chats on another account.
+const restartable = () => [...chats.values()].filter((chat) => chat.account && chat.state === 'running');
 const switchable = (account) => restartable().filter((chat) => chat.account !== account.id);
 const isWorking = (chat) => chat.status === 'working' || chat.status === 'waiting';
 // A delegate runs inside its chat's frugal server, so a restart ends it with no result: a chat waiting on one is busy too.
@@ -1957,7 +1951,7 @@ async function refreshChatPlugins() {
 function queueChatRefresh(list, why = 'plugins') {
   const refresh = Symbol();
   for (const chat of list) {
-    if (chat.login || !['running', 'starting'].includes(chat.state)) continue;
+    if (!['running', 'starting'].includes(chat.state)) continue;
     chat.pluginRefresh = refresh;
     chat.refreshWhy = why;
   }
@@ -2434,7 +2428,6 @@ async function openChatTexts() {
   const pairs = [];
   await Promise.all([...chats.values()].map(async (chat) => {
     pairs.push(['tabs', chat.name]);
-    if (chat.login) return;
     const [tasks, commands] = await Promise.all([deck.subagents(chat.id, chat.cwd), deck.commands(chat.id, chat.cwd)]).catch(() => [[], []]);
     for (const task of tasks.slice(-20)) {
       const delegate = !/:agent-[^:]+\.jsonl$/.test(task.key) && task.kind !== 'run';
@@ -4034,26 +4027,56 @@ function sessionHistory(id) {
 }
 
 const accountDialog = $('account-dialog');
-let accountAddReturn = false;
 const accountForm = $('account-form');
+const accountSteps = $('account-timeline');
+const accountDetails = $('account-details');
+const accountPrimary = $('account-primary');
+const accountTimeout = 10 * 60 * 1000;
 let accountAdd = null;
+let accountOpener = null;
 const accountPicker = modelPicker($('account-models-field'));
 
-function accountStep(index, state) {
-  const step = $('account-steps').children[index];
-  step.dataset.state = state;
-  step.querySelector(':scope > .icon')?.remove();
-  step.prepend(state === 'running' ? statusIcon('working') : icon(state === 'done' ? 'replied' : state === 'failed' ? 'x' : 'more'));
-  step.setAttribute('aria-label', t('common.label-value', {
-    label: t(step.dataset.i18n), value: t(`account.steps.state.${state}`),
+const accountActive = (run) => accountDialog.open && accountAdd === run && run.busy;
+const accountBody = (index) => accountSteps.children[index].querySelector('.stp__body');
+
+function accountStep(index, state, meta) {
+  const set = (step, value) => {
+    step.dataset.state = value;
+    step.setAttribute('aria-label', t('common.label-value', {
+      label: step.querySelector('.stp__t').textContent, value: t(`account.steps.state.${value}`),
+    }));
+  };
+  const step = accountSteps.children[index];
+  set(step, state);
+  if (meta !== undefined) step.querySelector('.stp__m').textContent = meta;
+  for (const other of [...accountSteps.children].slice(0, index)) {
+    if (['running', 'waiting'].includes(other.dataset.state)) set(other, 'done');
+  }
+  if (index === 3 && state === 'done') {
+    for (const other of accountSteps.children) other.querySelector('.stp__body').replaceChildren();
+  }
+}
+
+function accountTimeline(kind) {
+  const third = { claude: 'paste-code', codex: 'authorize', grok: 'enter-code',
+    antigravity: 'authorize-google', opencode: 'paste-key' };
+  const labels = ['account.steps.install', kind === 'opencode' ? 'account.sgn.choose-provider' : 'account.sgn.browser',
+    `account.sgn.${third[kind] ?? 'authorize'}`, 'account.sgn.verify'];
+  accountSteps.replaceChildren(...labels.map((label) => {
+    const step = node('li', 'stp');
+    step.innerHTML = `<span class="stp__dot"><svg class="icon i-ok" aria-hidden="true"><use href="#i-check"/></svg><svg class="icon i-bad" aria-hidden="true"><use href="#i-x"/></svg><svg class="icon i-skip" aria-hidden="true"><use href="#i-minus"/></svg></span><div><div class="stp__row"><span class="stp__t"></span><span class="stp__m"></span></div><div class="stp__body"></div></div>`;
+    step.querySelector('.stp__t').textContent = t(label);
+    return step;
   }));
-  $('account-progress').hidden = ![...$('account-steps').children].some((li) => li.dataset.state === 'running');
+  labels.forEach((_, i) => accountStep(i, 'pending'));
+  if (kind === 'claude') accountStep(2, 'pending', t('account.sgn.code-optional'));
 }
 
 // OpenRouter signs in through the browser and Deck gets its key from there; every other API key is typed in, whichever provider it is for.
 const accountOAuth = () => $('account-kind').value === 'openrouter';
 
 function accountFields() {
+  if (accountDialog.dataset.view !== 'form') return;
   const choice = $('account-kind').value;
   const oauth = accountOAuth();
   const kind = oauth ? 'api' : choice;
@@ -4064,11 +4087,10 @@ function accountFields() {
   // A fixed provider asks only for the key (and model): its name and no spend limit are filled in.
   const fixed = oauth || (api && Object.hasOwn(KEY_PAGES, provider));
   const keyed = api && !oauth;
-  for (const input of accountForm.querySelectorAll('input, select')) input.disabled = locked;
+  for (const input of $('account-detail').querySelectorAll('input, select')) input.disabled = locked;
   $('account-models-field').hidden = kind !== 'opencode';
   accountPicker.setDisabled(locked || kind !== 'opencode');
   if (kind === 'opencode') accountPicker.start();
-  $('account-steps').children[1].hidden = !oauth && !delegateSignsIn({ kind, models: accountPicker.selected() });
   $('account-paid-field').hidden = kind !== 'antigravity';
   $('account-agy-hint').hidden = kind !== 'antigravity';
   $('account-paid').disabled = locked || kind !== 'antigravity';
@@ -4202,7 +4224,9 @@ for (const [kind, name] of ACCOUNT_KINDS) {
 function accountView(view) {
   const form = view === 'form';
   accountDialog.dataset.view = view;
-  accountTypes.hidden = form;
+  accountTypes.hidden = view !== 'type';
+  $('account-sign-in').hidden = accountPrimary.hidden = $('account-mark').hidden = view !== 'sign-in';
+  $('account-title').textContent = t('account.title');
   $('account-detail').hidden = !form;
   $('account-submit').hidden = !form;
   $('account-back').hidden = !form;
@@ -4212,6 +4236,7 @@ function accountView(view) {
 // A key or spend limit typed for one kind never goes to another, and the generic list starts from its own default.
 function pickAccountKind(kind) {
   $('account-kind').value = kind;
+  $('account-error').hidden = true;
   $('account-key').value = '';
   $('account-spend').value = '';
   $('account-api-model-text').value = '';
@@ -4224,12 +4249,7 @@ function pickAccountKind(kind) {
 
 $('account-back').onclick = () => {
   const kind = $('account-kind').value;
-  accountAdd = null;
-  $('account-error').textContent = '';
-  $('account-log').textContent = '';
-  $('account-submit').textContent = t('common.add');
-  $('account-cancel').textContent = t('common.cancel');
-  for (let i = 0; i < 3; i++) accountStep(i, 'pending');
+  $('account-error').hidden = true;
   accountView('type');
   accountTypes.querySelector(`[data-kind="${kind}"]`).focus();
 };
@@ -4238,93 +4258,355 @@ $('account-key-where').querySelector('a').onclick = (event) => {
   openLink(event.currentTarget.href);
 };
 
-function addAccount(kind = null) {
+function addAccount() {
+  if (accountDialog.open) return;
+  accountOpener = document.activeElement;
   $('usage').hidePopover();
-  if (!accountDialog.open) {
-    accountAdd = null;
-    accountProviders = null;
-    accountForm.reset();
-    accountPicker.reset();
-    $('account-provider').replaceChildren();
-    $('account-api-model').replaceChildren();
-    $('account-kind').value = kind ?? 'claude';
-    $('account-log').textContent = '';
-    $('account-error').textContent = '';
-    $('account-submit').textContent = t('common.add');
-    $('account-cancel').textContent = t('common.cancel');
-    $('account-cancel').disabled = false;
-    for (let i = 0; i < 3; i++) accountStep(i, 'pending');
-    accountView(kind ? 'form' : 'type');
-    if (kind) accountFields();
-    accountDialog.showModal();
-    (kind ? $('account-name') : accountTypes.firstElementChild).focus();
-  }
+  accountProviders = null;
+  accountForm.reset();
+  accountPicker.reset();
+  $('account-provider').replaceChildren();
+  $('account-api-model').replaceChildren();
+  $('account-error').hidden = true;
+  $('account-error').textContent = '';
+  $('account-cancel').hidden = false;
+  accountView('type');
+  accountDialog.showModal();
+  accountTypes.firstElementChild.focus();
 }
 
 function accountResult(result, json = false) {
-  if (result.code !== 0) throw new Error($('account-log').textContent.trim().split('\n').at(-1) || result.last || t('account.error.command-exit', { code: result.code }));
+  if (result.code !== 0) throw new Error(result.last || t('account.error.command-exit', { code: result.code }));
   if (!json) return result;
   try { return JSON.parse(result.last); }
   catch { throw new Error(t('account.error.update')); }
 }
 
-function closeAccountAdd() {
-  accountDialog.close();
-  if (accountAddReturn) {
-    accountAddReturn = false;
-    openSettings('accounts').then(() => $('account-add').focus());
-  }
+function accountSignInStatus(key, tone = '') {
+  $('account-status').dataset.tone = tone;
+  $('account-status-text').textContent = t(`account.sgn.${key}`);
 }
 
-async function accountReady(run) {
-  run.step = 2;
-  accountStep(2, 'running');
-  setAccounts(await deck.getAccounts());
-  loadTraining();
-  if (accountAdd !== run) return;
-  accountStep(2, 'done');
-  run.busy = false;
-  $('account-cancel').disabled = false;
-  $('account-cancel').textContent = t('common.close');
-  setTimeout(() => {
-    if (accountAdd === run) { accountAdd = null; closeAccountAdd(); showStatus('accounts-status', t('account.added', { name: run.name })); }
+function showAccountSignInTime(elapsed) {
+  const seconds = Math.min(Math.floor(elapsed / 1000), accountTimeout / 1000);
+  const time = $('account-clock');
+  time.dateTime = `PT${seconds}S`;
+  time.textContent = t('account.sgn.clock', { elapsed: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` });
+}
+
+function startAccountClock(run) {
+  const start = Date.now();
+  run.timer = setInterval(() => {
+    const elapsed = Date.now() - start;
+    showAccountSignInTime(elapsed);
+    if (elapsed >= accountTimeout) failAccount(run, t('account.sgn.timeout-hint'), true);
   }, 1000);
 }
 
-function cancelAccountAdd() {
-  if ($('account-cancel').disabled) return;
+function accountTerminalText(term) {
+  const buffer = term.buffer.active;
+  let text = '';
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    if (!line.isWrapped && i) text += '\n';
+    text += line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+  }
+  return text.trimEnd();
+}
+
+async function copyAccountText(button, text, label) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { showUndo(t('earlier.copy-failed'), null, true); return; }
+  const caption = button.querySelector('span');
+  const glyph = button.querySelector('use');
+  button.classList.add('is-copied');
+  if (caption) caption.textContent = t('info.card.copied');
+  glyph.setAttribute('href', '#i-check');
+  clearTimeout(button.copyTimer);
+  button.copyTimer = setTimeout(() => {
+    button.classList.remove('is-copied');
+    if (caption) caption.textContent = label;
+    glyph.setAttribute('href', '#i-copy');
+  }, 1500);
+}
+
+function accountButton(key, glyph, classes = 'btn') {
+  const button = node('button', classes);
+  button.type = 'button';
+  if (glyph) {
+    const mark = icon(glyph);
+    mark.classList.add('icon--sm');
+    button.append(mark);
+  }
+  button.append(node('span', '', t(`account.sgn.${key}`)));
+  return button;
+}
+
+function accountLink(run, step, hint) {
+  const card = node('div', 'pull');
+  card.innerHTML = '<div class="pull__url"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-link"/></svg><code></code></div><div class="pull__acts"></div>';
+  run.link = card.querySelector('code');
+  const open = accountButton('open-link', 'external', 'btn btn--accent');
+  const copy = accountButton('copy-link', 'copy');
+  open.onclick = () => linkHandler.activate(null, run.link.textContent);
+  copy.onclick = () => copyAccountText(copy, run.link.textContent, t('account.sgn.copy-link'));
+  card.querySelector('.pull__acts').append(open, copy);
+  card.append(node('p', 'stp__hint', t(`account.sgn.${hint}`)));
+  accountBody(step).prepend(card);
+}
+
+function accountPrompt(run, password) {
+  const row = node('div', 'mdl__add');
+  const input = node('input', 'input input--mono');
+  input.type = password ? 'password' : 'text';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = t(password ? 'account.key.label' : 'account.sgn.paste-placeholder');
+  input.setAttribute('aria-label', t(password ? 'account.key.label' : 'account.sgn.page-code'));
+  const send = accountButton('send');
+  send.disabled = true;
+  input.oninput = () => { send.disabled = !input.value.trim(); };
+  send.onclick = () => {
+    if (!accountActive(run) || !run.pty || run.pty.exitCode != null || !input.value.trim()) return;
+    deck.input(run.pty.id, `${input.value}\r`);
+    input.value = '';
+    input.disabled = send.disabled = true;
+    accountStep(2, 'running');
+    accountSignInStatus('reading');
+  };
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      send.click();
+    }
+  };
+  row.append(input, send);
+  const body = accountBody(2);
+  (password && run.link ? run.link.closest('.pull') : body).append(row);
+  if (!password) body.append(node('p', 'stp__hint', t('account.sgn.paste-hint')));
+  run.prompt = row;
+}
+
+function readAccountPrompt(run) {
+  const text = accountTerminalText(run.term);
+  const { kind } = run;
+  if (!run.urlComplete) {
+    const links = text.matchAll(/https:\/\/[^\s"'<>]+/gi);
+    for (const match of links) {
+      const url = match[0].replace(/[),.;!?]+$/, '');
+      const host = URL.parse(url)?.hostname.replace(/\.$/, '');
+      if (!host || /(?:^|\.)localhost$|^127\.|^\[::1\]$/i.test(host)) continue;
+      if (!run.link) {
+        if (kind === 'opencode') accountLink(run, 2, 'key-hint');
+        else {
+          accountLink(run, 1, 'browser-hint');
+          if (run.step === 1) {
+            accountStep(1, 'waiting');
+            accountSignInStatus('browser-waiting');
+            if (kind === 'codex' || kind === 'antigravity') {
+              run.step = 2;
+              accountStep(2, 'waiting');
+              accountBody(2).append(node('p', 'stp__hint', t(kind === 'codex' ? 'account.sgn.authorize-hint' : 'account.sgn.google-hint')));
+            }
+          }
+        }
+      }
+      run.link.textContent = url;
+      run.urlComplete = match.index + match[0].length < text.length;
+      if (kind === 'opencode' && run.prompt) run.link.closest('.pull').append(run.prompt);
+      break;
+    }
+  }
+  const device = (kind === 'grok' || kind === 'codex') && [...text.matchAll(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/g)]
+    .find((match) => /\bcode\b/i.test(text.slice(Math.max(0, match.index - 64), match.index + match[0].length + 16)));
+  if (!run.deviceCode && device) {
+    run.deviceCode = node('b');
+    run.step = 2;
+    accountStep(2, 'waiting');
+    accountSignInStatus('browser-waiting');
+    const chip = node('div', 'code');
+    const copy = accountButton('copy-code', 'copy', 'btn btn--xs');
+    copy.onclick = () => copyAccountText(copy, run.deviceCode.textContent, t('account.sgn.copy-code'));
+    chip.append(run.deviceCode, copy);
+    accountBody(2).append(chip);
+  }
+  if (device && device[0].startsWith(run.deviceCode.textContent)) run.deviceCode.textContent = device[0];
+  if (kind === 'opencode' && run.step === 1 && /(?:select|choose) (?:a )?provider/i.test(text)) {
+    showAccountProviderMenu(run);
+  }
+  if (!run.prompt && ((kind === 'claude' && /Paste code here/i.test(text)) ||
+      (kind === 'opencode' && /\b(?:enter|paste|provide|type)(?: your| an?| the)? API key\b|\bAPI key\s*[:>?]/i.test(text)))) {
+    run.step = 2;
+    accountStep(2, 'waiting');
+    accountPrompt(run, kind === 'opencode');
+    if (kind === 'claude') accountSignInStatus('browser-waiting');
+  }
+}
+
+function fitAccountTerminal() {
+  const run = accountAdd;
+  if (!run || !accountDialog.open || !accountDetails.open) return;
+  if (!run.term.element) run.term.open($('account-terminal'));
+  run.fit.fit();
+  if (run.pty?.term === run.term) deck.resize(run.pty.id, run.term.cols, run.term.rows);
+}
+
+function stopAccountPty(run) {
+  const pty = run.pty;
+  if (!pty) return;
+  run.pty = null;
+  pty.input.dispose();
+  if (pty.exitCode == null) deck.kill(pty.id);
+  pty.finish();
+  if (pty.term !== run.term) pty.term.dispose();
+  if (run.prompt) {
+    const input = run.prompt.querySelector('input');
+    input.value = '';
+    input.disabled = run.prompt.querySelector('button').disabled = true;
+  }
+}
+
+async function startAccountPty(run, command, term = run.term) {
+  const id = crypto.randomUUID();
+  const pty = { id, term, exitCode: null, input: term.onData((data) => deck.input(id, data)) };
+  pty.exited = new Promise((resolve) => { pty.finish = resolve; });
+  run.pty = pty;
+  const result = await deck.login({ ...command, id, cols: term.cols, rows: term.rows, name: run.name,
+    accountId: run.kind === 'claude' && run.registered ? run.id : undefined });
+  if (!accountActive(run)) {
+    if (!result.error) deck.kill(id);
+    return null;
+  }
+  if (result.error) throw new Error(result.error);
+  return pty;
+}
+
+function showAccountProviderMenu(run) {
+  if (run.menuHint) return;
+  run.menuHint = true;
+  accountStep(1, 'waiting');
+  accountBody(1).replaceChildren(node('p', 'stp__hint', t('account.sgn.provider-hint')));
+  accountDetails.open = true;
+}
+
+async function openCodeProvider(run, command) {
+  const models = run.models.filter((model) => !freeModel(model));
+  const provider = models[0]?.match(/^([\w.-]+)\//)?.[1];
+  if (!provider || !models.every((model) => model.startsWith(`${provider}/`)) ||
+      command.argv.join(' ') !== 'opencode auth login') return null;
+  // Older OpenCode versions may only offer the interactive menu.
+  const term = new Terminal({ cols: 120, rows: 20 });
+  const pty = await startAccountPty(run, { ...command, argv: [...command.argv, '--help'] }, term);
+  if (!pty) return null;
+  const code = await pty.exited;
+  if (!accountActive(run)) return null;
+  const supported = code === 0 && /(?:^|\s)--provider\s/.test(accountTerminalText(term));
+  stopAccountPty(run);
+  if (!supported) return null;
+  const selected = node('p', 'auto');
+  const mark = icon('check');
+  mark.classList.add('icon--sm');
+  const [before, after] = t('account.sgn.provider-selected').split('{provider}');
+  const text = node('span');
+  text.append(before, node('kbd', '', provider), after);
+  selected.append(mark, text);
+  accountBody(1).append(selected);
+  return { ...command, argv: [...command.argv, '--provider', provider] };
+}
+
+function failAccount(run, error, timedOut = false) {
+  if (!accountActive(run)) return;
+  run.busy = false;
+  clearInterval(run.timer);
+  stopAccountPty(run);
+  if (timedOut && run.oauth) deck.accountOpenrouterCancel();
+  accountStep(run.step, 'failed');
+  accountBody(run.step).append(node('p', 'stp__warn', error));
+  accountSignInStatus(timedOut ? 'timed-out' : 'failed', 'bad');
+  accountDetails.open = true;
+  accountPrimary.textContent = t('common.retry');
+  accountPrimary.disabled = false;
+}
+
+function clearAccountAdd() {
   const run = accountAdd;
   accountAdd = null;
-  run?.exit?.(1);
-  if (run?.oauth && run.busy) deck.accountOpenrouterCancel();
+  if (run) {
+    clearInterval(run.timer);
+    if (run.oauth && run.busy) deck.accountOpenrouterCancel();
+    stopAccountPty(run);
+    run.term.dispose();
+  }
   $('account-key').value = '';
-  closeAccountAdd();
-  if (run?.tab) closeChat(run.tab, true);
 }
 
 accountForm.onchange = accountFields;
-accountDialog.oncancel = (event) => { event.preventDefault(); cancelAccountAdd(); };
-$('account-cancel').onclick = cancelAccountAdd;
-$('account-add').onclick = () => addAccount();
-$('account-add-other').onclick = () => addAccount();
+accountDialog.oncancel = (event) => {
+  event.preventDefault();
+  clearAccountAdd();
+  accountDialog.close();
+};
+accountDialog.onclose = () => {
+  if (accountDialog.open) return;
+  clearAccountAdd();
+  accountProviders = null;
+  if (accountOpener?.checkVisibility()) accountOpener.focus();
+  else if (settingsDialog.open) $('account-add').focus();
+  else if ($('usage-open').checkVisibility()) $('usage-open').focus();
+  accountOpener = null;
+};
+$('account-cancel').onclick = () => accountDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+$('account-add').onclick = addAccount;
+$('account-add-other').onclick = addAccount;
+accountDetails.ontoggle = fitAccountTerminal;
+$('account-copy-output').onclick = (event) => {
+  event.preventDefault();
+  if (accountAdd) copyAccountText(event.currentTarget, accountTerminalText(accountAdd.term));
+};
+accountPrimary.onclick = () => {
+  const run = accountAdd;
+  if (!run || run.busy) return;
+  if (run.done) {
+    clearAccountAdd();
+    accountDialog.close();
+  } else if (run.kind === 'api' && !run.oauth && !run.registered) {
+    clearAccountAdd();
+    accountView('form');
+    accountFields();
+    $('account-key').focus();
+  } else {
+    stopAccountPty(run);
+    run.term.dispose();
+    const { kind, id, name, models, oauth, registered, modelsPending, args, model, displayKind } = run;
+    runAccountAdd({ kind, id, name, models, oauth, registered, modelsPending, args, model, displayKind });
+  }
+};
+
 deck.onAccountCliLine((line) => {
-  if (!accountAdd?.busy) return;
-  const log = $('account-log');
-  log.textContent = `${log.textContent}\n${line}`.trimStart().split('\n').slice(-12).join('\n');
-  log.scrollTop = log.scrollHeight;
+  if (accountAdd?.busy && accountAdd.registering) accountAdd.term.writeln(line);
 });
 deck.onAccountLoginFinished(({ id, error }) => {
-  if (accountAdd?.tab === id) accountAdd.loginError = error;
+  if (accountAdd?.pty?.id === id) accountAdd.loginError = error;
+});
+deck.onData((id, data) => {
+  const run = accountAdd;
+  const pty = run?.pty;
+  if (pty?.id !== id || !accountActive(run)) return;
+  pty.term.write(data, () => {
+    if (run.pty === pty && pty.term === run.term && accountActive(run)) readAccountPrompt(run);
+  });
 });
 deck.onExit((id, code) => {
-  if (accountAdd?.tab !== id) return;
-  accountAdd.exitCode = code;
-  accountAdd.exit?.(code);
+  const pty = accountAdd?.pty;
+  if (pty?.id !== id) return;
+  pty.exitCode = code;
+  // Drain xterm's write queue before reading the last prompt or the help output.
+  pty.term.write('', () => pty.finish(code));
 });
 
-accountForm.onsubmit = async (event) => {
+accountForm.onsubmit = (event) => {
   event.preventDefault();
-  if (accountAdd?.busy) return;
+  if (accountDialog.dataset.view !== 'form') return;
   const oauth = accountOAuth();
   const kind = oauth ? 'api' : $('account-kind').value;
   const provider = oauth ? 'openrouter' : $('account-provider').value;
@@ -4336,152 +4618,190 @@ accountForm.onsubmit = async (event) => {
     for (let n = 2; taken(name); n++) name = `${provider}-${n}`;
   }
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
-  $('account-error').textContent = '';
-  if (!id) { $('account-error').textContent = t('account.error.name'); return; }
-  if (!accountAdd?.registered && taken(id)) {
-    $('account-error').textContent = t('account.error.exists', { id });
-    return;
-  }
   const models = accountPicker.selected();
-  if (kind === 'opencode' && !accountAdd?.registered && !models.length) { $('account-error').textContent = t('account.models.required'); return; }
-  runAccountAdd(accountAdd?.registered ? accountAdd : { kind, id, name, models, oauth, registered: false });
+  const error = !id ? t('account.error.name') : taken(id) ? t('account.error.exists', { id })
+    : kind === 'opencode' && !models.length ? t('account.models.required') : '';
+  $('account-error').textContent = error;
+  $('account-error').hidden = !error;
+  if (error) return;
+
+  const args = ['add', kind, id];
+  const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
+  if (kind === 'opencode') args.push(models[0]);
+  if (kind === 'antigravity' && $('account-paid').checked) args.push('--paid');
+  if (kind === 'api') {
+    const amount = $('account-spend').value.trim();
+    args.push(provider, model, ...(amount ? ['--limit', amount, $('account-period').value] : []));
+    if (provider === 'google' && $('account-api-paid').checked) args.push('--paid');
+  }
+  const key = $('account-key').value.trim();
+  $('account-key').value = '';
+  runAccountAdd({ kind, id, name, models, oauth, args, model, displayKind: fixed ? provider : kind }, key);
 };
 
-// Registers the account unless it already is, signs it in, then reloads the accounts. Add account and a delegate's Sign in both run it.
-async function runAccountAdd(run) {
+async function runAccountAdd(run, key) {
   const { kind, id, name, oauth } = run;
   accountAdd = run;
   run.busy = true;
   run.step = 0;
-  run.exitCode = null;
-  run.loginError = null;
-  $('account-log').textContent = '';
-  $('account-cancel').disabled = true;
-  accountStep(2, 'pending');
-  accountFields();
+  const options = termOptions();
+  options.theme.foreground = token('--color-ink-2');
+  run.term = new Terminal({ ...options, cols: 120, rows: 20, fontFamily: token('--font-outlier'),
+    fontSize: parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.6875, lineHeight: 1.6 });
+  run.fit = new FitAddon();
+  run.term.loadAddon(run.fit);
+  run.term.attachCustomKeyEventHandler((event) => {
+    if (event.key !== 'Escape') return true;
+    if (event.type === 'keydown') {
+      event.preventDefault();
+      accountDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    }
+    return false;
+  });
+  accountView('sign-in');
+  $('account-title').textContent = t('account.sign-in.folder', { name: kindName(run.displayKind ?? kind) });
+  $('account-sub').textContent = name;
+  const mark = $('account-mark');
+  mark.className = `sgn__mark k-${run.displayKind ?? kind}`;
+  mark.replaceChildren(kindIcon(run.displayKind ?? kind));
+  accountDetails.open = false;
+  $('account-command').textContent = '';
+  $('account-terminal').replaceChildren();
+  $('account-cancel').hidden = false;
+  accountPrimary.textContent = t('account.sgn.done');
+  accountPrimary.disabled = true;
+  accountTimeline(kind);
+  accountSignInStatus('reading');
+  showAccountSignInTime(0);
+  accountDialog.querySelector('.mdl__close').focus();
   try {
     if (!run.registered) {
-      for (let i = 0; i < 3; i++) accountStep(i, 'pending');
-      accountStep(0, 'running');
+      run.registering = true;
+      accountStep(0, oauth || kind === 'api' ? 'skipped' : 'running');
       if (oauth) {
-        accountStep(0, 'skipped');
-        run.step = 1;
-        accountStep(1, 'running');
-        $('account-log').textContent = t('account.openrouter.waiting');
-        $('account-cancel').disabled = false;
-        const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
-        const result = accountResult(await deck.accountOpenrouterSignIn(id, model), true);
-        if (accountAdd !== run) return;
-        if (result.ok !== true || result.id !== id || result.kind !== 'api' || typeof result.loggedIn !== 'boolean') throw new Error(t('account.error.add'));
-        run.registered = true;
+        run.step = 2;
         accountStep(1, 'done');
-      } else if (kind === 'claude') {
-        const result = accountResult(await deck.installCli(kind));
-        accountStep(0, result.skipped ? 'skipped' : 'done');
-      } else {
-        const args = ['add', kind, id];
-        if (kind === 'opencode') args.push(run.models[0]);
-        if (kind === 'antigravity' && $('account-paid').checked) args.push('--paid');
-        if (kind === 'api') {
-          const provider = $('account-provider').value;
-          const model = ($('account-api-model-field').hidden ? $('account-api-model-text').value : $('account-api-model').value).trim();
-          const amount = $('account-spend').value.trim();
-          args.push(provider, model, ...(amount ? ['--limit', amount, $('account-period').value] : []));
-          if (provider === 'google' && $('account-api-paid').checked) args.push('--paid');
-        }
-        // Clear the input immediately; the key lives only in this invocation's stdin.
-        let pending;
-        try { pending = deck.accountCli(args, kind === 'api' ? `${$('account-key').value.trim()}\n` : null); }
-        finally { $('account-key').value = ''; }
-        const result = accountResult(await pending, true);
-        if (result.ok !== true || result.id !== id || result.kind !== kind || typeof result.loggedIn !== 'boolean') throw new Error(t('account.error.add'));
-        if (kind === 'opencode') await deck.setAccountModels(id, run.models);
-        run.registered = true;
-        accountStep(0, 'done');
+        accountStep(2, 'waiting');
+        accountBody(2).append(node('p', 'stp__hint', t('account.openrouter.waiting')));
+        accountSignInStatus('browser-waiting');
+        startAccountClock(run);
       }
+      if (kind === 'claude') {
+        const result = await deck.installCli(kind);
+        if (!accountActive(run)) return;
+        accountResult(result);
+        accountStep(0, 'done');
+      } else {
+        let pending;
+        try {
+          pending = oauth ? deck.accountOpenrouterSignIn(id, run.model)
+            : deck.accountCli(run.args, kind === 'api' ? `${key}\n` : null);
+        } finally { key = undefined; }
+        const result = await pending;
+        if (!accountActive(run)) return;
+        const added = accountResult(result, true);
+        if (added.ok !== true || added.id !== id || added.kind !== kind || typeof added.loggedIn !== 'boolean') {
+          throw new Error(t('account.error.add'));
+        }
+        run.registered = true;
+        run.loggedIn = added.loggedIn;
+        run.modelsPending = kind === 'opencode';
+        if (!oauth && kind !== 'api') accountStep(0, 'done');
+      }
+    } else accountStep(0, kind === 'api' ? 'skipped' : 'done');
+    run.registering = false;
+    if (run.modelsPending) {
+      await deck.setAccountModels(id, run.models);
+      if (!accountActive(run)) return;
+      run.modelsPending = false;
     }
+
+    let status;
     run.step = 1;
-    if (!oauth) accountStep(1, 'running');
     if (oauth) accountStep(1, 'done');
-    else if (kind === 'api') accountStep(1, 'skipped');
-    else if (kind !== 'claude' || !run.registered) {
-      const command = kind === 'claude' ? null : accountResult(await deck.accountCli(['login-command', id]), true);
-      if (command && command.argv === null) accountStep(1, 'skipped');
-      else {
-        if (command && (!Array.isArray(command.argv) || !command.argv.length || !command.env || typeof command.env !== 'object')) {
-          throw new Error(t('account.error.update'));
+    else if (kind === 'api') {
+      accountStep(1, 'skipped');
+      accountStep(2, 'skipped');
+    } else if (run.loggedIn) {
+      accountStep(1, 'skipped');
+      accountStep(2, 'skipped');
+    } else {
+      accountStep(1, 'running');
+      startAccountClock(run);
+      let command = null;
+      if (kind !== 'claude') {
+        const result = await deck.accountCli(['login-command', id]);
+        if (!accountActive(run)) return;
+        command = accountResult(result, true);
+      }
+      if (command?.argv === null) {
+        accountStep(1, 'skipped');
+        accountStep(2, 'skipped');
+      } else {
+        if (kind !== 'claude' && (!Array.isArray(command?.argv) || !command.argv.length ||
+            !command.env || typeof command.env !== 'object')) throw new Error(t('account.error.update'));
+        if (kind === 'opencode') {
+          const withProvider = await openCodeProvider(run, command);
+          if (!accountActive(run)) return;
+          if (withProvider) command = withProvider;
+          else showAccountProviderMenu(run);
         }
-        run.tab = crypto.randomUUID();
-        const exited = new Promise((resolve) => { run.exit = resolve; });
-        // Leave the progress dialog visible while allowing interaction with the login tab.
-        accountDialog.close();
-        if (settingsDialog.open) {
-          accountAddReturn = true;
-          settingsDialog.close();
-        }
-        accountDialog.show();
-        $('account-cancel').disabled = false;
-        const result = await openChat({ id: run.tab, cwd: t('account.sign-in.folder', { name }), name: t('account.sign-in.title', { name }), login: name,
-          accountSetup: true, loginCommand: command });
-        if (accountAdd !== run) { await closeChat(run.tab, true); return; }
-        if (result.error) throw new Error(result.error);
+        $('account-command').textContent = command?.argv.join(' ') ?? 'claude auth login';
+        const pty = await startAccountPty(run, command);
+        if (!accountActive(run)) return;
         if (kind === 'claude') {
-          const code = await exited;
-          if (accountAdd !== run) return;
-          const state = await deck.getAccounts();
-          if (code !== 0 || !state.accounts.some((a) => a.id === id && a.signedIn)) throw new Error(run.loginError || t('account.error.sign-in'));
+          const code = await pty.exited;
+          if (!accountActive(run)) return;
+          if (code !== 0 || run.loginError) throw new Error(run.loginError || t('account.error.sign-in'));
           run.registered = true;
         } else {
-          const deadline = Date.now() + 10 * 60 * 1000;
-          while (true) {
-            if (accountAdd !== run) return;
-            if (Date.now() >= deadline) throw new Error(t('account.error.sign-in'));
-            const status = accountResult(await deck.accountCli(['status', id]), true);
-            if (accountAdd !== run) return;
+          while (accountActive(run)) {
+            const result = await deck.accountCli(['status', id]);
+            if (!accountActive(run)) return;
+            status = accountResult(result, true);
             if (status.id !== id || status.kind !== kind || typeof status.installed !== 'boolean' || typeof status.loggedIn !== 'boolean') {
               throw new Error(t('account.error.update'));
             }
             if (status.loggedIn) break;
-            if (run.exitCode != null && run.exitCode !== 0) throw new Error(t('account.error.sign-in'));
+            if (pty.exitCode != null && pty.exitCode !== 0) throw new Error(t('account.error.sign-in'));
             await new Promise((resolve) => setTimeout(resolve, 2000));
           }
         }
-        if (accountAdd !== run) return;
-        await closeChat(run.tab, true);
-        run.tab = null;
+        if (!accountActive(run)) return;
+        stopAccountPty(run);
         accountStep(1, 'done');
+        if (['claude', 'grok'].includes(kind) && accountSteps.children[2].dataset.state === 'pending') accountStep(2, 'skipped');
+        else accountStep(2, 'done');
       }
-    } else accountStep(1, 'done');
-    if (accountAdd === run) await accountReady(run);
-  } catch (error) {
-    if (accountAdd !== run) return;
+    }
+    run.step = 3;
+    accountStep(3, 'running');
+    accountSignInStatus('reading');
+    const state = await deck.getAccounts();
+    if (!accountActive(run)) return;
+    const account = (kind === 'claude' ? state.accounts : state.others).find((other) => other.id === id);
+    if (!account || (kind === 'claude' && !account.signedIn)) throw new Error(t('account.error.sign-in'));
+    setAccounts(state);
+    loadTraining();
+    clearInterval(run.timer);
     run.busy = false;
-    accountStep(run.step, 'failed');
-    bindSummary($('account-error'), 'errors', error.message || String(error));
-    $('account-cancel').disabled = false;
-    $('account-cancel').textContent = t('common.close');
-    $('account-submit').textContent = t('common.retry');
-    accountFields();
-    if (run.tab) { await closeChat(run.tab, true); run.tab = null; }
+    run.done = true;
+    accountStep(3, 'done', [account.email || status?.email, account.plan || status?.plan].filter(Boolean).join(' · '));
+    accountSignInStatus('signed-in', 'ok');
+    $('account-cancel').hidden = true;
+    accountPrimary.disabled = false;
+  } catch (error) {
+    failAccount(run, error.message || String(error));
   }
 }
 
-// A signed-out delegate signs in again through the Add account dialog, already past its add step.
-function signInDelegate(account) {
+function signInAccount(account, opener) {
   if (accountDialog.open) return;
-  addAccount(account.kind);
-  $('account-name').value = account.name;
-  accountStep(0, 'done');
-  runAccountAdd({ kind: account.kind, id: account.id, name: account.name, registered: true });
-}
-
-async function removeDelegate(account) {
-  let result;
-  try { result = await deck.accountCli(['remove', account.id]); } catch (error) { return { error: String(error) }; }
-  if (result.code !== 0) return { error: result.last || t('account.error.command-exit', { code: result.code }) };
-  setAccounts(await deck.getAccounts());
-  loadOrder();
-  loadTraining();
+  accountOpener = opener?.closest('#usage') ? $('usage-open') : opener;
+  $('usage').hidePopover();
+  accountDialog.showModal();
+  runAccountAdd({ kind: account.kind ?? 'claude', id: account.id, name: account.name,
+    models: account.models?.length ? account.models : [account.model ?? ''], registered: true });
 }
 
 // xterm reports a selection only on mouseup, so output during a drag would see it as stale and clear it.
@@ -4508,7 +4828,7 @@ const termOptions = () => ({
 // linkFrom: the session a handoff in the same tab came from, linked as its parent once the new session is indexed.
 // detach: a handoff that leaves the chain's own rules behind, recorded as a rules root once indexed so its rules chain starts fresh; its parent link stays.
 // tab: the tab element a handoff reuses, so no second tab appears.
-async function openChat({ id, cwd, name, resume, group, space, login, accountId, handoff, loginCommand, accountSetup, chain, linkFrom, detach, tab }) {
+async function openChat({ id, cwd, name, resume, group, space, handoff, chain, linkFrom, detach, tab }) {
   const el = document.createElement('div');
   el.className = 'term';
   const shell = chain?.length ? node('div', 'chat-scroll') : null;
@@ -4521,7 +4841,7 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   term.loadAddon(fit);
   term.open(el);
 
-  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, detach, handoffPrompt: handoff?.prompt, term, fit, login, accountSetup, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, group, tab, pinned: tab?.classList.contains('is-pinned') };
+  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, detach, handoffPrompt: handoff?.prompt, term, fit, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, group, tab, pinned: tab?.classList.contains('is-pinned') };
   chats.set(id, chat);
   if (tab) {
     tab.chat = chat;
@@ -4547,10 +4867,9 @@ async function openChat({ id, cwd, name, resume, group, space, login, accountId,
   makeDock(chat);
 
   const size = { id, cols: term.cols, rows: term.rows };
-  chat.bypassOn = !login && chatBypass(chat, handoff);
-  chat.adminOn = !login && await confirmAdmin(chat.bypassOn, chatAdmin(chat, handoff));
-  const result = await (login ? deck.login({ ...size, name: login, accountId, ...loginCommand })
-    : handoff ? deck.continueIn({ ...size, ...handoff, bypass: chat.bypassOn, admin: chat.adminOn })
+  chat.bypassOn = chatBypass(chat, handoff);
+  chat.adminOn = await confirmAdmin(chat.bypassOn, chatAdmin(chat, handoff));
+  const result = await (handoff ? deck.continueIn({ ...size, ...handoff, bypass: chat.bypassOn, admin: chat.adminOn })
     : deck.start({ ...size, cwd, resume, group, space: chat.pendingSpace, bypass: chat.bypassOn, admin: chat.adminOn, frugal: !resume && startsWithFrugal() }));
   if (result.error) {
     chat.state = 'error';
@@ -5257,12 +5576,6 @@ deck.onExit((id, code) => {
   chat.state = 'exited';
   chat.exitCode = code;
   render();
-  // A finished sign-in closes its tab after "Login successful" shows, and the panel opens on the account; a failed one stays to show why.
-  if (chat.login && !chat.accountSetup && code === 0) setTimeout(() => {
-    if (!chats.has(id)) return;
-    closeChat(id);
-    openSettings('accounts');
-  }, 1500);
 });
 
 deck.onMeters((id, meters) => {
@@ -5359,7 +5672,7 @@ function noticeRow(entry) {
   hideChat.disabled = !chat;
   row.append(text, node('div', 'notice__acts'));
   row.lastChild.append(
-    action(t('account.steps.sign-in'), '', () => signInNotice(entry), 'btn btn--accent'),
+    ...(!keyKind(entry.kind) ? [action(t('account.steps.sign-in'), '', () => signInNotice(entry), 'btn btn--accent')] : []),
     hideChat,
     action(t('notices.hide-all.label'), t('notices.hide-all.tip'), (button) => hideNotice(entry, button, true)),
   );
@@ -5381,14 +5694,10 @@ async function hideNotice(entry, button, everywhere) {
   for (const other of buttons) if (other.isConnected) { other.disabled = false; other.removeAttribute('aria-busy'); }
 }
 
-// The Deck's own login for delegates; any other account signs in with frugal's command typed into the active chat.
 function signInNotice(entry) {
-  $('notices').hidePopover();
   const account = [...accountState.accounts, ...accountState.others].find((other) => other.id === entry.id);
-  if (account && !('kind' in account)) return signIn(account);
-  if (account && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) return signInDelegate(account);
-  const prompt = loginPrompt(entry.id);
-  if (prompt && activeId) deck.input(activeId, prompt);
+  $('notices').hidePopover();
+  signInAccount(account ?? (entry.kind === 'claude' ? { ...entry, kind: undefined } : entry), $('notices-open'));
 }
 
 $('notices').addEventListener('toggle', (event) => {
@@ -5457,7 +5766,7 @@ function saveOpenChats() {
     // Tab order, so a handoff that took a tab's place comes back in it; chains keep the history of the chats that have one.
     const tabs = [...$('tabs').children];
     const rank = (chat) => (tabs.includes(chat.tab) ? tabs.indexOf(chat.tab) : tabs.length);
-    const open = [...chats.values()].filter((chat) => !chat.login).sort((a, b) => rank(a) - rank(b));
+    const open = [...chats.values()].sort((a, b) => rank(a) - rank(b));
     const chains = Object.fromEntries(open.filter((chat) => chat.chain).map((chat) => [chat.id, chat.chain]));
     const saved = JSON.stringify({ ids: open.map((chat) => chat.id), chains, active: activeId });
     if (localStorage.getItem('openChats') !== saved) localStorage.setItem('openChats', saved);

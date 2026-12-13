@@ -1161,7 +1161,8 @@ pub async fn account_cli(app: AppHandle, args: Vec<String>, stdin: Option<String
             return Ok(json!({"code": 0, "training": state}));
         }
         let mut command = Command::new("python");
-        command.arg("-u").arg(script).args(args);
+        // frugal opens no login window of its own: the account dialog signs in through a hidden terminal.
+        command.arg("-u").arg(script).args(args).env("FRUGAL_DECK_LOGIN", "1");
         cli_lines(&app, &mut command, stdin, timeout)
     })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?
 }
@@ -1284,7 +1285,8 @@ pub async fn account_openrouter_sign_in(app: AppHandle, id: String, model: Strin
         let key = format!("{key}\n");
         if !valid_key(Some(&key)) { return Err(crate::i18n::t("error.openrouter-no-key", &[]).into()); }
         let mut command = Command::new("python");
-        command.arg("-u").arg(script).args(args);
+        // frugal opens no login window of its own: the account dialog signs in through a hidden terminal.
+        command.arg("-u").arg(script).args(args).env("FRUGAL_DECK_LOGIN", "1");
         cli_lines(&app, &mut command, Some(key), Duration::from_secs(600))
     })().map_err(|e| e.to_string()) }).await.map_err(|e| e.to_string())?;
     let mut pending = OPENROUTER_CANCEL.lock().unwrap();
