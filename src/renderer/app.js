@@ -8187,6 +8187,291 @@ $('debug-copy').onclick = async () => {
   }
 };
 $('debug-reveal').onclick = () => deck.debugReveal();
+
+const configCall = (command, args) => window.__TAURI__.core.invoke(`config_${command}`, args);
+const configExport = $('config-export');
+const configConfirm = $('config-confirm');
+const configUnlock = $('config-unlock');
+const configImport = $('config-import');
+const configResult = $('config-result');
+const configPassword = $('config-export-password');
+const configConfirmPassword = $('config-confirm-password');
+const configSensitive = $('config-sensitive');
+const configSubmitExport = $('config-submit-export');
+let configSource = null;
+let configDestination = null;
+let configPlugins = [];
+let configReload = false;
+
+function configError(id, error = '') {
+  const element = $(`config-${id}-error`);
+  element.textContent = error;
+  element.hidden = !error;
+}
+
+function configBusy(dialog, busy) {
+  dialog.setAttribute('aria-busy', String(busy));
+  for (const button of dialog.querySelectorAll('button')) button.disabled = busy;
+}
+
+function closeConfig(dialog) {
+  if (dialog.getAttribute('aria-busy') === 'true') return;
+  dialog.close();
+  if (dialog === configConfirm) configSubmitExport.focus();
+  if (dialog === configExport) configPassword.value = configConfirmPassword.value = '';
+  if (dialog === configUnlock) $('config-import-password').value = '';
+  if (dialog === configUnlock || dialog === configImport || dialog === configResult) configSource = null;
+  if (dialog === configResult && configReload) location.reload();
+}
+
+for (const dialog of [configExport, configConfirm, configUnlock, configImport, configResult]) {
+  dialog.oncancel = (event) => { event.preventDefault(); closeConfig(dialog); };
+  for (const button of dialog.querySelectorAll('[data-config-close]')) {
+    button.onclick = () => closeConfig(dialog);
+  }
+}
+
+function syncConfigExport() {
+  const sensitive = configSensitive.checked;
+  for (const item of configExport.querySelectorAll('[data-config-sensitive]')) item.hidden = !sensitive;
+  $('config-no-keys').hidden = $('config-stripped').hidden = sensitive;
+  const mismatch = sensitive && configConfirmPassword.value !== '' && configPassword.value !== configConfirmPassword.value;
+  const busy = configExport.getAttribute('aria-busy') === 'true';
+  for (const field of [configPassword, configConfirmPassword]) field.disabled = busy || !sensitive;
+  $('config-offline').disabled = configSensitive.disabled = busy;
+  $('config-password-mismatch').hidden = !mismatch;
+  configConfirmPassword.setAttribute('aria-invalid', String(mismatch));
+  configSubmitExport.disabled = busy || (sensitive && (!configPassword.value || configPassword.value !== configConfirmPassword.value));
+}
+
+$('config-open-export').onclick = () => {
+  $('config-offline').checked = configSensitive.checked = false;
+  $('config-toast').hidden = true;
+  configSubmitExport.textContent = t('config.export.action');
+  configError('export');
+  syncConfigExport();
+  configExport.showModal();
+};
+configSensitive.onchange = () => {
+  if (!configSensitive.checked) configPassword.value = configConfirmPassword.value = '';
+  syncConfigExport();
+};
+configPassword.oninput = configConfirmPassword.oninput = syncConfigExport;
+configSubmitExport.onclick = () => {
+  if (!configSensitive.checked) { saveConfig(); return; }
+  $('config-acknowledge').checked = false;
+  $('config-export-everything').disabled = true;
+  configConfirm.showModal();
+};
+$('config-acknowledge').onchange = () => {
+  $('config-export-everything').disabled = !$('config-acknowledge').checked;
+};
+$('config-export-everything').onclick = () => {
+  if (!$('config-acknowledge').checked) return;
+  closeConfig(configConfirm);
+  saveConfig();
+};
+
+async function saveConfig() {
+  const sensitive = configSensitive.checked;
+  configError('export');
+  configBusy(configExport, true);
+  syncConfigExport();
+  try {
+    const path = await configCall('pick', { save: true, encrypted: sensitive });
+    if (!path) return;
+    await configCall('export', { path, offline: $('config-offline').checked, sensitive, password: configPassword.value });
+    configDestination = path;
+    $('config-export-path').textContent = path;
+    $('config-encrypted').hidden = !sensitive;
+    configError('reveal');
+    $('config-toast').hidden = false;
+    configBusy(configExport, false);
+    closeConfig(configExport);
+    $('config-show-folder').focus();
+  } catch (error) {
+    configError('export', `${t('config.export.failed')} ${error}`);
+    configSubmitExport.textContent = t('common.retry');
+  } finally {
+    configBusy(configExport, false);
+    syncConfigExport();
+  }
+}
+$('config-dismiss').onclick = () => {
+  $('config-toast').hidden = true;
+  $('config-open-export').focus();
+};
+$('config-show-folder').onclick = async () => {
+  try { await configCall('reveal', { path: configDestination }); }
+  catch (error) { configError('reveal', String(error)); }
+};
+
+function reviewConfig() {
+  const { summary, encrypted, filename } = configSource;
+  $('config-import-name').textContent = filename;
+  const counts = {
+    servers: summary.servers, plugins: summary.plugins, accounts: summary.accounts,
+    'sign-in': summary.needsSignIn.length, sessions: summary.sessions,
+    restored: summary.restoredAccounts,
+  };
+  for (const [key, count] of Object.entries(counts)) {
+    $(`config-count-${key}`).textContent = count.toLocaleString(currentLanguage());
+  }
+  $('config-count-sign-in').parentElement.hidden = encrypted && !counts['sign-in'];
+  $('config-count-sessions').parentElement.hidden = $('config-count-restored').parentElement.hidden = !encrypted;
+  configError('import');
+  $('config-submit-import').textContent = t('config.import.action');
+  configImport.showModal();
+}
+
+async function chooseConfig() {
+  const opener = $('config-open-import');
+  const state = $('config-picker-error');
+  const message = $('config-picker-message');
+  const retry = $('config-pick-retry');
+  opener.disabled = true;
+  state.hidden = true;
+  try {
+    const path = await configCall('pick', { save: false, encrypted: false });
+    if (!path) return;
+    if (!settingsDialog.open) return;
+    state.hidden = false;
+    message.textContent = t('config.import.loading');
+    retry.hidden = true;
+    const inspection = await configCall('inspect', { path, password: null });
+    state.hidden = true;
+    if (!settingsDialog.open) return;
+    configSource = { ...inspection, path, filename: path.split(/[\\/]/).at(-1), password: null };
+    opener.disabled = false;
+    opener.focus();
+    if (inspection.summary) { reviewConfig(); return; }
+    $('config-unlock-name').textContent = configSource.filename;
+    $('config-import-password').value = '';
+    $('config-import-password').setAttribute('aria-invalid', 'false');
+    $('config-unlock-button').textContent = t('config.unlock');
+    configError('unlock');
+    configUnlock.showModal();
+  } catch (error) {
+    message.textContent = String(error);
+    state.hidden = retry.hidden = false;
+    retry.focus();
+  } finally { opener.disabled = false; }
+}
+$('config-open-import').onclick = $('config-pick-retry').onclick = chooseConfig;
+
+$('config-unlock-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const input = $('config-import-password');
+  const password = input.value;
+  configBusy(configUnlock, true);
+  input.disabled = true;
+  configError('unlock');
+  try {
+    const inspection = await configCall('inspect', { path: configSource.path, password });
+    if (!inspection.encrypted || inspection.fingerprint !== configSource.fingerprint) throw new Error(t('config.changed'));
+    Object.assign(configSource, inspection, { password });
+    configUnlock.close();
+    reviewConfig();
+  } catch (error) {
+    configError('unlock', error.message ?? String(error));
+    input.setAttribute('aria-invalid', 'true');
+    $('config-unlock-button').textContent = t('common.retry');
+    input.disabled = false;
+    input.focus();
+    input.select();
+  } finally {
+    configBusy(configUnlock, false);
+    input.disabled = false;
+    if (!configUnlock.open) input.value = '';
+  }
+};
+
+function configSignIns(summary) {
+  const accounts = $('config-sign-ins');
+  accounts.hidden = !summary.needsSignIn.length;
+  accounts.replaceChildren(...summary.needsSignIn.map((entry) => {
+    const row = node('li');
+    const name = node('span', '', entry.name);
+    const button = node('button', 'btn btn--xs', t('account.steps.sign-in'));
+    button.type = 'button';
+    button.setAttribute('aria-label', `${button.textContent}: ${entry.name}`);
+    button.onclick = async () => {
+      const account = [...accountState.accounts, ...accountState.others].find((account) => account.id === entry.id) ?? entry;
+      if (keyKind(account.kind)) {
+        addAccount();
+        pickAccountKind('api');
+        $('account-name').value = account.id;
+        await loadProviders();
+        if (accountDialog.open && account.provider) {
+          $('account-provider').value = account.provider;
+          fillModels();
+          $('account-api-model').value = account.model?.replace(`${account.provider}/`, '') ?? '';
+        }
+        return;
+      }
+      signInAccount(account, button);
+    };
+    row.append(icon('user'), name, button);
+    return row;
+  }));
+}
+
+async function reinstallConfigPlugins() {
+  if (!configPlugins.length) return;
+  $('config-plugin-retry').hidden = true;
+  $('config-progress').hidden = false;
+  $('config-plugin-progress').removeAttribute('value');
+  $('config-plugin-count').textContent = '';
+  configError('result');
+  configBusy(configResult, true);
+  try {
+    const failures = await configCall('reinstall', { names: configPlugins });
+    if (failures.length) throw new Error(failures.join('\n'));
+  } catch (error) {
+    configError('result', `${t('config.reinstall.failed')}\n${error.message ?? error}`);
+    $('config-plugin-retry').hidden = false;
+  } finally {
+    $('config-progress').hidden = true;
+    configBusy(configResult, false);
+  }
+}
+$('config-plugin-retry').onclick = reinstallConfigPlugins;
+window.__TAURI__.event.listen('config:plugin-progress', ({ payload: [{ done, total }] }) => {
+  $('config-plugin-progress').max = total;
+  $('config-plugin-progress').value = done;
+  $('config-plugin-count').textContent = t('config.plugin-count', { done, total });
+});
+
+$('config-submit-import').onclick = async () => {
+  const { path, password, fingerprint, encrypted } = configSource;
+  configBusy(configImport, true);
+  configError('import');
+  const resumeUi = deck.pauseUiSave();
+  let imported;
+  try {
+    imported = await configCall('import', { path, password, fingerprint });
+  } catch (error) {
+    configError('import', `${t('config.import.failed')} ${error}`);
+    $('config-submit-import').textContent = t('common.retry');
+  } finally {
+    resumeUi(imported?.ui);
+    configBusy(configImport, false);
+  }
+  if (!imported) return;
+  configSource = null;
+  configImport.close();
+  configReload = Boolean(imported.ui);
+  const { summary } = imported;
+  $('config-result-note').textContent = summary.needsSignIn.length ? t('config.import.sign-in')
+    : encrypted && summary.sessions ? t('config.import.restored') : '';
+  configSignIns(summary);
+  configPlugins = imported.plugins;
+  configError('result');
+  $('config-plugin-retry').hidden = true;
+  configResult.showModal();
+  loadAccounts();
+  await reinstallConfigPlugins();
+};
 $('debug-clear').onclick = () => {
   deck.debugClear();
   debugConsole.replaceChildren();

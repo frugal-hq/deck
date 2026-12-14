@@ -7,6 +7,7 @@ mod chat;
 #[path = "../../setup/src/consolidation.rs"]
 #[allow(dead_code)]
 mod consolidation;
+mod config_archive;
 mod debug;
 mod elevated;
 mod handoff;
@@ -381,6 +382,12 @@ fn main() {
             plugins::plugin_find,
             plugins::plugin_install,
             plugins::plugins_update,
+            config_archive::config_pick,
+            config_archive::config_export,
+            config_archive::config_inspect,
+            config_archive::config_import,
+            config_archive::config_reveal,
+            config_archive::config_reinstall,
             plugins::recommend,
             chat::mcp_login,
             organizer::topics_estimate,

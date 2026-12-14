@@ -1576,6 +1576,41 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .mdl select:hover:not(:disabled) { border-color: var(--color-rule-2); }
 .mdl select:focus-visible, .mdl select:open { border-color: var(--color-accent); box-shadow: var(--shadow-ring); outline: none; }
 .mdl select:disabled { opacity: 0.6; cursor: not-allowed; }
+
+#settings-dialog .config-row .row__ctl { flex-wrap: wrap; }
+#settings-dialog .config-row .row__hint { max-width: 56ch; }
+#settings-dialog .config-row .row__warn { align-items: center; }
+#settings-dialog .config-row .row__warn .icon { flex: none; margin: 0; }
+#config-toast .toast__body { white-space: normal; overflow-wrap: anywhere; font-family: var(--font-outlier); font-size: var(--text-xs); }
+.config-checklist li { grid-template-columns: var(--icon) minmax(0, 1fr); gap: var(--space-xs); }
+.config-checklist .icon { color: var(--color-ok); }
+.config-checklist small { margin-inline-start: var(--space-2xs); }
+.config-options, .config-password-field { display: grid; gap: var(--space-xs); }
+.config-check { display: flex; align-items: center; gap: var(--space-xs); width: fit-content; cursor: pointer; }
+.config-check input { inline-size: var(--icon); block-size: var(--icon); flex: none; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+.config-check:hover { color: var(--color-accent); }
+.config-check:has(:disabled), .config-check input:disabled { color: var(--color-muted); cursor: not-allowed; }
+.config-danger { background: var(--color-bad-soft); border: var(--rule-hair) solid color-mix(in oklab, var(--color-bad) 40%, transparent); }
+.config-note, .config-error { font-size: var(--text-xs); }
+.config-note { color: var(--color-muted); }
+.config-error { color: var(--color-bad); overflow-wrap: anywhere; white-space: pre-line; }
+.config-password-field input { width: 100%; min-height: var(--size-control); padding-inline: var(--space-xs); border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-sm); background: var(--color-paper-3); color: var(--color-ink); }
+.config-password-field input:hover:not(:disabled) { border-color: var(--color-accent); }
+.config-password-field input[aria-invalid="true"] { border-color: var(--color-bad); }
+#config-export-passwords { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#config-export-passwords p { grid-column: 1 / -1; }
+.config-summary li { grid-template-columns: minmax(0, 1fr) auto; }
+.config-summary b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.config-archive-name { display: flex; align-items: center; gap: var(--space-xs); color: var(--color-muted); font: var(--text-xs) var(--font-outlier); overflow-wrap: anywhere; }
+.config-archive-name .icon { flex: none; }
+.config-accounts { padding-inline: var(--space-sm); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.config-accounts li { grid-template-columns: var(--icon) minmax(0, 1fr) auto; min-height: var(--size-control-lg); }
+.config-accounts .icon { color: var(--color-muted); }
+.config-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2xs) var(--space-xs); }
+.config-progress span { color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.config-progress progress { grid-column: 1 / -1; width: 100%; height: var(--size-bar-sm); border: 0; accent-color: var(--color-accent); }
+.config-progress progress::-webkit-progress-bar { border-radius: var(--radius-xs); background: var(--color-control); }
+.config-progress progress::-webkit-progress-value { border-radius: var(--radius-xs); background: var(--color-accent); }
 @media (max-width: 40rem) {
   #settings-dialog form { grid-template-columns: minmax(0, 1fr); }
   .settings__tabs { flex-direction: row; }

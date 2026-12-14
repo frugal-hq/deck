@@ -699,6 +699,22 @@
         </div>
       </section>
       <section class="section" data-section="system" aria-label="System" data-i18n-aria-label="settings.system.title" hidden>
+        <div class="group" data-group="configuration">
+          <h3 class="group__title" data-i18n="config.title">Configuration</h3>
+          <div class="group__rows">
+            <div class="row config-row">
+              <div class="row__text"><p class="row__hint" data-i18n="config.hint">Plugins, MCP servers, scopes, accounts and preferences. Unencrypted exports never include sign-ins or keys.</p></div>
+              <div class="row__ctl">
+                <button class="btn" type="button" id="config-open-export" data-tip="Save a copy of your configuration as a ZIP" data-i18n-tip="config.export.tip" data-i18n="config.export.open">Export config…</button>
+                <button class="btn" type="button" id="config-open-import" data-tip="Choose a Frugal Deck configuration ZIP" data-i18n-tip="config.import.tip" data-i18n="config.import.open">Import config…</button>
+              </div>
+              <div id="config-picker-error" class="row__warn row__warn--danger" hidden>
+                <svg class="icon icon--sm" aria-hidden="true"><use href="#i-alert"/></svg><span id="config-picker-message" role="alert"></span>
+                <button class="btn btn--xs" type="button" id="config-pick-retry" data-i18n="common.retry">Retry</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="group" data-group="privacy"><h3 class="group__title" data-i18n="settings.privacy.title">Privacy</h3><div class="group__rows"><div class="row" data-tip="Matching message text helps the model pick the right chat" data-i18n-tip="settings.privacy.ai-excerpts.tip"><div class="row__text"><label class="row__label" for="settings-ai-excerpts" data-i18n="settings.privacy.ai-excerpts.label">Send message excerpts with Ask AI</label><p class="row__hint" data-i18n="settings.privacy.ai-excerpts.hint">Ask AI (Ctrl+Shift+K) also sends Anthropic up to 200 characters of a matching message from each of up to 40 chats.</p></div><div class="row__ctl"><input id="settings-ai-excerpts" class="switch" type="checkbox" role="switch"></div><p class="row__warn"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-alert"/></svg><span data-i18n="settings.privacy.ai-excerpts.warn">Parts of your conversations leave this computer.</span></p></div>
         <div class="row" data-tip="Blocks recording when you never dictate" data-i18n-tip="settings.privacy.mic.tip"><div class="row__text"><label class="row__label" for="settings-mic" data-i18n="settings.privacy.mic.label">Allow the microphone</label><p class="row__hint" data-i18n="settings.privacy.mic.hint">Local dictation records with it. Off, it stays blocked.</p></div><div class="row__ctl"><input id="settings-mic" class="switch" type="checkbox" role="switch"></div></div>
         <div class="row" data-tip="Blocks the Deck from reading copied text you did not paste" data-i18n-tip="settings.privacy.clipboard.tip"><div class="row__text"><label class="row__label" for="settings-clipboard" data-i18n="settings.privacy.clipboard.label">Allow reading the clipboard</label><p class="row__hint" data-i18n="settings.privacy.clipboard.hint">Ctrl+V in a chat reads it. Off, Ctrl+V pastes only images.</p></div><div class="row__ctl"><input id="settings-clipboard" class="switch" type="checkbox" role="switch"></div></div></div></div>
@@ -791,9 +807,116 @@
         </div>
       </section>
       <p id="settings-nomatch" class="no-match" role="status" hidden data-i18n="settings.search.empty">No setting matches. Try another word.</p>
+
+        <div class="notify" data-position="bottom-right" id="config-toast" hidden>
+          <div class="toast toast--ok">
+            <span class="toast__dot" aria-hidden="true"></span>
+            <b class="toast__title" role="status" data-i18n="config.export.done">Config exported</b>
+            <span class="toast__meta" id="config-encrypted" data-i18n="config.encrypted" hidden>Encrypted</span>
+            <button class="btn btn--icon btn--ghost toast__x" id="config-dismiss" type="button" aria-label="Dismiss notification" data-i18n-aria-label="config.dismiss"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+            <p class="toast__body" id="config-export-path"></p>
+            <div class="toast__acts"><button class="btn btn--accent toast__btn" type="button" id="config-show-folder" data-tip="Reveal the exported ZIP" data-i18n-tip="config.show-folder.tip" data-i18n="config.show-folder">Show in folder</button></div>
+            <p class="toast__body config-error" id="config-reveal-error" role="alert" hidden></p>
+          </div>
+        </div>
       </div>
     </div>
 </dialog>
+
+<dialog id="config-export" class="mdl" aria-labelledby="config-export-heading">
+  <header class="mdl__head"><div><h3 id="config-export-heading" data-i18n="config.export.title">Export config</h3><p data-i18n="config.export.hint">The ZIP will include these items.</p></div><button class="btn btn--icon btn--ghost" type="button" data-config-close aria-label="Close" data-i18n-aria-label="common.close" data-tip="Close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+  <ul class="mdl__list config-checklist">
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.deck">Deck settings</span></li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.ui">UI preferences</span></li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.mcp">MCP servers</span></li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.plugin-list">Plugins list</span></li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><span data-i18n="config.frugal-accounts">Frugal accounts list</span> <small id="config-no-keys" data-i18n="config.no-keys">(without keys)</small></span></li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.preferences">Frugal preferences</span></li>
+    <li data-config-sensitive hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.sessions">Chat sessions</span></li>
+    <li data-config-sensitive hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.sign-ins">Account sign-ins</span></li>
+    <li data-config-sensitive hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="config.keys">API keys and MCP tokens</span></li>
+  </ul>
+  <p class="mdl__warn" id="config-stripped" data-i18n="config.stripped">Sign-ins, tokens, API keys, MCP headers and env are stripped.</p>
+  <p class="mdl__warn config-danger" data-config-sensitive hidden><strong data-i18n="config.export.danger">This ZIP is always encrypted.</strong> <span data-i18n="config.export.warning">Anyone with the file and its password can use your Claude, Codex and other accounts, MCP sign-ins and API keys, and read your chat history. Keep it private. Never share or upload it.</span></p>
+  <div class="config-options">
+    <label class="config-check"><input id="config-offline" type="checkbox"><span data-i18n="config.offline">Include plugin files for offline install</span></label>
+    <label class="config-check"><input id="config-sensitive" type="checkbox"><span data-i18n="config.sensitive">Include sessions, accounts and keys</span></label>
+  </div>
+  <div class="config-options" id="config-export-passwords" data-config-sensitive hidden>
+    <label class="config-password-field"><span data-i18n="config.password">Password</span><input id="config-export-password" type="password" autocomplete="new-password" required aria-describedby="config-password-hint" disabled></label>
+    <label class="config-password-field"><span data-i18n="config.confirm-password">Confirm password</span><input id="config-confirm-password" type="password" autocomplete="new-password" required aria-describedby="config-password-mismatch" disabled></label>
+    <p class="config-note" id="config-password-hint" data-i18n="config.password-hint">For a stronger password, use a long, unique passphrase.</p>
+    <p class="config-error" id="config-password-mismatch" role="alert" hidden data-i18n="config.password-mismatch">Passwords do not match.</p>
+  </div>
+  <p class="config-note" data-i18n="config.compatibility">Works with Frugal Deck and Frugal Web.</p>
+  <p class="config-error" id="config-export-error" role="alert" hidden></p>
+  <footer class="mdl__foot">
+    <button class="btn btn--ghost" type="button" data-config-close autofocus data-i18n="common.cancel">Cancel</button>
+    <button class="btn btn--accent" type="button" id="config-submit-export" data-i18n="config.export.action">Export</button>
+  </footer>
+</dialog>
+
+<dialog id="config-confirm" class="mdl" aria-labelledby="config-confirm-heading">
+  <header class="mdl__head"><h3 id="config-confirm-heading" data-i18n="config.confirm.title">Export sessions, accounts and keys?</h3></header>
+  <p class="mdl__warn config-danger" data-i18n="config.confirm.warning">Anyone with this encrypted ZIP and its password can use your accounts and keys and read your chats.</p>
+  <label class="config-check"><input id="config-acknowledge" type="checkbox"><span data-i18n="config.acknowledge">I understand the risks</span></label>
+  <footer class="mdl__foot">
+    <button class="btn btn--ghost" type="button" data-config-close autofocus data-i18n="common.cancel">Cancel</button>
+    <button class="btn btn--danger" type="button" id="config-export-everything" disabled data-i18n="config.confirm.action">Export everything</button>
+  </footer>
+</dialog>
+
+<dialog id="config-unlock" class="mdl" aria-labelledby="config-unlock-heading">
+  <form id="config-unlock-form">
+    <header class="mdl__head"><div><h3 id="config-unlock-heading" data-i18n="config.unlock.title">Unlock encrypted config</h3><p data-i18n="config.unlock.hint">Enter the ZIP password to review what will be imported.</p></div><button class="btn btn--icon btn--ghost" type="button" data-config-close aria-label="Close" data-i18n-aria-label="common.close" data-tip="Close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <p class="config-archive-name"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span id="config-unlock-name"></span></p>
+    <div class="config-options">
+      <label class="config-password-field"><span data-i18n="config.password">Password</span><input id="config-import-password" type="password" autocomplete="current-password" required aria-describedby="config-unlock-error" autofocus></label>
+      <p class="config-error" id="config-unlock-error" role="alert" hidden></p>
+    </div>
+    <footer class="mdl__foot">
+      <button class="btn btn--ghost" type="button" data-config-close data-i18n="common.cancel">Cancel</button>
+      <button class="btn btn--accent" type="submit" id="config-unlock-button" data-i18n="config.unlock">Unlock</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="config-import" class="mdl" aria-labelledby="config-import-heading">
+  <header class="mdl__head"><div><h3 id="config-import-heading" data-i18n="config.import.title">Import config</h3><p data-i18n="config.import.hint">Review what will change before importing.</p></div><button class="btn btn--icon btn--ghost" type="button" data-config-close aria-label="Close" data-i18n-aria-label="common.close" data-tip="Close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+  <p class="config-archive-name"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span id="config-import-name"></span></p>
+  <ul class="mdl__list config-summary">
+    <li><span data-i18n="config.mcp">MCP servers</span><b id="config-count-servers"></b></li>
+    <li><span data-i18n="config.plugins">Plugins</span><b id="config-count-plugins"></b></li>
+    <li><span data-i18n="config.accounts">Accounts</span><b id="config-count-accounts"></b></li>
+    <li><span data-i18n="config.sign-in-again">Accounts to sign in again</span><b id="config-count-sign-in"></b></li>
+    <li hidden><span data-i18n="config.restore-sessions">Chat sessions to restore</span><b id="config-count-sessions"></b></li>
+    <li hidden><span data-i18n="config.restore-accounts">Accounts restored signed in</span><b id="config-count-restored"></b></li>
+  </ul>
+  <p class="mdl__warn" data-i18n="config.backup">A backup of your current config is made first.</p>
+  <p class="config-error" id="config-import-error" role="alert" hidden></p>
+  <footer class="mdl__foot">
+    <button class="btn btn--ghost" type="button" data-config-close autofocus data-i18n="common.cancel">Cancel</button>
+    <button class="btn btn--accent" type="button" id="config-submit-import" data-i18n="config.import.action">Import</button>
+  </footer>
+</dialog>
+
+<dialog id="config-result" class="mdl" aria-labelledby="config-result-heading">
+  <header class="mdl__head">
+    <div><h3 id="config-result-heading" data-i18n="config.import.done">Config imported</h3><p id="config-result-note"></p></div>
+    <button class="btn btn--icon btn--ghost" type="button" data-config-close aria-label="Close" data-i18n-aria-label="common.close" data-tip="Close" data-i18n-tip="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </header>
+  <ul class="mdl__list config-accounts" id="config-sign-ins" aria-label="Accounts that need sign-in" data-i18n-aria-label="config.import.accounts" hidden></ul>
+  <div class="config-progress" id="config-progress" hidden>
+    <label for="config-plugin-progress" data-i18n="config.import.progress">Reinstalling plugins…</label><span id="config-plugin-count"></span>
+    <progress id="config-plugin-progress"></progress>
+  </div>
+  <p class="config-error" id="config-result-error" role="alert" hidden></p>
+  <footer class="mdl__foot">
+    <button class="btn btn--ghost" type="button" id="config-plugin-retry" hidden data-i18n="common.retry">Retry</button>
+    <button class="btn btn--accent" type="button" id="config-done" data-config-close autofocus data-i18n="config.done">Done</button>
+  </footer>
+</dialog>
+
 <dialog id="mcp-dialog" class="organize settings" closedby="any" aria-labelledby="mcp-title">
   <div class="settings__frame">
     <nav class="settings__nav" aria-label="MCP sections" data-i18n-aria-label="mcp.nav.label">
