@@ -472,6 +472,7 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
         env.insert("VISUAL".into(), format!("\"{}\"", dir.join(crate::statusline::EDITOR).display()));
     }
     env.insert("DECK_EDIT_URL".into(), status["editUrl"].as_str().unwrap_or_default().into());
+    env.insert("DECK_OPEN_URL".into(), status["openUrl"].as_str().unwrap_or_default().into());
     // Read by frugal's commits skill to offer a per-group or per-workspace choice.
     env.insert("FRUGAL_DECK".into(), "1".into());
     // Delegates also get delegate-only Deck configs, while the chat's --mcp-config stays limited to its own servers.

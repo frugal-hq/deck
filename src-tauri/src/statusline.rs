@@ -99,6 +99,7 @@ struct PendingEdit { file: PathBuf, stream: TcpStream }
 
 type OnMeters = Arc<dyn Fn(&str, Value) + Send + Sync>;
 type OnEdit = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+type OnOpen = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub struct StatusBridge {
     port: u16,
@@ -126,12 +127,13 @@ fn token() -> String {
 pub fn create_status_bridge(
     on_meters: impl Fn(&str, Value) + Send + Sync + 'static,
     on_edit: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    on_open: impl Fn(&str, &str) + Send + Sync + 'static,
 ) -> std::io::Result<StatusBridge> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let clients = Arc::new(Mutex::new(HashMap::new()));
     let edits = Arc::new(Mutex::new(HashMap::new()));
-    let (on_meters, on_edit): (OnMeters, OnEdit) = (Arc::new(on_meters), Arc::new(on_edit));
+    let (on_meters, on_edit, on_open): (OnMeters, OnEdit, OnOpen) = (Arc::new(on_meters), Arc::new(on_edit), Arc::new(on_open));
     {
         let clients = clients.clone();
         let edits = edits.clone();
@@ -139,8 +141,8 @@ pub fn create_status_bridge(
             loop {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let (clients, edits, on_meters, on_edit) = (clients.clone(), edits.clone(), on_meters.clone(), on_edit.clone());
-                        thread::spawn(move || handle(stream, &clients, &edits, &on_meters, &on_edit));
+                        let (clients, edits, on_meters, on_edit, on_open) = (clients.clone(), edits.clone(), on_meters.clone(), on_edit.clone(), on_open.clone());
+                        thread::spawn(move || handle(stream, &clients, &edits, &on_meters, &on_edit, &on_open));
                     }
                     Err(_) => thread::sleep(Duration::from_millis(5)),
                 }
@@ -150,17 +152,22 @@ pub fn create_status_bridge(
     Ok(StatusBridge { port, clients, edits })
 }
 
-fn handle(mut stream: TcpStream, clients: &Mutex<HashMap<String, Client>>, edits: &Mutex<HashMap<String, PendingEdit>>, on_meters: &OnMeters, on_edit: &OnEdit) {
+enum Route { Meters, Edit, Open }
+
+fn handle(mut stream: TcpStream, clients: &Mutex<HashMap<String, Client>>, edits: &Mutex<HashMap<String, PendingEdit>>, on_meters: &OnMeters, on_edit: &OnEdit, on_open: &OnOpen) {
     let Some((head, body)) = read_request(&mut stream) else { return };
     let mut line = head.lines().next().unwrap_or("").split(' ');
     let method = line.next().unwrap_or("");
     let target = line.next().unwrap_or("");
-    let (token, edit) = match target.strip_prefix('/') {
-        Some(rest) => match rest.strip_suffix("/edit") {
-            Some(token) => (token, true),
-            None => (rest, false),
+    let (token, route) = match target.strip_prefix('/') {
+        Some(rest) => if let Some(token) = rest.strip_suffix("/edit") {
+            (token, Route::Edit)
+        } else if let Some(token) = rest.strip_suffix("/open") {
+            (token, Route::Open)
+        } else {
+            (rest, Route::Meters)
         },
-        None => (target, false),
+        None => (target, Route::Meters),
     };
     let client = if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         clients.lock().unwrap().get(token).map(|client| (client.id.clone(), client.chain.clone()))
@@ -169,23 +176,34 @@ fn handle(mut stream: TcpStream, clients: &Mutex<HashMap<String, Client>>, edits
         respond(&mut stream, 404, "");
         return;
     };
-    if edit {
-        let Ok(text) = std::fs::read_to_string(&body) else {
-            respond(&mut stream, 400, "");
-            return;
-        };
-        end_edit(edits, &id, None);
-        edits.lock().unwrap().insert(id.clone(), PendingEdit { file: PathBuf::from(&body), stream });
-        if !on_edit(&id, &text) { end_edit(edits, &id, None); }
-        return;
+    match route {
+        Route::Edit => {
+            let Ok(text) = std::fs::read_to_string(&body) else {
+                respond(&mut stream, 400, "");
+                return;
+            };
+            end_edit(edits, &id, None);
+            edits.lock().unwrap().insert(id.clone(), PendingEdit { file: PathBuf::from(&body), stream });
+            if !on_edit(&id, &text) { end_edit(edits, &id, None); }
+        }
+        Route::Open => {
+            if body != "settings:frugal" {
+                respond(&mut stream, 400, "");
+                return;
+            }
+            on_open(&id, &body);
+            respond(&mut stream, 200, "");
+        }
+        Route::Meters => {
+            let Ok(input) = serde_json::from_str::<Value>(&body) else {
+                respond(&mut stream, 400, "");
+                return;
+            };
+            on_meters(&id, read_meters(&input));
+            let output = chain.map_or_else(String::new, |chain| run_chain(&chain, &body));
+            respond(&mut stream, 200, &output);
+        }
     }
-    let Ok(input) = serde_json::from_str::<Value>(&body) else {
-        respond(&mut stream, 400, "");
-        return;
-    };
-    on_meters(&id, read_meters(&input));
-    let output = chain.map_or_else(String::new, |chain| run_chain(&chain, &body));
-    respond(&mut stream, 200, &output);
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
@@ -277,7 +295,7 @@ impl StatusBridge {
         };
         status_line["type"] = json!("command");
         status_line["command"] = json!(command);
-        json!({ "token": token, "statusLine": status_line, "editUrl": format!("{url}/edit") })
+        json!({ "token": token, "statusLine": status_line, "editUrl": format!("{url}/edit"), "openUrl": format!("{url}/open") })
     }
 
     pub fn release(&self, token: &str) {
@@ -446,7 +464,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let bridge = {
             let seen = seen.clone();
-            create_status_bridge(move |id, meters| seen.lock().unwrap().push((id.to_owned(), meters)), |_, _| true).unwrap()
+            create_status_bridge(move |id, meters| seen.lock().unwrap().push((id.to_owned(), meters)), |_, _| true, |_, _| {}).unwrap()
         };
         let dir = TempDir::new();
         let env: Vec<_> = std::env::vars_os().collect();
@@ -499,5 +517,24 @@ mod tests {
             // Skipped statusline.check.js:94-97: the delivery checks run through Git Bash.
             // Skipped statusline.check.js:100-105: the chained command runs through Git Bash.
         }
+    }
+
+    #[test]
+    fn bridge_gates_open_requests() {
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let bridge = {
+            let seen = seen.clone();
+            create_status_bridge(|_, _| {}, |_, _| true, move |id, target| seen.lock().unwrap().push((id.to_owned(), target.to_owned()))).unwrap()
+        };
+        let dir = TempDir::new();
+        let env: Vec<_> = std::env::vars_os().collect();
+        let reg = bridge.register("a", &dir.0, &env, None);
+        let open_url = reg["openUrl"].as_str().unwrap();
+        let token = reg["token"].as_str().unwrap();
+        assert_eq!(request(&open_url.replace(token, "nope"), "POST", Some("settings:frugal")).0, 404);
+        assert_eq!(request(open_url, "GET", Some("settings:frugal")).0, 404);
+        assert_eq!(request(open_url, "POST", Some("other")).0, 400);
+        assert_eq!(request(open_url, "POST", Some("settings:frugal")).0, 200);
+        assert_eq!(*seen.lock().unwrap(), vec![("a".to_owned(), "settings:frugal".to_owned())]);
     }
 }

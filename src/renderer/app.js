@@ -4754,6 +4754,11 @@ function promptPanel(chat, text) {
   cancel.onclick = () => done(null);
   form.onsubmit = (event) => {
     event.preventDefault();
+    if (isFrugalSettingsCommand(area.value)) {
+      done(null);
+      openSettings('frugal');
+      return;
+    }
     done(area.value);
   };
   form.addEventListener('keydown', (event) => {
@@ -4791,6 +4796,10 @@ deck.onEdit((id, text) => {
   if (!chat) return deck.saveEdit(id, null);
   holdOutput(chat, 0);
   promptPanel(chat, text);
+});
+
+deck.onOpen((_id, target) => {
+  if (target === 'settings:frugal') openSettings('frugal');
 });
 
 // A workspace is saved on the chat's session once the index lists it (renderSessions).

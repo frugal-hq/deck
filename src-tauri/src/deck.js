@@ -162,6 +162,7 @@
     kill: (id) => send('chat:kill', { id }),
     onData: (callback) => dataCallbacks.push(callback),
     onEdit: (callback) => on('chat:edit', callback),
+    onOpen: (callback) => on('chat:open', callback),
     saveEdit: (id, text) => send('chat:save-edit', { id, text }),
     onExit: (callback) => exitCallbacks.push(callback),
     onMeters: (callback) => on('chat:meters', callback),

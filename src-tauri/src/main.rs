@@ -212,6 +212,7 @@ fn main() {
             os::save_memory(&window, !window.is_focused().unwrap_or(true));
             let meters = app.handle().clone();
             let edits = app.handle().clone();
+            let opens = app.handle().clone();
             let bridge = statusline::create_status_bridge(
                 // main.js statusBridge: a chat's limits are its account's reading, shown in the usage panel.
                 move |id, value| {
@@ -224,6 +225,7 @@ fn main() {
                     let _ = meters.emit("chat:meters", [json!(id), value]);
                 },
                 move |id, text| edits.emit("chat:edit", [json!(id), json!(text)]).is_ok(),
+                move |id, target| { let _ = opens.emit("chat:open", [json!(id), json!(target)]); },
             )?;
             app.manage(bridge);
             index::start(app.handle().clone());
