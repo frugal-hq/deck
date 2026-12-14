@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -14,39 +14,52 @@ use crate::suggest::{self, Entry};
 type Result<T> = std::result::Result<T, String>;
 const FRUGAL: &str = "frugal@frugal";
 
-fn expired_orphan(marker: &str, now: u128, installed: bool) -> bool {
-    !installed && marker.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(u128::from(at)) > 24 * 60 * 60 * 1000)
+fn expired_orphan(marker: &str, now: u128) -> bool {
+    marker.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(u128::from(at)) > 24 * 60 * 60 * 1000)
 }
 
 pub fn clean_orphaned_versions(store: &Path) {
-    let Ok(registry) = read_strict(&store.join("plugins/installed_plugins.json"), Value::Null) else { return };
+    let plugins_dir = store.join("plugins");
+    let Ok(registry) = read_strict(&plugins_dir.join("installed_plugins.json"), Value::Null) else { return };
     let Some(plugins) = registry["plugins"].as_object() else { return };
-    let path_key = |path: &Path| path.to_string_lossy().to_lowercase();
+    let path_key = |path: &Path| path.components().collect::<PathBuf>().to_string_lossy().to_lowercase();
     let mut installed = BTreeSet::new();
     for entries in plugins.values() {
         let Some(entries) = entries.as_array() else { return };
         for entry in entries {
-            let Some(path) = entry["installPath"].as_str() else { return };
-            let path = Path::new(path);
-            installed.insert(path_key(path));
+            let Some(path) = entry["installPath"].as_str().filter(|path| !path.is_empty()) else { return };
+            let path = store.join(path);
+            installed.insert(path_key(&path));
             if let Ok(real) = path.canonicalize() { installed.insert(path_key(&real)); }
         }
     }
     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return };
-    let cache = store.join("plugins/cache");
+    let now = now.as_millis();
+    let cache = plugins_dir.join("cache");
     if !cache.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.is_symlink()) { return; }
     let Ok(root) = cache.canonicalize() else { return };
     let dirs = |path| fs::read_dir(path).into_iter().flatten().flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink()))
         .map(|entry| entry.path());
     for version in dirs(cache).flat_map(dirs).flat_map(dirs) {
-        let Ok(marker) = fs::read_to_string(version.join(".orphaned_at")) else { continue };
         let Ok(real) = version.canonicalize() else { continue };
-        if real.strip_prefix(&root).is_ok_and(|relative| relative.components().count() == 3)
-            && expired_orphan(&marker, now.as_millis(), installed.contains(&path_key(&version)) || installed.contains(&path_key(&real))) {
-            if let Err(error) = fs::remove_dir_all(&real) {
-                crate::activity::log("plugin", &format!("Could not delete orphaned plugin version {}: {error}", version.display()));
+        if !real.strip_prefix(&root).is_ok_and(|relative| relative.components().count() == 3)
+            || installed.contains(&path_key(&version)) || installed.contains(&path_key(&real)) { continue; }
+        let marker = real.join(".orphaned_at");
+        match fs::read_to_string(&marker) {
+            Ok(marker) if expired_orphan(&marker, now) => {
+                if let Err(error) = fs::remove_dir_all(&real) {
+                    crate::activity::log("plugin", &format!("Could not delete orphaned plugin version {}: {error}", version.display()));
+                }
             }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if let Err(error) = fs::File::create_new(&marker).and_then(|mut file| write!(file, "{now}")) {
+                    if error.kind() != ErrorKind::AlreadyExists {
+                        crate::activity::log("plugin", &format!("Could not mark orphaned plugin version {}: {error}", version.display()));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -319,24 +332,54 @@ pub async fn plugin_install(app: AppHandle, id: String) -> Result<String> {
 // frugal stays out: the Deck updates it itself.
 #[tauri::command]
 pub async fn plugins_update(app: AppHandle, names: Vec<String>) -> Result<Vec<String>> {
+    refresh_plugins(app, names, false).await
+}
+
+pub(crate) async fn refresh_plugins(app: AppHandle, names: Vec<String>, reinstall: bool) -> Result<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Mutex<Accounts>>().lock().unwrap().store_dir();
         crate::activity::check_plugins(&store);
         let mut errors = Vec::new();
-        let mut markets = BTreeSet::new();
+        let mut markets = HashMap::new();
+        let run_step = |args: &[&str]| {
+            let state = app.state::<Mutex<Accounts>>();
+            let accounts = state.lock().unwrap();
+            command(&accounts, claude_env(&accounts, Some(&store))).and_then(|mut command| {
+                drop(accounts);
+                run(command.args(args), Duration::from_secs(120)).map_err(|e| format!("{}: {e}", args.join(" ")))
+            })
+        };
         for (index, name) in names.iter().enumerate() {
-            let Some((_, market)) = name.rsplit_once('@').filter(|_| valid_id(name) && name != FRUGAL) else { continue };
-            let _ = app.emit("consolidate:progress", [json!({ "done": index, "total": names.len(), "step": format!("update {name}") })]);
-            let mut steps = Vec::new();
-            if markets.insert(market.to_owned()) { steps.push(vec!["plugin", "marketplace", "update", market]); }
-            steps.push(vec!["plugin", "update", name]);
-            for args in steps {
-                let result = {
-                    let state = app.state::<Mutex<Accounts>>();
-                    let accounts = state.lock().unwrap();
-                    command(&accounts, claude_env(&accounts, Some(&store)))
-                }.and_then(|mut command| run(command.args(&args), Duration::from_secs(120)).map_err(|e| e.to_string()));
-                if let Err(error) = result { errors.push(format!("{}: {error}", args.join(" "))); }
+            let Some((_, market)) = name.rsplit_once('@').filter(|_| valid_id(name) && (reinstall || name != FRUGAL)) else { continue };
+            let event = if reinstall { "config:plugin-progress" } else { "consolidate:progress" };
+            let _ = app.emit(event, [json!({ "done": index, "total": names.len(), "step": format!("update {name}") })]);
+            let market_ready = *markets.entry(market).or_insert_with(|| {
+                match run_step(&["plugin", "marketplace", "update", market]) {
+                    Ok(_) => true,
+                    Err(error) => { errors.push(error); false }
+                }
+            });
+            let result = if reinstall {
+                if !market_ready { continue; }
+                let settings_path = store.join("settings.json");
+                let before = read_json(&settings_path, json!({}))["enabledPlugins"][name].clone();
+                let installed = read_json(&store.join("plugins/installed_plugins.json"), json!({}));
+                let result = if installed["plugins"].get(name).is_some() {
+                    run_step(&["plugin", "uninstall", name]).map(|_| ())
+                } else { Ok(()) }.and_then(|()| run_step(&["plugin", "install", name]).map(|_| ()));
+                let state = app.state::<Mutex<Accounts>>();
+                let _accounts = state.lock().unwrap();
+                let restore = read_strict(&settings_path, json!({})).and_then(|mut settings| {
+                    let enabled = object(object(&mut settings).entry("enabledPlugins").or_insert_with(|| json!({})));
+                    if before.is_null() { enabled.remove(name); } else { enabled.insert(name.clone(), before); }
+                    crate::accounts::write_json(&settings_path, &settings)
+                }).map_err(|e| e.to_string());
+                result.and(restore)
+            } else {
+                run_step(&["plugin", "update", name]).map(|_| ())
+            };
+            if let Err(error) = result {
+                errors.push(error);
             }
         }
         crate::activity::check_plugins(&store);
@@ -399,14 +442,41 @@ mod tests {
     use crate::accounts::tests::TempDir;
 
     #[test]
-    fn only_old_uninstalled_orphans_expire() {
+    fn only_old_orphan_markers_expire() {
         let now = 100_000_000;
         let boundary = 13_600_000;
-        assert!(expired_orphan("13599999\n", now, false));
-        assert!(!expired_orphan("13599999", now, true));
+        assert!(expired_orphan("13599999\n", now));
         for marker in [boundary.to_string(), (boundary + 1).to_string(), (now + 1).to_string(), String::new(), "invalid".into()] {
-            assert!(!expired_orphan(&marker, now, false));
+            assert!(!expired_orphan(&marker, now));
         }
+    }
+
+    #[test]
+    fn marks_uninstalled_versions_and_leaves_installed_versions_untouched() {
+        let temp = TempDir::new();
+        let plugins = temp.0.join("plugins");
+        let cache = plugins.join("cache").join("frugal").join("frugal");
+        let orphan = cache.join("1.1.2");
+        let installed = cache.join("1.1.7");
+        for dir in [&orphan, &installed] { fs::create_dir_all(dir).unwrap(); }
+        let registry = json!({"version": 2, "plugins": {"frugal@frugal": [{
+            "installPath": "plugins/cache/frugal/frugal/1.1.7", "version": "1.1.7"
+        }]}});
+        fs::write(plugins.join("installed_plugins.json"), registry.to_string()).unwrap();
+        let orphan_marker = orphan.join(".orphaned_at");
+        let installed_marker = installed.join(".orphaned_at");
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        clean_orphaned_versions(&temp.0);
+        let marker = fs::read_to_string(&orphan_marker).unwrap().parse::<u128>().unwrap();
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        assert!((before..=after).contains(&marker));
+        assert!(installed.is_dir());
+        assert!(!installed_marker.exists());
+
+        for marker in [&orphan_marker, &installed_marker] { fs::write(marker, "0").unwrap(); }
+        clean_orphaned_versions(&temp.0);
+        assert!(!orphan.exists());
+        assert_eq!(fs::read_to_string(installed_marker).unwrap(), "0");
     }
 
     #[test]
