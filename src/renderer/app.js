@@ -2582,10 +2582,10 @@ $('settings-ai-fallback').onchange = (event) => {
     showStatus('settings-ai-status', t('settings.ai.error', { error }), true);
   });
 };
-// Settings > Providers > Local models: Ollama and LM Studio on this PC and on machines the person added (local_models.rs). The
+// Settings > Providers > Local models: Ollama, LM Studio and llama.cpp on this PC and on machines the person added (local_models.rs). The
 // models they list are offered in the Deck AI features' selects above, as "<server> <host>" and the model's name.
-const SERVER_NAMES = { ollama: 'Ollama', lmstudio: 'LM Studio' };
-const LOCAL_PORTS = { ollama: 11434, lmstudio: 1234 };
+const SERVER_NAMES = { ollama: 'Ollama', lmstudio: 'LM Studio', llamacpp: 'llama.cpp' };
+const LOCAL_PORTS = { ollama: 11434, lmstudio: 1234, llamacpp: 8080 };
 const localState = { loaded: false, loading: false, error: '', pc: [], machines: [], exposed: null };
 let localRun = 0;
 let localFound = null;
@@ -2667,10 +2667,11 @@ function pcRow(server) {
   const sub = [node('span', 'path', address)];
   if (server.running && server.version) sub.push(node('span', 'ver', `v${server.version}`));
   if (server.running) sub.push(node('span', '', localCount(server)));
-  const status = [server.running ? (exposed ? localDot('dot--warn', t('settings.local.warned')) : localDot('dot--ok', t('settings.local.running'))) : localDot('dot--off', t('settings.local.stopped'))];
+  const status = [server.running ? (exposed || server.cve ? localDot('dot--warn', t('settings.local.warned')) : localDot('dot--ok', t('settings.local.running'))) : localDot('dot--off', t('settings.local.stopped'))];
   const hint = server.running ? t(`settings.local.${server.kind}.hint`) : t(`settings.local.${server.kind}.off`);
   const rest = [localHint(hint)];
   if (exposed) rest.push(localWarn(t('settings.local.warn-net', { host: exposed })));
+  if (server.cve) rest.push(localWarn(t('settings.local.warn-cve', { version: server.version })));
   return localRow(name, status, sub, [localToggle(name, !server.off, !server.running, server.id)], ...rest);
 }
 
@@ -2692,7 +2693,8 @@ function machineRow(server) {
   controls.push(remove, localToggle(server.addr, !server.off, !server.running, server.id));
   const date = server.added ? new Intl.DateTimeFormat(currentLanguage(), { dateStyle: 'medium' }).format(server.added * 1000) : '';
   const rest = server.running ? [localHint(t('settings.local.responded', { ms: server.ms, date }))] : [localWarn(localError(server.error), true)];
-  return localRow(name, [server.running ? localDot('dot--ok', t('settings.local.verified')) : localDot('dot--bad', t('settings.local.offline'))], sub, controls, ...rest);
+  if (server.running && server.cve) rest.push(localWarn(t('settings.local.warn-cve', { version: server.version })));
+  return localRow(name, [server.running ? localDot(server.cve ? 'dot--warn' : 'dot--ok', t(server.cve ? 'settings.local.warned' : 'settings.local.verified')) : localDot('dot--bad', t('settings.local.offline'))], sub, controls, ...rest);
 }
 
 function modelRow(server, model) {
@@ -2739,7 +2741,7 @@ async function loadLocalModels() {
   if (!settingsDialog.open) return;
   const run = ++localRun;
   localState.loading = true;
-  $('pv-scanning').textContent = t('settings.local.scanning', { ollama: LOCAL_PORTS.ollama, lmstudio: LOCAL_PORTS.lmstudio });
+  $('pv-scanning').textContent = t('settings.local.scanning', { ollama: LOCAL_PORTS.ollama, lmstudio: LOCAL_PORTS.lmstudio, llamacpp: LOCAL_PORTS.llamacpp });
   if (!recState.loaded) loadRecommended();
   drawLocal();
   let reply = null;

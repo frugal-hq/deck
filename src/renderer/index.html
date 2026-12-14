@@ -753,7 +753,7 @@
               <p class="scan"><span class="spin" aria-hidden="true"></span><span id="pv-scanning"></span></p>
             </div>
             <div data-st="empty" class="wstate" hidden>
-              <p data-i18n="settings.local.empty">No servers found. Install Ollama or LM Studio, or add a machine from the network.</p>
+              <p data-i18n="settings.local.empty">No servers found. Install Ollama, LM Studio or llama.cpp, or add a machine from the network.</p>
               <button class="btn" type="button" data-pv-rescan data-i18n="settings.local.rescan">Search again</button>
             </div>
             <div data-st="error" class="wstate" hidden>
@@ -765,7 +765,7 @@
         <div class="group" data-group="local-net">
           <h3 class="group__title group__title--act"><span data-i18n="settings.local.network">Network machines</span><button class="btn btn--ghost" type="button" id="pv-nopen" aria-expanded="false" aria-controls="pv-npanel"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="settings.local.add">Add machine…</span></button></h3>
           <div class="group__rows">
-            <p class="netnote"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="settings.local.netnote">Ollama has no authentication. Add only machines on a network you trust.</span></p>
+            <p class="netnote"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="settings.local.netnote">Ollama and llama.cpp have no authentication. Add only machines on a network you trust.</span></p>
             <div class="area" id="pv-npanel" hidden>
               <div class="form2">
                 <input class="line line--mono" id="pv-naddr" placeholder="192.168.1.40:11434" aria-label="Address: host or IP, with an optional port" data-i18n-aria-label="settings.local.addr" autocomplete="off" spellcheck="false" maxlength="260">
@@ -773,6 +773,7 @@
                   <option value="auto" selected data-i18n="settings.local.type-auto">Detect automatically</option>
                   <option value="ollama"><span>Ollama</span><span class="opt__meta">:11434</span></option>
                   <option value="lmstudio"><span>LM Studio</span><span class="opt__meta">:1234</span></option>
+                  <option value="llamacpp"><span>llama.cpp</span><span class="opt__meta">:8080</span></option>
                 </select>
               </div>
               <div id="pv-nres" role="status" aria-live="polite"></div>

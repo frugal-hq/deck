@@ -1,4 +1,4 @@
-// Settings > Providers > Local models: Ollama and LM Studio on this PC, and machines on the network the person added. Deck finds
+// Settings > Providers > Local models: Ollama, LM Studio and llama.cpp on this PC, and machines on the network the person added. Deck finds
 // them, lists their models and offers those models to the Deck AI features (ai_models.rs); `ask` is the call a feature makes.
 // Machines live in ~/.frugal-deck/settings.json as {"localModels": {"machines": [{"addr", "kind", "added"}], "off": [id, ...]}}.
 // No HTTP client is compiled in (see update.rs): curl.exe does the requests: never through a proxy for servers on this PC and the network, through the person's proxy settings for huggingface.co.
@@ -15,6 +15,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
+const LLAMACPP_PORT: u16 = 8080;
+// CVE-2026-7482 ("Bleeding Llama"): before this Ollama version, anyone who reaches the port can read the process memory.
+const CVE_FIXED: (u64, u64, u64) = (0, 17, 1);
+const CVE_ID: &str = "CVE-2026-7482";
+const KINDS: [Kind; 3] = [Kind::Ollama, Kind::LmStudio, Kind::LlamaCpp];
 const PC_HOST: &str = "127.0.0.1";
 // (connect, total) seconds: this PC answers at once or not at all; a machine on the network gets a little longer.
 const PC_WAIT: (u64, u64) = (1, 3);
@@ -24,12 +29,13 @@ const NET_WAIT: (u64, u64) = (3, 6);
 pub enum Kind {
     Ollama,
     LmStudio,
+    LlamaCpp,
 }
 
 impl Kind {
-    fn key(self) -> &'static str { match self { Kind::Ollama => "ollama", Kind::LmStudio => "lmstudio" } }
-    fn from_key(key: &str) -> Option<Kind> { [Kind::Ollama, Kind::LmStudio].into_iter().find(|kind| kind.key() == key) }
-    fn port(self) -> u16 { match self { Kind::Ollama => OLLAMA_PORT, Kind::LmStudio => LMSTUDIO_PORT } }
+    fn key(self) -> &'static str { match self { Kind::Ollama => "ollama", Kind::LmStudio => "lmstudio", Kind::LlamaCpp => "llamacpp" } }
+    fn from_key(key: &str) -> Option<Kind> { KINDS.into_iter().find(|kind| kind.key() == key) }
+    fn port(self) -> u16 { match self { Kind::Ollama => OLLAMA_PORT, Kind::LmStudio => LMSTUDIO_PORT, Kind::LlamaCpp => LLAMACPP_PORT } }
 }
 
 // Why a request failed, as a code the renderer turns into text.
@@ -91,6 +97,24 @@ fn text(value: &Value) -> Option<String> { value.as_str().filter(|text| !text.is
 fn chats(name: &str) -> bool { !name.to_ascii_lowercase().contains("embed") }
 
 pub fn parse_ollama_version(body: &str) -> Option<String> { text(&serde_json::from_str::<Value>(body).ok()?["version"]) }
+
+// GET /props on llama-server: {"build_info": "b6420-1a2b3c4"}
+// Whether a GET /props body is llama.cpp's: LM Studio also answers /v1/models, so this is what tells the two apart.
+pub fn is_llamacpp_props(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|props| props.get("build_info").is_some() || props.get("default_generation_settings").is_some())
+}
+
+pub fn parse_llamacpp_version(body: &str) -> Option<String> { text(&serde_json::from_str::<Value>(body).ok()?["build_info"]) }
+
+// Whether an Ollama version is before the fix for CVE-2026-7482. A suffix ("0.16.2-rc1") is ignored; a version that does not parse
+// is not flagged.
+pub fn has_cve(version: &str) -> bool {
+    let number = version.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+    let parts: Option<Vec<u64>> = number.split('.').map(|part| part.parse().ok()).collect();
+    let Some(parts) = parts.filter(|parts| (1..=3).contains(&parts.len())) else { return false };
+    let found = (parts[0], parts.get(1).copied().unwrap_or(0), parts.get(2).copied().unwrap_or(0));
+    found < CVE_FIXED
+}
 
 // GET /api/tags: {"models": [{"name", "size", "details": {"parameter_size", "quantization_level"}}]}
 pub fn parse_ollama_models(body: &str) -> Option<Vec<ModelInfo>> {
@@ -184,18 +208,33 @@ fn probe(kind: Kind, host: &str, port: u16, wait: (u64, u64)) -> Result<Info, Fa
             Ok(Info { version: Some(version), models })
         }
         Kind::LmStudio => Ok(Info { version: None, models: parse_openai_models(&http(&format!("{base}/v1/models"), None, wait, None)?).ok_or_else(not_it)? }),
+        Kind::LlamaCpp => {
+            let models = parse_openai_models(&http(&format!("{base}/v1/models"), None, wait, None)?).ok_or_else(not_it)?;
+            let version = http(&format!("{base}/props"), None, wait, None).ok().and_then(|body| parse_llamacpp_version(&body));
+            Ok(Info { version, models })
+        }
     }
 }
 
 // Which server answers at `host`: on the given port, or on each server's default port. The first to answer wins; with none, the most
 // telling failure (a server that answered with something else beats a silent one).
 fn detect(host: &str, port: Option<u16>, hint: Option<Kind>, wait: (u64, u64)) -> Result<(Kind, u16, Info), Fail> {
-    let kinds = hint.map_or(vec![Kind::Ollama, Kind::LmStudio], |kind| vec![kind]);
+    let kinds = hint.map_or(vec![Kind::LlamaCpp, Kind::LmStudio, Kind::Ollama], |kind| vec![kind]);
     let mut failures = Vec::new();
     for kind in kinds {
         let port = port.unwrap_or(kind.port());
+        // Without a hint, llama.cpp must show its own signature, or an LM Studio server would be taken for it.
+        if hint.is_none() && kind == Kind::LlamaCpp {
+            match http(&format!("http://{host}:{port}/props"), None, wait, None) {
+                Ok(body) if is_llamacpp_props(&body) => {}
+                Ok(_) => { failures.push(fail("none", format!("http://{host}:{port} is not llamacpp"))); continue; }
+                Err(error) => { failures.push(error); continue; }
+            }
+        }
         match probe(kind, host, port, wait) {
             Ok(info) => return Ok((kind, port, info)),
+            // A server that showed llama.cpp's signature is not tried as LM Studio.
+            Err(error) if hint.is_none() && kind == Kind::LlamaCpp => return Err(error),
             Err(error) => failures.push(error),
         }
     }
@@ -235,7 +274,7 @@ fn machines(settings: &Value) -> Vec<(Kind, String, u64)> {
 
 fn is_off(settings: &Value, id: &str) -> bool { settings["localModels"]["off"].as_array().is_some_and(|off| off.iter().any(|entry| entry == id)) }
 
-// This PC's two servers, or a machine the person added.
+// This PC's servers, or a machine the person added.
 fn known(settings: &Value, kind: Kind, addr: &str) -> bool {
     addr == address(PC_HOST, kind.port()) || machines(settings).iter().any(|(machine, machine_addr, _)| *machine == kind && machine_addr == addr)
 }
@@ -265,13 +304,13 @@ pub fn ask(choice: &LocalRef, schema: &Value, system: &str, input: &str, stopped
     let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": input}]);
     let (url, body) = match choice.kind {
         Kind::Ollama => (format!("http://{host}:{port}/api/chat"), json!({"model": choice.model, "stream": false, "format": schema, "messages": messages})),
-        Kind::LmStudio => (format!("http://{host}:{port}/v1/chat/completions"), json!({"model": choice.model, "stream": false, "messages": messages,
+        Kind::LmStudio | Kind::LlamaCpp => (format!("http://{host}:{port}/v1/chat/completions"), json!({"model": choice.model, "stream": false, "messages": messages,
             "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": true, "schema": schema}}})),
     };
     let wait = (NET_WAIT.0, (timeout_ms / 1000).max(1));
     let reason = |error: Fail| crate::i18n::t("error.local-model-failed", &[("model", &choice.model), ("reason", &if error.detail.is_empty() { error.code.to_owned() } else { error.detail })]);
     let reply = http(&url, Some(&body), wait, Some(stopped)).map_err(reason)?;
-    let content = match choice.kind { Kind::Ollama => parse_ollama_chat(&reply), Kind::LmStudio => parse_openai_chat(&reply) };
+    let content = match choice.kind { Kind::Ollama => parse_ollama_chat(&reply), Kind::LmStudio | Kind::LlamaCpp => parse_openai_chat(&reply) };
     content.as_deref().and_then(reply_json).filter(Value::is_object)
         .ok_or_else(|| reason(fail("none", "it did not reply with the requested JSON")))
 }
@@ -308,6 +347,7 @@ fn server_json(kind: Kind, addr: &str, local: bool, settings: &Value, result: Re
         Ok((info, ms)) => {
             server["running"] = json!(true);
             server["version"] = json!(info.version);
+            if kind == Kind::Ollama && info.version.as_deref().is_some_and(has_cve) { server["cve"] = json!(CVE_ID); }
             server["ms"] = json!(ms);
             server["models"] = json!(info.models.iter().map(|model| {
                 let reference = model_ref(kind, addr, &model.name);
@@ -337,7 +377,7 @@ pub fn last_scan() -> Option<Vec<String>> { LAST.lock().unwrap().clone() }
 fn scan(settings: &Value) -> Value {
     let found = machines(settings);
     let (pc, net) = std::thread::scope(|scope| {
-        let pc: Vec<_> = [Kind::Ollama, Kind::LmStudio].map(|kind| scope.spawn(move || timed(kind, PC_HOST, kind.port(), PC_WAIT))).into_iter().collect();
+        let pc: Vec<_> = KINDS.map(|kind| scope.spawn(move || timed(kind, PC_HOST, kind.port(), PC_WAIT))).into_iter().collect();
         let net: Vec<_> = found.iter().map(|(kind, addr, _)| {
             let (host, port) = parse_host(addr).ok().and_then(|(host, port)| Some((host, port?))).unwrap_or_default();
             scope.spawn(move || timed(*kind, &host, port, NET_WAIT))
@@ -347,7 +387,7 @@ fn scan(settings: &Value) -> Value {
     });
     let mut offered_refs = Vec::new();
     let mut servers = Vec::new();
-    for (kind, result) in [Kind::Ollama, Kind::LmStudio].into_iter().zip(pc) {
+    for (kind, result) in KINDS.into_iter().zip(pc) {
         servers.push(server_json(kind, &address(PC_HOST, kind.port()), true, settings, result));
     }
     let pc_count = servers.len();
@@ -777,6 +817,33 @@ mod tests {
     }
 
     #[test]
+    fn old_ollama_versions_carry_the_cve() {
+        for old in ["0.16.2", "0.17.0", "0.9.9", "0.16.2-rc1", "v0.12.0", "0.17", "0", "0.17.0+build5"] { assert!(has_cve(old), "{old}"); }
+        for fixed in ["0.17.1", "0.17.1-rc1", "0.17.2", "0.18.0", "1.0.0", "0.100.0", "v1.2"] { assert!(!has_cve(fixed), "{fixed}"); }
+        for unknown in ["", "dev", "unknown", "0.x.1", "1.2.3.4", "-rc1", "0..1"] { assert!(!has_cve(unknown), "{unknown:?}"); }
+        let at = |version: &str| server_json(Kind::Ollama, "127.0.0.1:11434", true, &json!({}), Ok((Info { version: Some(version.into()), models: vec![] }, 5)));
+        assert_eq!(at("0.16.2")["cve"], "CVE-2026-7482");
+        assert!(at("0.17.1").get("cve").is_none());
+        let studio = server_json(Kind::LlamaCpp, "127.0.0.1:8080", true, &json!({}), Ok((Info { version: Some("0.1.0".into()), models: vec![] }, 5)));
+        assert!(studio.get("cve").is_none());
+    }
+
+    #[test]
+    fn llamacpp_replies_are_parsed() {
+        assert_eq!(parse_llamacpp_version(r#"{"build_info":"b6420-1a2b3c4","total_slots":1}"#), Some("b6420-1a2b3c4".to_owned()));
+        assert_eq!(parse_llamacpp_version(r#"{"total_slots":1}"#), None);
+        assert_eq!(parse_llamacpp_version("<html>"), None);
+    }
+
+    #[test]
+    fn llamacpp_props_are_told_apart() {
+        assert!(is_llamacpp_props(r#"{"build_info":"b6420","total_slots":1}"#));
+        assert!(is_llamacpp_props(r#"{"default_generation_settings":{}}"#));
+        assert!(!is_llamacpp_props(r#"{"data":[]}"#));
+        assert!(!is_llamacpp_props("<html>"));
+    }
+
+    #[test]
     fn openai_replies_are_parsed() {
         let models = r#"{"object":"list","data":[{"id":"qwen/qwen3-8b","object":"model","owned_by":"organization_owner"},{"id":"text-embedding-nomic-embed-text-v1.5","object":"model"},{"object":"model"}]}"#;
         assert_eq!(parse_openai_models(models).unwrap(), vec![ModelInfo { name: "qwen/qwen3-8b".into(), size: None, quant: None, params: None }]);
@@ -802,6 +869,12 @@ mod tests {
         let reference = model_ref(Kind::Ollama, "192.168.1.40:11434", "hf.co/user/repo:Q4_K_M");
         assert_eq!(parse_ref(&reference), Some(LocalRef { kind: Kind::Ollama, addr: "192.168.1.40:11434".into(), model: "hf.co/user/repo:Q4_K_M".into() }));
         assert_eq!(parse_ref("lmstudio@127.0.0.1:1234/qwen/qwen3-8b").unwrap().model, "qwen/qwen3-8b");
+        assert_eq!(Kind::from_key("llamacpp"), Some(Kind::LlamaCpp));
+        assert_eq!((Kind::LlamaCpp.key(), Kind::LlamaCpp.port()), ("llamacpp", 8080));
+        let reference = model_ref(Kind::LlamaCpp, "127.0.0.1:8080", "gpt-oss-20b");
+        assert_eq!(reference, "llamacpp@127.0.0.1:8080/gpt-oss-20b");
+        assert_eq!(parse_ref(&reference), Some(LocalRef { kind: Kind::LlamaCpp, addr: "127.0.0.1:8080".into(), model: "gpt-oss-20b".into() }));
+        assert_eq!(parse_ref("llamacpp@127.0.0.1/gpt"), None);
         for bad in ["haiku", "local", "ollama@host/model", "ollama@127.0.0.1:11434", "ollama@127.0.0.1:11434/", "other@127.0.0.1:1/m", "ollama@http://x:1/m", "ollama@127.0.0.1:11434/a\nb", "@127.0.0.1:1/m"] {
             assert_eq!(parse_ref(bad), None, "{bad:?}");
         }
@@ -879,6 +952,17 @@ mod tests {
         assert_eq!((kind, info.models[0].name.as_str()), (Kind::LmStudio, "qwen/qwen3-8b"));
         // Auto-detect on a port that only LM Studio answers.
         assert_eq!(detect("127.0.0.1", Some(studio), None, PC_WAIT).unwrap().0, Kind::LmStudio);
+        let server = serve(vec![
+            ("/v1/models", r#"{"data":[{"id":"gpt-oss-20b"}]}"#, 200),
+            ("/props", r#"{"build_info":"b6420-1a2b3c4"}"#, 200),
+            ("/v1/chat/completions", r#"{"choices":[{"message":{"content":"{\"summary\":\"ok\"}"}}]}"#, 200),
+        ]);
+        let (kind, _, info) = detect("127.0.0.1", Some(server), Some(Kind::LlamaCpp), PC_WAIT).unwrap();
+        assert_eq!((kind, info.version.as_deref(), info.models[0].name.as_str()), (Kind::LlamaCpp, Some("b6420-1a2b3c4"), "gpt-oss-20b"));
+        let llama = LocalRef { kind: Kind::LlamaCpp, addr: address("127.0.0.1", server), model: "gpt-oss-20b".into() };
+        assert_eq!(ask(&llama, &schema, "Summarize.", "text", &AtomicBool::new(false), 5000).unwrap(), json!({"summary": "ok"}));
+        let bare = serve(vec![("/v1/models", r#"{"data":[{"id":"m"}]}"#, 200)]);
+        assert_eq!(detect("127.0.0.1", Some(bare), Some(Kind::LlamaCpp), PC_WAIT).unwrap().2.version, None);
         let failing = LocalRef { kind: Kind::LmStudio, addr: address("127.0.0.1", studio), model: "qwen/qwen3-8b".into() };
         let error = ask(&failing, &schema, "Summarize.", "text", &AtomicBool::new(false), 5000).unwrap_err();
         assert!(error.contains("No models loaded."), "{error}");
