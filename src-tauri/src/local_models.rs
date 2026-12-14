@@ -1,7 +1,7 @@
 // Settings > Providers > Local models: Ollama and LM Studio on this PC, and machines on the network the person added. Deck finds
 // them, lists their models and offers those models to the Deck AI features (ai_models.rs); `ask` is the call a feature makes.
 // Machines live in ~/.frugal-deck/settings.json as {"localModels": {"machines": [{"addr", "kind", "added"}], "off": [id, ...]}}.
-// No HTTP client is compiled in (see update.rs): curl.exe does the requests, never through a proxy.
+// No HTTP client is compiled in (see update.rs): curl.exe does the requests: never through a proxy for servers on this PC and the network, through the person's proxy settings for huggingface.co.
 
 use crate::accounts::{object, Accounts};
 use serde_json::{json, Value};
@@ -9,9 +9,9 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
@@ -132,9 +132,13 @@ pub fn reply_json(content: &str) -> Option<Value> {
 }
 
 // One request through curl. A non-2xx answer is an error carrying the server's message.
-fn http(url: &str, body: Option<&Value>, wait: (u64, u64), stopped: Option<&AtomicBool>) -> Result<String, Fail> {
+fn http(url: &str, body: Option<&Value>, wait: (u64, u64), stopped: Option<&AtomicBool>) -> Result<String, Fail> { request(url, body, wait, stopped, true) }
+
+// `direct` skips any proxy: servers on this PC and the network. The internet (Hugging Face) goes through the person's proxy settings.
+fn request(url: &str, body: Option<&Value>, wait: (u64, u64), stopped: Option<&AtomicBool>, direct: bool) -> Result<String, Fail> {
     let mut command = crate::update::curl();
-    command.args(["-sS", "--noproxy", "*", "--connect-timeout", &wait.0.to_string(), "--max-time", &wait.1.to_string(), "-A", "frugal-deck", "-w", "\n%{http_code}"]);
+    if direct { command.args(["--noproxy", "*"]); }
+    command.args(["-sS", "--connect-timeout", &wait.0.to_string(), "--max-time", &wait.1.to_string(), "-A", "frugal-deck", "-w", "\n%{http_code}"]);
     if body.is_some() { command.args(["-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-"]); }
     let mut child = command.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| fail("failed", error.to_string()))?;
     let mut stdin = child.stdin.take();
@@ -466,6 +470,271 @@ pub fn local_use_set(app: AppHandle, id: String, on: bool) -> Result<(), String>
     })
 }
 
+// ---- Download models: search Hugging Face for GGUF repositories, and pull one through Ollama ----
+
+// (connect, total) seconds for huggingface.co.
+const HF_WAIT: (u64, u64) = (5, 15);
+const GIB: u64 = 1 << 30;
+
+// A search the person typed: single spaces, 1 to 100 characters, no control characters.
+pub fn valid_query(query: &str) -> Option<String> {
+    let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!query.is_empty() && query.chars().count() <= 100 && !query.contains(char::is_control)).then_some(query)
+}
+
+// owner/name, each part of letters, digits, `.`, `_` and `-`, not starting with a dot.
+pub fn valid_repo(repo: &str) -> bool {
+    let part = |part: &str| (1..=96).contains(&part.len()) && !part.starts_with('.') && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    repo.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+// A quantization tag as Ollama takes it after the colon: Q4_K_M, IQ4_NL, UD-Q4_K_XL, F16.
+pub fn valid_quant(quant: &str) -> bool {
+    (1..=40).contains(&quant.len()) && quant.starts_with(|c: char| c.is_ascii_alphanumeric()) && quant.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Repo {
+    pub id: String,
+    pub downloads: u64,
+    pub likes: u64,
+}
+
+// GET /api/models?search=..&filter=gguf&sort=downloads&limit=20: an array of {"id", "downloads", "likes", "private", "gated", ...}.
+// Private and gated repositories need a token to download, so they are left out.
+pub fn parse_search(body: &str) -> Option<Vec<Repo>> {
+    let reply: Value = serde_json::from_str(body).ok()?;
+    Some(reply.as_array()?.iter().filter_map(|model| {
+        let id = model["id"].as_str().or_else(|| model["modelId"].as_str())?;
+        let open = model["private"].as_bool() != Some(true) && matches!(model["gated"], Value::Null | Value::Bool(false));
+        (valid_repo(id) && open).then(|| Repo { id: id.to_owned(), downloads: model["downloads"].as_u64().unwrap_or(0), likes: model["likes"].as_u64().unwrap_or(0) })
+    }).collect())
+}
+
+fn is_quant(segment: &str) -> bool {
+    let upper = segment.to_ascii_uppercase();
+    ["F16", "BF16", "F32", "MXFP4"].contains(&upper.as_str())
+        || ["Q", "IQ"].iter().any(|prefix| upper.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())))
+}
+
+// The quantization a GGUF file name ends with: "Qwen3-8B-Q4_K_M.gguf" is Q4_K_M, "Qwen3-8B-UD-Q4_K_XL.gguf" is UD-Q4_K_XL. None for
+// files that are not a whole model: vision projectors (mmproj) and shards (-00001-of-00002).
+pub fn quant_of(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".gguf").or_else(|| file.strip_suffix(".GGUF"))?;
+    if stem.to_ascii_lowercase().starts_with("mmproj") || stem.contains("-of-") { return None; }
+    let mut starts = vec![0];
+    starts.extend(stem.char_indices().filter(|(_, c)| *c == '-' || *c == '.').map(|(index, _)| index + 1));
+    for (n, &start) in starts.iter().enumerate() {
+        if !is_quant(stem[start..].split(['-', '.']).next().unwrap_or("")) { continue; }
+        let from = if n > 0 && stem[starts[n - 1]..start - 1].eq_ignore_ascii_case("UD") { starts[n - 1] } else { start };
+        return valid_quant(&stem[from..]).then(|| stem[from..].to_owned());
+    }
+    None
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GgufFile {
+    pub quant: String,
+    pub size: u64,
+}
+
+// GET /api/models/<repo>/tree/main: an array of {"type": "file", "path", "size"}, with sizes and no extra flag (the repo's "siblings"
+// field has none unless asked with blobs=true). Only top-level single-file GGUFs, smallest first, one per quantization.
+pub fn parse_files(body: &str) -> Option<Vec<GgufFile>> {
+    let reply: Value = serde_json::from_str(body).ok()?;
+    let mut files: Vec<GgufFile> = Vec::new();
+    for entry in reply.as_array()? {
+        let (Some(path), Some(size)) = (entry["path"].as_str(), entry["size"].as_u64()) else { continue };
+        let Some(quant) = quant_of(path).filter(|_| entry["type"] == "file" && !path.contains('/')) else { continue };
+        if !files.iter().any(|file| file.quant == quant) { files.push(GgufFile { quant, size }); }
+    }
+    files.sort_by_key(|file| file.size);
+    Some(files)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    Gpu,
+    Ram,
+}
+
+impl Fit {
+    fn key(self) -> &'static str { match self { Fit::Gpu => "gpu", Fit::Ram => "ram" } }
+}
+
+// Where a model of `size` bytes runs: in the GPU with a fifth to spare for the context, else in RAM with 4 GiB left for Windows and the
+// context (a MoE or a partial offload then runs partly on the CPU, slower), else nowhere. Unknown memory (0) fits nothing.
+pub fn fit(size: u64, vram: u64, ram: u64) -> Option<Fit> {
+    if vram > 0 && size as f64 * 1.2 <= vram as f64 { Some(Fit::Gpu) } else if ram > 0 && size + 4 * GIB <= ram { Some(Fit::Ram) } else { None }
+}
+
+pub struct Recommended {
+    pub name: &'static str,
+    pub repo: &'static str,
+    pub quant: &'static str,
+    // The quant's file, in bytes, approximately.
+    pub size: u64,
+    // The locale key suffix of what it is for: settings.local.rec.note.<note>.
+    pub note: &'static str,
+}
+
+// Well-known small GGUF models. Each repo exists on huggingface.co and has a file for its quant (checked Dec 2026).
+pub const RECOMMENDED: [Recommended; 8] = [
+    Recommended { name: "Qwen3 1.7B", repo: "unsloth/Qwen3-1.7B-GGUF", quant: "Q4_K_M", size: 1_110_000_000, note: "fast" },
+    Recommended { name: "Llama 3.2 3B Instruct", repo: "bartowski/Llama-3.2-3B-Instruct-GGUF", quant: "Q4_K_M", size: 2_020_000_000, note: "fast" },
+    Recommended { name: "Qwen3 4B", repo: "unsloth/Qwen3-4B-GGUF", quant: "Q4_K_M", size: 2_500_000_000, note: "fast" },
+    Recommended { name: "Qwen3 8B", repo: "unsloth/Qwen3-8B-GGUF", quant: "Q4_K_M", size: 5_030_000_000, note: "general" },
+    Recommended { name: "Gemma 3 12B", repo: "unsloth/gemma-3-12b-it-GGUF", quant: "Q4_K_M", size: 7_300_000_000, note: "general" },
+    Recommended { name: "Qwen3 14B", repo: "unsloth/Qwen3-14B-GGUF", quant: "Q4_K_M", size: 9_000_000_000, note: "general" },
+    Recommended { name: "gpt-oss 20B", repo: "unsloth/gpt-oss-20b-GGUF", quant: "Q4_K_M", size: 11_620_000_000, note: "agent" },
+    Recommended { name: "Qwen3 Coder 30B A3B", repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", quant: "Q4_K_M", size: 18_560_000_000, note: "coder" },
+];
+
+// What fits this PC, the biggest first, at most six.
+pub fn recommended_for(vram: u64, ram: u64) -> Vec<(&'static Recommended, Fit)> {
+    let mut fits: Vec<_> = RECOMMENDED.iter().filter_map(|model| Some((model, fit(model.size, vram, ram)?))).collect();
+    fits.sort_by_key(|(model, _)| std::cmp::Reverse(model.size));
+    fits.truncate(6);
+    fits
+}
+
+// The biggest dedicated GPU's name and VRAM, the RAM, from the same reading as the performance suggestion.
+fn hardware() -> (Option<String>, u64, u64) {
+    let machine = crate::procs::perf_machine();
+    let gpu = machine["gpus"].as_array().into_iter().flatten().max_by_key(|gpu| gpu["vram_bytes"].as_u64().unwrap_or(0));
+    (gpu.and_then(|gpu| text(&gpu["name"])), gpu.and_then(|gpu| gpu["vram_bytes"].as_u64()).unwrap_or(0), machine["ram_bytes"].as_u64().unwrap_or(0))
+}
+
+fn hf_get(url: &str) -> Result<String, Fail> { request(url, None, HF_WAIT, None, false) }
+
+// Searches the public Hugging Face API for GGUF repositories, the most downloaded first: {"repos": [{id, downloads, likes}]}.
+#[tauri::command]
+pub async fn local_hf_search(query: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(query) = valid_query(&query) else { return json!({"error": "invalid"}) };
+        let url = format!("https://huggingface.co/api/models?search={}&filter=gguf&sort=downloads&limit=20", encode(&query));
+        match hf_get(&url).and_then(|body| parse_search(&body).ok_or_else(|| fail("failed", "unexpected reply"))) {
+            Ok(repos) => json!({"repos": repos.iter().map(|repo| json!({"id": repo.id, "downloads": repo.downloads, "likes": repo.likes})).collect::<Vec<_>>()}),
+            Err(error) => problem(error),
+        }
+    }).await.unwrap_or_else(|error| json!({"error": "failed", "detail": error.to_string()}))
+}
+
+// The GGUF files of one repository with their sizes: {"files": [{quant, size}]}.
+#[tauri::command]
+pub async fn local_hf_files(repo: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_repo(&repo) { return json!({"error": "invalid"}); }
+        match hf_get(&format!("https://huggingface.co/api/models/{repo}/tree/main")).and_then(|body| parse_files(&body).ok_or_else(|| fail("failed", "unexpected reply"))) {
+            Ok(files) => json!({"files": files.iter().map(|file| json!({"quant": file.quant, "size": file.size})).collect::<Vec<_>>()}),
+            Err(error) => problem(error),
+        }
+    }).await.unwrap_or_else(|error| json!({"error": "failed", "detail": error.to_string()}))
+}
+
+// This PC's hardware and the recommended models that fit it: {"hardware": {gpu, vram, ram}, "items": [{name, repo, quant, size, note, fit}]}.
+#[tauri::command]
+pub async fn local_recommended() -> Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (gpu, vram, ram) = hardware();
+        if vram == 0 && ram == 0 { return json!({"error": "hardware"}); }
+        json!({"hardware": {"gpu": gpu, "vram": vram, "ram": ram}, "items": recommended_for(vram, ram).iter().map(|(model, fit)| {
+            json!({"name": model.name, "repo": model.repo, "quant": model.quant, "size": model.size, "note": model.note, "fit": fit.key()})
+        }).collect::<Vec<_>>()})
+    }).await.unwrap_or_else(|error| json!({"error": "failed", "detail": error.to_string()}))
+}
+
+// One line of Ollama's /api/pull stream: {"status", "digest", "total", "completed"}, {"status": "success"} at the end, or {"error"}.
+#[derive(Debug, PartialEq)]
+pub enum Pull {
+    Progress { status: String, completed: u64, total: u64 },
+    Success,
+    Failed(String),
+    Other,
+}
+
+pub fn parse_pull_line(line: &str) -> Pull {
+    let Ok(reply) = serde_json::from_str::<Value>(line) else { return Pull::Other };
+    if let Some(message) = text(&reply["error"]) { return Pull::Failed(message); }
+    match reply["status"].as_str() {
+        Some("success") => Pull::Success,
+        Some(status) => Pull::Progress { status: status.to_owned(), completed: reply["completed"].as_u64().unwrap_or(0), total: reply["total"].as_u64().unwrap_or(0) },
+        None => Pull::Other,
+    }
+}
+
+// The pulls running now, by "repo:quant", with the flag that stops each.
+static PULLS: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+// POST /api/pull to Ollama on this PC and follows its stream, sending local:pull [key, status, completed, total] as it goes. Closing
+// the connection cancels the pull; Ollama resumes a cancelled pull where it left off.
+fn pull(app: &AppHandle, model: &str, key: &str, stopped: &AtomicBool) -> Result<(), Fail> {
+    let mut command = crate::update::curl();
+    // Ends when the stream stalls for two minutes, not when it takes long: a model is several GB.
+    command.args(["-sS", "-N", "--noproxy", "*", "--connect-timeout", "2", "-y", "120", "-Y", "1", "-A", "frugal-deck", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-"]);
+    let mut child = command.arg(format!("http://{PC_HOST}:{OLLAMA_PORT}/api/pull")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| fail("failed", error.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(json!({"model": model, "stream": true}).to_string().as_bytes()); }
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let errors = std::thread::spawn(move || { let mut bytes = Vec::new(); if let Some(mut pipe) = stderr { let _ = pipe.read_to_end(&mut bytes); } bytes });
+    let (sender, lines) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        if let Some(pipe) = stdout { for line in std::io::BufRead::lines(std::io::BufReader::new(pipe)).map_while(Result::ok) { if sender.send(line).is_err() { break; } } }
+    });
+    let (mut done, mut failure, mut sent) = (false, None, Instant::now() - Duration::from_secs(1));
+    loop {
+        if stopped.load(Ordering::Relaxed) { failure = Some(fail("stopped", "")); break; }
+        match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => match parse_pull_line(&line) {
+                Pull::Success => done = true,
+                Pull::Failed(message) => { failure = Some(fail("http", message)); break; }
+                Pull::Progress { status, completed, total } if sent.elapsed() >= Duration::from_millis(150) => {
+                    sent = Instant::now();
+                    let _ = app.emit("local:pull", json!([key, status, completed, total]));
+                }
+                _ => {}
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if failure.is_some() { let _ = child.kill(); }
+    let status = child.wait().map_err(|error| fail("failed", error.to_string()))?;
+    let stderr = String::from_utf8_lossy(&errors.join().unwrap_or_default()).trim().to_owned();
+    match failure {
+        Some(error) => Err(error),
+        None if done => Ok(()),
+        None => Err(fail(match status.code() { Some(28) => "timeout", Some(7) => "refused", _ => "failed" }, stderr)),
+    }
+}
+
+// Downloads hf.co/<repo>:<quant> through Ollama on this PC: {"ok": true} when it is in Ollama, or {"error", "detail"}.
+#[tauri::command]
+pub async fn local_pull(app: AppHandle, repo: String, quant: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_repo(&repo) || !valid_quant(&quant) { return json!({"error": "invalid"}); }
+        let key = format!("{repo}:{quant}");
+        let stopped = Arc::new(AtomicBool::new(false));
+        {
+            let mut pulls = PULLS.lock().unwrap();
+            if pulls.iter().any(|(running, _)| *running == key) { return json!({"error": "busy"}); }
+            pulls.push((key.clone(), stopped.clone()));
+        }
+        let result = pull(&app, &format!("hf.co/{key}"), &key, &stopped);
+        PULLS.lock().unwrap().retain(|(running, _)| *running != key);
+        result.map_or_else(problem, |()| json!({"ok": true}))
+    }).await.unwrap_or_else(|error| json!({"error": "failed", "detail": error.to_string()}))
+}
+
+#[tauri::command]
+pub fn local_pull_cancel(repo: String, quant: String) {
+    let key = format!("{repo}:{quant}");
+    for (running, stopped) in PULLS.lock().unwrap().iter() { if *running == key { stopped.store(true, Ordering::Relaxed); } }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,5 +889,108 @@ mod tests {
         // A server that answers, but not as Ollama.
         let other = serve(vec![("/api/version", "<html>", 200)]);
         assert_eq!(detect("127.0.0.1", Some(other), Some(Kind::Ollama), PC_WAIT).unwrap_err().code, "none");
+    }
+    #[test]
+    fn search_and_repo_strings_are_validated() {
+        assert_eq!(valid_query("  qwen3   coder "), Some("qwen3 coder".to_owned()));
+        assert_eq!(valid_query("llama 3.2 ü"), Some("llama 3.2 ü".to_owned()));
+        for bad in ["", "   ", "a\u{0}b", "a\u{7f}", &"x".repeat(101)] { assert_eq!(valid_query(bad), None, "{bad:?}"); }
+        assert_eq!(encode("qwen3 coder&x=1/ü"), "qwen3%20coder%26x%3D1%2F%C3%BC");
+        for good in ["unsloth/Qwen3-8B-GGUF", "bartowski/Llama-3.2-3B-Instruct-GGUF", "a/b", "A_b.c-d/E.f_g-1"] { assert!(valid_repo(good), "{good}"); }
+        for bad in ["", "owner", "owner/", "/name", "a/b/c", "../x", "a/..", ".a/b", "a/.b", "a b/c", "a/b?x=1", "a/b#x", "a/b\\c", "a/b\n", "ü/x", "http://a/b", &format!("{}/x", "a".repeat(97))] { assert!(!valid_repo(bad), "{bad:?}"); }
+        for good in ["Q4_K_M", "IQ4_NL", "UD-Q4_K_XL", "F16", "q8_0"] { assert!(valid_quant(good), "{good}"); }
+        for bad in ["", "-Q4", "Q4 K", "Q4/K", "Q4:K", "Q4\n", &"Q".repeat(41)] { assert!(!valid_quant(bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn a_search_response_is_parsed() {
+        // The shape huggingface.co/api/models answers, trimmed to what matters (Dec 2026).
+        let body = r#"[
+            {"_id":"1","id":"unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF","likes":1232,"private":false,"downloads":1334463,"tags":["gguf"],"pipeline_tag":"text-generation","modelId":"unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"},
+            {"id":"bartowski/Qwen3-8B-GGUF","likes":7,"downloads":96000,"gated":false},
+            {"modelId":"old/Style-GGUF","downloads":5},
+            {"id":"secret/Private-GGUF","private":true,"downloads":9},
+            {"id":"meta/Gated-GGUF","gated":"auto","downloads":9},
+            {"id":"not a repo","downloads":9},
+            {"likes":1}]"#;
+        assert_eq!(parse_search(body).unwrap(), vec![
+            Repo { id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF".into(), downloads: 1334463, likes: 1232 },
+            Repo { id: "bartowski/Qwen3-8B-GGUF".into(), downloads: 96000, likes: 7 },
+            Repo { id: "old/Style-GGUF".into(), downloads: 5, likes: 0 },
+        ]);
+        assert_eq!(parse_search("[]").unwrap(), vec![]);
+        assert_eq!(parse_search(r#"{"error":"Rate limit"}"#), None);
+        assert_eq!(parse_search("<html>"), None);
+    }
+
+    #[test]
+    fn gguf_files_are_listed_with_their_quantization() {
+        assert_eq!(quant_of("Qwen3-8B-Q4_K_M.gguf").as_deref(), Some("Q4_K_M"));
+        assert_eq!(quant_of("Qwen3-8B-UD-Q4_K_XL.gguf").as_deref(), Some("UD-Q4_K_XL"));
+        assert_eq!(quant_of("Llama-3.2-3B-Instruct-IQ3_M.gguf").as_deref(), Some("IQ3_M"));
+        assert_eq!(quant_of("Qwen3-8B-BF16.gguf").as_deref(), Some("BF16"));
+        assert_eq!(quant_of("gpt-oss-20b-F16.gguf").as_deref(), Some("F16"));
+        assert_eq!(quant_of("model.Q8_0.gguf").as_deref(), Some("Q8_0"));
+        for none in ["mmproj-F16.gguf", "Qwen3-8B-Q4_K_M-00001-of-00002.gguf", "README.md", "Qwen3-8B.gguf", "Qwen3-8B-Q4_K_M.bin", ".gitattributes"] { assert_eq!(quant_of(none), None, "{none}"); }
+        // GET /api/models/<repo>/tree/main, as answered.
+        let body = r#"[
+            {"type":"file","oid":"e4","size":3083,"path":".gitattributes"},
+            {"type":"file","oid":"6e","size":16388044384,"lfs":{"oid":"5e","size":16388044384,"pointerSize":136},"path":"Qwen3-8B-BF16.gguf"},
+            {"type":"file","oid":"cb","size":5027784512,"path":"Qwen3-8B-Q4_K_M.gguf"},
+            {"type":"file","oid":"c3","size":4793624384,"path":"Qwen3-8B-IQ4_NL.gguf"},
+            {"type":"file","oid":"aa","size":850000000,"path":"mmproj-F16.gguf"},
+            {"type":"file","oid":"bb","size":9,"path":"Qwen3-8B-Q8_0-00001-of-00002.gguf"},
+            {"type":"directory","oid":"dd","size":0,"path":"BF16"},
+            {"type":"file","oid":"ee","size":7,"path":"BF16/Qwen3-8B-BF16-00001-of-00002.gguf"},
+            {"type":"file","oid":"ff","size":5027784512,"path":"Qwen3-8B-Q4_K_M.gguf"}]"#;
+        assert_eq!(parse_files(body).unwrap(), vec![
+            GgufFile { quant: "IQ4_NL".into(), size: 4793624384 },
+            GgufFile { quant: "Q4_K_M".into(), size: 5027784512 },
+            GgufFile { quant: "BF16".into(), size: 16388044384 },
+        ]);
+        assert_eq!(parse_files("[]").unwrap(), vec![]);
+        assert_eq!(parse_files(r#"{"error":"Repository not found"}"#), None);
+    }
+
+    #[test]
+    fn recommended_models_are_filtered_by_what_fits_in_memory() {
+        let gib = |n: u64| n * GIB;
+        // A 5.03 GB model needs 6.04 GB of VRAM (a fifth for the context), or 4 GiB spare in RAM.
+        assert_eq!(fit(5_030_000_000, gib(12), gib(32)), Some(Fit::Gpu));
+        assert_eq!(fit(5_030_000_000, gib(5), gib(32)), Some(Fit::Ram));
+        assert_eq!(fit(5_030_000_000, gib(6), gib(32)), Some(Fit::Gpu));
+        assert_eq!(fit(5_030_000_000, gib(4), 5_030_000_000 + 4 * GIB), Some(Fit::Ram));
+        assert_eq!(fit(5_030_000_000, 0, gib(10)), Some(Fit::Ram));
+        assert_eq!(fit(5_030_000_000, gib(4), 5_030_000_000 + 4 * GIB - 1), None);
+        assert_eq!(fit(5_030_000_000, 0, gib(8)), None);
+        assert_eq!(fit(5_030_000_000, 0, 0), None);
+        assert_eq!(fit(18_560_000_000, gib(12), gib(16)), None);
+        // 12 GB of VRAM and 32 GB of RAM: everything fits, six of eight are shown, the biggest first.
+        let big = recommended_for(gib(12), gib(32));
+        assert_eq!(big.iter().map(|(model, _)| model.name).collect::<Vec<_>>(), ["Qwen3 Coder 30B A3B", "gpt-oss 20B", "Qwen3 14B", "Gemma 3 12B", "Qwen3 8B", "Qwen3 4B"]);
+        assert_eq!(big.iter().map(|(_, fit)| *fit).collect::<Vec<_>>(), [Fit::Ram, Fit::Ram, Fit::Gpu, Fit::Gpu, Fit::Gpu, Fit::Gpu]);
+        // 8 GB of RAM and no GPU: only the small ones.
+        let small = recommended_for(0, gib(8));
+        assert_eq!(small.iter().map(|(model, _)| model.name).collect::<Vec<_>>(), ["Qwen3 4B", "Llama 3.2 3B Instruct", "Qwen3 1.7B"]);
+        assert!(recommended_for(0, gib(4)).is_empty());
+        assert!(recommended_for(0, 0).is_empty());
+        for model in &RECOMMENDED { assert!(valid_repo(model.repo) && valid_quant(model.quant) && model.size > 0, "{}", model.name); }
+    }
+
+    #[test]
+    fn ollama_pull_lines_are_read() {
+        assert_eq!(parse_pull_line(r#"{"status":"pulling manifest"}"#), Pull::Progress { status: "pulling manifest".into(), completed: 0, total: 0 });
+        assert_eq!(parse_pull_line(r#"{"status":"pulling 6e741018","digest":"sha256:6e","total":5027784512,"completed":241970}"#), Pull::Progress { status: "pulling 6e741018".into(), completed: 241970, total: 5027784512 });
+        assert_eq!(parse_pull_line(r#"{"status":"success"}"#), Pull::Success);
+        assert_eq!(parse_pull_line(r#"{"error":"pull model manifest: file does not exist"}"#), Pull::Failed("pull model manifest: file does not exist".into()));
+        assert_eq!(parse_pull_line("not json"), Pull::Other);
+        assert_eq!(parse_pull_line("{}"), Pull::Other);
+    }
+
+    #[test]
+    fn a_pull_streams_progress_and_ends_with_success() {
+        let ollama = serve(vec![("/api/pull", "{\"status\":\"pulling manifest\"}\n{\"status\":\"pulling 6e\",\"total\":10,\"completed\":5}\n{\"status\":\"success\"}\n", 200)]);
+        let body = request(&format!("http://127.0.0.1:{ollama}/api/pull"), Some(&json!({"model": "hf.co/a/b:Q4_K_M", "stream": true})), PC_WAIT, None, true).unwrap();
+        assert_eq!(body.lines().map(parse_pull_line).last(), Some(Pull::Success));
     }
 }

@@ -2730,6 +2730,7 @@ function drawLocal() {
     count.hidden = !localState.loaded;
   }
   drawAiLocal();
+  drawDownload();
   applySettingsFilter();
 }
 
@@ -2738,6 +2739,7 @@ async function loadLocalModels() {
   const run = ++localRun;
   localState.loading = true;
   $('pv-scanning').textContent = t('settings.local.scanning', { ollama: LOCAL_PORTS.ollama, lmstudio: LOCAL_PORTS.lmstudio });
+  if (!recState.loaded) loadRecommended();
   drawLocal();
   let reply = null;
   let error = '';
@@ -2875,6 +2877,284 @@ localForm.add.onclick = async () => {
 document.addEventListener('click', (event) => {
   if (event.target.closest('[data-pv-rescan], #pv-rescan')) loadLocalModels();
 });
+
+// Download models: search Hugging Face for GGUF repositories and download one through Ollama on this PC (local_models.rs). Ollama
+// pulls hf.co/<repo>:<quantization> itself; Deck writes no model files, so without Ollama running here the buttons stay off.
+const hfBox = { query: $('pv-hfq'), go: $('pv-hfgo'), result: $('pv-hfres') };
+const recState = { loaded: false, loading: false, error: '', hardware: null, items: [] };
+// "repo:quant" -> { state: 'busy' | 'done' | 'error', percent, message }
+const pulls = new Map();
+const pullBoxes = new Set();
+let hfRun = 0;
+const ollamaOn = () => localState.pc.some((server) => server.kind === 'ollama' && server.running);
+const sizeLabel = (bytes) => `${new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 1 }).format(bytes / 1e9)} GB`;
+const pullKey = (repo, quant) => `${repo}:${quant}`;
+
+function hfError(reply) {
+  if (reply.error === 'timeout') return t('settings.local.hf.err.timeout');
+  if (reply.error === 'refused' || reply.error === 'dns') return t('settings.local.hf.err.offline');
+  if (reply.error === 'invalid') return t('settings.local.hf.err.invalid');
+  return reply.detail || t('settings.local.hf.err.failed');
+}
+
+function pullError(reply) {
+  if (reply.error === 'refused' || reply.error === 'timeout') return t('settings.local.dl.err.ollama');
+  if (reply.error === 'invalid') return t('settings.local.hf.err.invalid');
+  return reply.detail || t('settings.local.dl.err.failed');
+}
+
+// The download control of one row: the button; then progress with Cancel; then "Downloaded". An error shows under the row (`note`)
+// with the button as Retry. `source` gives the chosen quantization, and for a search result whether its file list failed (and how to
+// load it again) and the select that goes before the button.
+function pullBox(group, className, repo, source) {
+  const el = node('span', className);
+  const note = node('p', 'row__warn row__warn--bad');
+  const mark = icon('warn');
+  mark.classList.add('icon--sm');
+  const message = node('span');
+  note.append(mark, message);
+  const box = {
+    group, el, note,
+    render() {
+      const quant = source.quant();
+      const pull = quant ? pulls.get(pullKey(repo, quant)) : null;
+      const lead = source.lead ? [source.lead] : [];
+      note.hidden = pull?.state !== 'error';
+      message.textContent = pull?.message ?? '';
+      if (pull?.state === 'busy') {
+        const cancel = node('button', 'btn btn--xs btn--ghost', t('common.cancel'));
+        cancel.type = 'button';
+        cancel.onclick = () => {
+          cancel.disabled = true;
+          deck.localPullCancel(repo, quant);
+        };
+        const progress = pull.percent === null ? t('settings.local.dl.starting') : t('settings.local.dl.progress', { percent: pull.percent });
+        return el.replaceChildren(...lead, node('span', 'status', progress), cancel);
+      }
+      if (pull?.state === 'done') return el.replaceChildren(...lead, node('span', 'dot dot--ok', t('settings.local.dl.done')));
+      const failed = source.failed?.();
+      const button = node('button', 'btn btn--xs', failed || pull?.state === 'error' ? t('common.retry') : t('settings.local.dl.go'));
+      button.type = 'button';
+      button.disabled = failed ? false : !quant || !ollamaOn();
+      button.onclick = () => (failed ? source.retry() : startPull(repo, quant));
+      el.replaceChildren(...lead, button);
+    },
+  };
+  pullBoxes.add(box);
+  box.render();
+  return box;
+}
+
+function renderPulls() {
+  for (const box of pullBoxes) box.render();
+}
+
+function dropPullBoxes(group) {
+  for (const box of pullBoxes) if (box.group === group) pullBoxes.delete(box);
+}
+
+async function startPull(repo, quant) {
+  const key = pullKey(repo, quant);
+  if (pulls.get(key)?.state === 'busy') return;
+  pulls.set(key, { state: 'busy', percent: null });
+  renderPulls();
+  let reply;
+  try {
+    reply = await deck.localPull(repo, quant);
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  if (reply.ok) {
+    pulls.set(key, { state: 'done' });
+    loadLocalModels();
+  } else if (reply.error === 'stopped') {
+    pulls.delete(key);
+  } else {
+    pulls.set(key, { state: 'error', message: pullError(reply) });
+  }
+  renderPulls();
+}
+
+// Ollama reports each layer on its own; the model file is the big one, so only layers of 10 MB or more count.
+deck.onLocalPull((key, status, completed, total) => {
+  const pull = pulls.get(key);
+  if (pull?.state !== 'busy' || total < 1e7) return;
+  pull.percent = Math.max(pull.percent ?? 0, Math.min(100, Math.floor((completed * 100) / total)));
+  renderPulls();
+});
+
+function skeletonRows(widths) {
+  return widths.map((width) => {
+    const row = node('div', 'skrow');
+    const bar = node('span', 'sk');
+    bar.style.width = width;
+    row.append(bar);
+    return row;
+  });
+}
+
+function quantOption(file) {
+  const option = new Option('', file.quant);
+  option.append(node('span', '', file.quant), node('span', 'opt__meta', sizeLabel(file.size)));
+  return option;
+}
+
+// A result's quantization select, filled from the repository's file list; Q4_K_M is the default, the usual size and quality balance.
+async function fillQuants(row, run) {
+  const { select } = row;
+  const shown = node('button');
+  shown.type = 'button';
+  shown.append(node('selectedcontent'));
+  row.state = 'loading';
+  select.disabled = true;
+  select.replaceChildren(shown, new Option(t('settings.local.dl.files-loading'), ''));
+  renderPulls();
+  let reply;
+  try {
+    reply = await deck.localHfFiles(row.repo);
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  if (run !== hfRun) return;
+  if (reply.error || !reply.files.length) {
+    row.state = reply.error ? 'failed' : 'none';
+    select.replaceChildren(shown, new Option(t(reply.error ? 'settings.local.dl.files-failed' : 'settings.local.dl.files-none'), ''));
+    return renderPulls();
+  }
+  row.state = 'ready';
+  select.replaceChildren(shown, ...reply.files.map(quantOption));
+  select.value = ['Q4_K_M', 'Q4_K_S', 'Q4_K_XL', 'UD-Q4_K_XL'].find((quant) => reply.files.some((file) => file.quant === quant)) ?? reply.files[0].quant;
+  select.disabled = false;
+  renderPulls();
+}
+
+function hfRow(repo, run) {
+  const item = node('li');
+  const name = node('span', 'path', repo.id);
+  const compact = new Intl.NumberFormat(currentLanguage(), { notation: 'compact' }).format(repo.downloads);
+  name.dataset.tip = t('settings.local.hf.downloads', { count: compact });
+  const row = { repo: repo.id, state: 'loading', select: node('select') };
+  row.select.setAttribute('aria-label', t('settings.local.dl.quant', { repo: repo.id }));
+  row.select.onchange = renderPulls;
+  const box = pullBox('hf', 'found__end', repo.id, {
+    lead: row.select,
+    quant: () => (row.state === 'ready' ? row.select.value : ''),
+    failed: () => row.state === 'failed',
+    retry: () => fillQuants(row, hfRun),
+  });
+  item.append(name, box.el, box.note);
+  row.start = () => fillQuants(row, run);
+  return [item, row];
+}
+
+function clearHf() {
+  hfRun++;
+  dropPullBoxes('hf');
+  hfBox.result.replaceChildren();
+  hfBox.go.removeAttribute('aria-busy');
+  hfBox.go.disabled = !hfBox.query.value.trim();
+}
+
+async function searchHf() {
+  const query = hfBox.query.value.trim();
+  if (!query) return;
+  const run = ++hfRun;
+  dropPullBoxes('hf');
+  hfBox.go.disabled = true;
+  hfBox.go.setAttribute('aria-busy', 'true');
+  hfBox.result.replaceChildren(...skeletonRows(['14rem', '12rem']));
+  let reply;
+  try {
+    reply = await deck.localHfSearch(query);
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  if (run !== hfRun) return;
+  hfBox.go.removeAttribute('aria-busy');
+  hfBox.go.disabled = !hfBox.query.value.trim();
+  if (reply.error) {
+    const retry = node('button', 'btn btn--xs', t('common.retry'));
+    retry.type = 'button';
+    retry.onclick = searchHf;
+    return hfBox.result.replaceChildren(localWarn(t('settings.local.hf.error', { error: hfError(reply) }), true), retry);
+  }
+  if (!reply.repos.length) return hfBox.result.replaceChildren(localHint(t('settings.local.hf.empty', { query })));
+  const rows = reply.repos.map((repo) => hfRow(repo, run));
+  const list = node('ul', 'found found--hf');
+  list.append(...rows.map(([item]) => item));
+  hfBox.result.replaceChildren(list);
+  // Three file lists at a time: one request per repository.
+  const queue = rows.map(([, row]) => row);
+  Promise.all([0, 1, 2].map(async () => {
+    while (queue.length && run === hfRun) await queue.shift().start();
+  }));
+}
+hfBox.query.oninput = () => {
+  if (hfBox.query.value) hfBox.go.disabled = !hfBox.query.value.trim();
+  else clearHf();
+};
+hfBox.query.onkeydown = (event) => {
+  if (event.key === 'Enter' && !hfBox.go.disabled) hfBox.go.click();
+};
+hfBox.go.onclick = searchHf;
+hfBox.query.parentElement.querySelector('.search__clear').onclick = () => {
+  hfBox.query.value = '';
+  clearHf();
+  hfBox.query.focus();
+};
+
+// Recommended for this PC: the hardware Deck reads for the performance suggestion, and the short fixed list of small models that fit it.
+function recRow(item) {
+  const fit = node('span', `chip chip--${item.fit === 'gpu' ? 'ok' : 'warn'}`, t(`settings.local.rec.fit.${item.fit}`));
+  const sub = [node('span', '', t(`settings.local.rec.for.${item.note}`)), node('span', 'path', `~${sizeLabel(item.size)} · ${item.quant}`)];
+  const box = pullBox('rec', '', item.repo, { quant: () => item.quant });
+  return localRow(item.name, [fit], sub, [box.el], box.note);
+}
+
+function drawSpec() {
+  const spec = $('pv-spec');
+  const hardware = recState.hardware;
+  spec.hidden = !hardware;
+  if (!hardware) return;
+  const gibibytes = (bytes) => Math.round(bytes / 2 ** 30);
+  const parts = [hardware.gpu ? hardware.gpu : t('settings.local.hw.no-gpu')];
+  if (hardware.vram) parts.push(t('settings.local.hw.vram', { gb: gibibytes(hardware.vram) }));
+  if (hardware.ram) parts.push(t('settings.local.hw.ram', { gb: gibibytes(hardware.ram) }));
+  spec.replaceChildren(localDot('dot--ok', t('settings.local.hw.detected')), `  ${parts.join(' · ')}`);
+}
+
+function drawDownload() {
+  const state = recState.error ? 'error' : !recState.loaded ? 'loading' : recState.items.length ? 'normal' : 'empty';
+  dropPullBoxes('rec');
+  $('pv-rec').replaceChildren(...recState.items.map(recRow));
+  localSt(localGroup('pv-rec'), state);
+  $('pv-rec-error').textContent = recState.error;
+  drawSpec();
+  $('pv-need-ollama').hidden = ollamaOn() || (localState.loading && !localState.loaded);
+  renderPulls();
+}
+
+async function loadRecommended() {
+  if (recState.loading) return;
+  recState.loading = true;
+  recState.error = '';
+  drawDownload();
+  let reply;
+  try {
+    reply = await deck.localRecommended();
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  recState.loading = false;
+  if (reply.error) {
+    if (reply.detail) deck.debugLog('ui', `recommended models failed: ${reply.detail}`);
+    recState.error = t('settings.local.rec.error');
+  } else {
+    Object.assign(recState, { loaded: true, hardware: reply.hardware, items: reply.items });
+  }
+  drawDownload();
+}
+$('pv-rec-retry').onclick = loadRecommended;
 
 // The Deck AI features' selects offer each model of the servers that are on, after the Claude ones. A stored choice that no scan
 // has listed yet shows by its name until one does.

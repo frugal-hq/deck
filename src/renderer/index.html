@@ -801,6 +801,31 @@
           </div>
           <p id="pv-status" class="sort__status" role="status" hidden></p>
         </div>
+        <div class="group" data-group="local-download">
+          <h3 class="group__title" data-i18n="settings.local.download">Download models</h3>
+          <div class="group__rows">
+            <p class="spec" id="pv-spec" hidden></p>
+            <div class="area">
+              <label class="row__label" for="pv-hfq" data-i18n="settings.local.hf.label">Search Hugging Face</label>
+              <div class="area__foot pv-hfbar"><div class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="pv-hfq" type="search" placeholder="GGUF model, for example qwen3 coder" data-i18n-placeholder="settings.local.hf.placeholder" autocomplete="off" spellcheck="false" maxlength="100"><button class="search__clear" type="button" aria-label="Clear search" data-i18n-aria-label="settings.local.hf.clear"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-x"/></svg></button></div><button class="btn" type="button" id="pv-hfgo" disabled data-i18n="settings.local.hf.go">Search</button></div>
+              <p class="row__hint" data-i18n="settings.local.hf.hint">GGUF repositories only. Ollama downloads them as hf.co/user/repo:quantization.</p>
+              <div id="pv-hfres" role="status" aria-live="polite"></div>
+            </div>
+            <p class="row__label pv-sub" data-i18n="settings.local.rec.title">Recommended for this PC</p>
+            <div data-st="normal" id="pv-rec" hidden></div>
+            <div data-st="loading" role="status" aria-label="Reading this PC's hardware" data-i18n-aria-label="settings.local.rec.loading-aria">
+              <div class="skrow"><span class="sk" style="width:11rem"></span><span class="sk" style="width:16rem;height:0.75rem"></span></div>
+              <div class="skrow"><span class="sk" style="width:9rem"></span><span class="sk" style="width:14rem;height:0.75rem"></span></div>
+            </div>
+            <p class="row__hint pv-pad" data-st="empty" hidden data-i18n="settings.local.rec.empty">No model on the list fits this PC's memory. Search Hugging Face above for a smaller one.</p>
+            <div data-st="error" class="wstate" hidden>
+              <p class="row__warn row__warn--bad"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-warn"/></svg><span id="pv-rec-error"></span></p>
+              <button class="btn" type="button" id="pv-rec-retry" data-i18n="common.retry">Retry</button>
+            </div>
+            <p class="row__hint pv-pad" id="pv-need-ollama" hidden data-i18n="settings.local.dl.need-ollama">Install Ollama to download models.</p>
+            <p class="row__hint pv-pad" data-i18n="settings.local.rec.sizes">Sizes are approximate, from each model's page on Hugging Face.</p>
+          </div>
+        </div>
         </div>
         <div class="pv-panel" data-subp="use" hidden>
         <div id="settings-use-state" class="empty" hidden><p role="status"></p><button class="btn" type="button" hidden data-i18n="common.retry">Retry</button></div>

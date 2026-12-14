@@ -1481,6 +1481,15 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .skrow { display: grid; gap: var(--space-xs); padding-block: var(--space-sm); }
 .skrow + .skrow { border-block-start: var(--rule-hair) solid var(--color-rule); }
 .path { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+.pv-sub { padding-block: var(--space-sm) var(--space-2xs); }
+.pv-hfbar .search { flex: 1; min-width: 0; margin: 0; }
+.found__end { display: flex; align-items: center; gap: var(--space-xs); flex: none; }
+.found__end select { width: 7.5rem; }
+.found--hf li { flex-wrap: wrap; min-height: var(--size-row); }
+.found li > .row__warn { flex-basis: 100%; margin: 0; padding-block-end: var(--space-xs); }
+[data-group="local-download"] .chip { display: inline-flex; align-items: center; flex: none; height: var(--size-chip); padding-inline: 6px; border-radius: var(--radius-xs); background: color-mix(in oklab, var(--chip, var(--color-muted)) 18%, transparent); color: color-mix(in oklab, var(--chip, var(--color-muted)) 60%, var(--color-ink)); font-size: 0.6875rem; font-weight: 500; letter-spacing: 0.02em; white-space: nowrap; }
+[data-group="local-download"] .chip--ok { --chip: var(--color-ok); }
+[data-group="local-download"] .chip--warn { --chip: var(--color-warn); }
 .lockd { display: inline-flex; align-items: center; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); }
 .accts { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: var(--space-sm); }
 .acct { display: grid; align-content: start; gap: var(--space-xs); padding: var(--space-md); box-sizing: border-box; height: var(--size-account); overflow: hidden; border-radius: var(--radius-card); background: var(--color-paper-2); }

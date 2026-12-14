@@ -18,7 +18,7 @@
     }
   };
   const quietCalls = new Set(['chat:input', 'chat:resize', 'perf:suggest', 'ui:save', 'files:thumbnail', 'window:attention', 'debug:set', 'debug:lines', 'debug:clear', 'debug:reveal', 'recorder:state', 'account:set-key', 'higgsfield:set-key']);
-  const quietEvents = new Set(['chat:meters', 'debug:line', 'voice:progress', 'topics:progress', 'recorder:transcribe']);
+  const quietEvents = new Set(['chat:meters', 'debug:line', 'voice:progress', 'topics:progress', 'recorder:transcribe', 'local:pull']);
   // frugal: a call logs when it settles, so one that never returns leaves no line; log the start too if hangs need finding.
   const invoke = (channel, args) => {
     const call = window.__TAURI__.core.invoke(command(channel), args);
@@ -252,6 +252,12 @@
     localMachineRestore: (kind, addr, added) => invoke('local:machine-restore', { kind, addr, added }),
     localModels: (kind, addr) => invoke('local:models-list', { kind, addr }),
     localUseSet: (id, on) => invoke('local:use-set', { id, on }),
+    localHfSearch: (query) => invoke('local:hf-search', { query }),
+    localHfFiles: (repo) => invoke('local:hf-files', { repo }),
+    localRecommended: () => invoke('local:recommended'),
+    localPull: (repo, quant) => invoke('local:pull', { repo, quant }),
+    localPullCancel: (repo, quant) => invoke('local:pull-cancel', { repo, quant }),
+    onLocalPull: (callback) => on('local:pull', callback),
     organize: (id, organization) => send('sessions:organize', { id, organization }),
     setGroup: (id, name) => send('sessions:set-group', { id, name }),
     setWorkspace: (group, workspace) => send('sessions:set-workspace', { group, workspace }),
