@@ -9,14 +9,13 @@ import { terminalTrustPromptKey } from './trust.mjs';
 import { loginNotices } from './notices.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, afterLeftover, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
-import { infoIcons, initTooltips, tooltipPlacement } from './tips.mjs';
+import { initTooltips, tooltipPlacement } from './tips.mjs';
 import { createSummaries, lineCapacity, lineChars, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
 applyI18n();
-infoIcons();
 
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
@@ -1010,7 +1009,7 @@ $('limits-cancel').onclick = () => limitsDialog.close();
 limitsDialog.addEventListener('close', () => {
   const { account, opener, reopen } = limitsFor;
   if (reopen && !$('usage').matches(':popover-open')) $('usage').showPopover();
-  const panel = settingsDialog.open ? $('settings-accounts') : $('usage');
+  const panel = settingsDialog.open ? settingsDialog : $('usage');
   (opener.isConnected ? opener : panel.querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
 });
 
@@ -1083,7 +1082,7 @@ $('spend-remove').onclick = () => saveSpend(['off'], $('spend-remove'));
 $('spend-cancel').onclick = () => spendDialog.close();
 spendDialog.addEventListener('close', () => {
   const { account, opener } = spendFor;
-  (opener.isConnected ? opener : $('settings-accounts').querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
+  (opener.isConnected ? opener : settingsDialog.querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
 });
 
 // Model ids as [provider, names] pairs in the order the providers first appear.
@@ -1289,7 +1288,7 @@ $('models-form').onsubmit = async (event) => {
 };
 modelsDialog.addEventListener('close', () => {
   const { account, opener } = modelsFor;
-  (opener.isConnected ? opener : $('settings-accounts').querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
+  (opener.isConnected ? opener : settingsDialog.querySelector(`.account__more[data-account="${CSS.escape(account.id)}"]`))?.focus();
 });
 
 function useButton(account, label = t('account.use')) {
@@ -1462,6 +1461,8 @@ const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok'
 // Kinds of their own that are paid by API key with the provider fixed, and where each one's key comes from. frugal stores them as `api` accounts of that provider; Deck lists them under their own kind.
 const KEY_PAGES = { openrouter: 'https://openrouter.ai/settings/keys', deepseek: 'https://platform.deepseek.com/api_keys' };
 const keyKind = (kind) => kind === 'api' || Object.hasOwn(KEY_PAGES, kind);
+// Providers > API keys lists the accounts whose kind is a typed-in key; OpenRouter signs in through the browser and lists with Accounts.
+const keyListed = (account) => account.kind === 'api' || account.kind === 'deepseek';
 // frugal's order and training lists name every key account `api`; the account list knows its own kind.
 const listedKind = (entry) => accountState?.others.find((other) => other.id === entry.id)?.kind ?? entry.kind;
 const kindName = (kind) => ACCOUNT_KINDS.get(kind) ?? kind;
@@ -1492,12 +1493,23 @@ function drawAccounts() {
   const ordered = main ? [main, ...accounts.filter((account) => account !== main)] : accounts;
   const kinds = [...ACCOUNT_KINDS.keys()];
   const rank = (other) => (kinds.includes(other.kind) ? kinds.indexOf(other.kind) : kinds.length);
-  const rest = others.filter((other) => other.kind !== 'claude').sort((a, b) => rank(a) - rank(b));
+  const rest = others.filter((other) => other.kind !== 'claude' && !keyListed(other)).sort((a, b) => rank(a) - rank(b));
+  const keys = others.filter(keyListed).sort((a, b) => rank(a) - rank(b));
   // A failed listing marks nothing; the model picker's Retry asks again.
   if (!opencodeAsked && others.some((other) => other.kind === 'opencode')) listOpencodeModels().catch((error) => console.warn('opencode:models', error));
   $('settings-accounts-claude').replaceChildren(...ordered.map((account) => accountRow(account, true)));
   $('settings-accounts-other').replaceChildren(...rest.map((account) => accountRow(account, false)));
   $('settings-accounts-other-empty').hidden = rest.length > 0;
+  drawAccountStatus($('settings-keys-state'), '');
+  drawAccountStatus($('settings-use-state'), '');
+  $('settings-keys').replaceChildren(...keys.map((account) => accountRow(account, false)));
+  $('settings-keys-empty').hidden = keys.length > 0 || Boolean(accountsLoading || accountsError);
+  for (const [sub, total] of [['accounts', ordered.length + rest.length], ['keys', keys.length]]) {
+    const count = settingsTab('accounts', sub)?.querySelector('.n');
+    if (!count) continue;
+    count.textContent = total;
+    count.hidden = false;
+  }
   drawOrder();
   applySettingsFilter();
 }
@@ -1685,7 +1697,7 @@ function drawOrder() {
   const { list, error } = delegationOrder;
   const [shown] = delegateOrder();
   const mode = list?.[0]?.mode === 'custom' ? 'custom' : 'recommended';
-  drawState($('settings-order-state'), error || (!list ? t('common.loading') : shown.length ? '' : t('settings.accounts.order.empty')), Boolean(error));
+  drawState($('settings-order-state'), error || (!list ? t('common.loading') : shown.length ? '' : t('settings.accounts.other-empty')), Boolean(error));
   for (const radio of document.getElementsByName('order-mode')) {
     radio.checked = radio.value === mode;
     radio.disabled = Boolean(error) || !shown.length;
@@ -1770,6 +1782,8 @@ function drawTraining() {
   select.value = mode;
   select.disabled = busy || !state || (!candidates.length && mode === 'off');
   $('settings-training-warn').hidden = !state || mode === 'off';
+  $('settings-training-state').classList.toggle('row__warn', Boolean(error));
+  $('settings-training-state').classList.toggle('row__hint', !error);
   drawState($('settings-training-state'), error || (!state ? t('common.loading') : candidates.length ? '' : t('settings.accounts.training.empty')), Boolean(error));
   const list = $('settings-training-list');
   const allowed = new Set(state?.allowed ?? []);
@@ -2498,11 +2512,27 @@ for (const [item] of SUMMARY_ITEMS) {
   }
 }
 syncSummarySettings();
+const summaryPreview = document.querySelector('.sumx');
+// Each sample text swaps between its summary (set by i18n) and the original it stands for.
+function drawSummaryPreview() {
+  for (const row of summaryPreview.querySelectorAll('.sumx__row')) {
+    const original = summaryPreview.dataset.mode === 'orig' || row.classList.contains('is-orig');
+    for (const text of row.querySelectorAll('[data-o]')) {
+      text.dataset.s ??= text.textContent;
+      text.textContent = original ? text.dataset.o : text.dataset.s;
+    }
+  }
+}
+summaryPreview.addEventListener('change', (event) => {
+  summaryPreview.dataset.mode = event.target.value;
+  drawSummaryPreview();
+});
 $('summary-example-original').onclick = (event) => {
-  const open = event.target.getAttribute('aria-pressed') !== 'true';
+  const open = summaryPreview.querySelector('.sumx__row--fail').classList.toggle('is-orig');
   event.target.setAttribute('aria-pressed', open);
   event.target.textContent = t(open ? 'summary.show-summary' : 'summary.show-original');
-  $('summary-example-text').textContent = t(open ? 'summary.example.original' : 'summary.example.short');
+  event.target.dataset.tip = t(open ? 'summary.show-summary.tip' : 'summary.show-original.tip');
+  drawSummaryPreview();
 };
 
 function cardBlock(label, text) {
@@ -4662,6 +4692,11 @@ accountDialog.onclose = () => {
 $('account-cancel').onclick = () => accountDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
 $('account-add').onclick = addAccount;
 $('account-add-other').onclick = addAccount;
+// Add key… opens the same dialog on its API key form.
+$('key-add').onclick = () => {
+  addAccount();
+  if (accountDialog.open) pickAccountKind('api');
+};
 accountDetails.ontoggle = fitAccountTerminal;
 $('account-copy-output').onclick = (event) => {
   event.preventDefault();
@@ -5340,7 +5375,7 @@ for (const action of Object.keys(SHORTCUTS)) {
 $('settings-recorder-keys').setAttribute('aria-label', t('settings.shortcuts.change', { name: shortcutName('rec') }));
 $('settings-recorder-keys').onclick = () => {
   clearSettingsSearch();
-  showSettingsSection('shortcuts');
+  showSettingsSection('shortcuts', 'tools');
   shortcutRow('rec').querySelector('[data-edit]').focus();
 };
 $('shortcuts-reset-all').onclick = () => {
@@ -5809,7 +5844,7 @@ accountDialog.addEventListener('close', loadNotices);
 window.addEventListener('focus', () => { if (!document.hidden) loadNotices(); });
 loadNotices();
 
-for (const id of ['accounts-state', 'settings-accounts-state']) $(id).querySelector('button').onclick = () => loadAccounts(true);
+for (const id of ['accounts-state', 'settings-accounts-state', 'settings-keys-state', 'settings-use-state']) $(id).querySelector('button').onclick = () => loadAccounts(true);
 deck.onAccounts(setAccounts);
 loadAccounts();
 
@@ -7404,7 +7439,10 @@ $('ask-cancel').onclick = () => askDialog.close();
 askDialog.addEventListener('close', () => {
   if (askReturn && !$('usage').matches(':popover-open')) $('usage').showPopover();
 });
-$('usage-manage').onclick = () => openSettings('accounts');
+$('usage-manage').onclick = () => {
+  settingsSubs.accounts = 'accounts';
+  openSettings('accounts');
+};
 
 // A translated group label can share its spelling with a user-defined group.
 function setComboValue(input, value, label = value) {
@@ -7721,40 +7759,87 @@ for (const radio of viewRadios) {
 }
 const debugConsole = $('debug-console');
 const DEBUG_KEEP = 2000;
-// Settings and MCP servers share one layout: a nav of tabs and one section shown at a time.
-function showSection(dialog, name) {
-  const sections = [...(dialog === settingsDialog
-    ? dialog.querySelectorAll('.body > section[data-section]')
-    : dialog.querySelectorAll('.settings__section:not(.settings__section .settings__section)'))];
-  if (!sections.some((section) => section.dataset.section === name)) name = sections[0].dataset.section;
-  for (const tab of dialog.querySelectorAll('.nav .tab, .settings__tab')) {
-    if (tab.dataset.section === name) tab.setAttribute('aria-current', 'page');
+const settingsBody = settingsDialog.querySelector('.body');
+const settingsTabs = [...settingsDialog.querySelectorAll('.nav .tab')];
+const settingsSubs = {};
+let settingsSection = 'general';
+let settingsSpyHold = 0;
+const settingsPaged = (name) => name === 'accounts' || name === 'extensions';
+const settingsTab = (name, sub) => settingsTabs.find((tab) => tab.dataset.section === name && tab.dataset.sub === sub);
+const settingsLabel = (tab) => t((tab.querySelector('.tab__t') ?? tab).dataset.i18n);
+
+function expandSettingsTab(tab, expanded) {
+  if (!tab.hasAttribute('aria-controls')) return;
+  tab.setAttribute('aria-expanded', String(expanded));
+  $(tab.getAttribute('aria-controls')).hidden = !expanded;
+}
+
+function showSettingsNav(name, sub) {
+  const top = settingsTab(name);
+  for (const tab of settingsTabs) {
+    const active = tab.dataset.section === name && (!tab.dataset.sub || tab.dataset.sub === sub);
+    if (active) tab.setAttribute('aria-current', tab.dataset.sub ? 'location' : 'page');
+    else tab.removeAttribute('aria-current');
+    expandSettingsTab(tab, tab === top);
+  }
+  // Providers shows one subsection at a time.
+  if (name === 'accounts') for (const panel of settingsBody.querySelectorAll('section[data-section="accounts"] [data-subp]')) panel.hidden = panel.dataset.subp !== sub;
+  $('settings-head-icon').setAttribute('href', top.querySelector('use').getAttribute('href'));
+  const selected = settingsTab(name, sub);
+  $('settings-head-title').textContent = selected && settingsPaged(name)
+    ? `${settingsLabel(top)} › ${settingsLabel(selected)}` : settingsLabel(top);
+}
+
+settingsDialog.querySelector('.nav').onclick = (event) => {
+  const tab = event.target.closest('.tab');
+  if (!tab || tab.disabled) return;
+  const { section, sub } = tab.dataset;
+  settingsSearch.value = '';
+  searchedLoaded.clear();
+  clearSettingsFilter();
+  showSettingsSection(section, sub);
+};
+$('mcp-dialog').querySelector('.settings__nav').onclick = (event) => {
+  const tab = event.target.closest('.settings__tab');
+  if (tab) showMcpSection(tab.dataset.section);
+};
+
+const SETTINGS_MOVED = {
+  notifications: ['general', 'notifications'], appearance: ['general', 'appearance'], permissions: ['general', 'permissions'],
+  handoff: ['chats', 'handoff'], recorder: ['tools', 'rec'], voice: ['tools', 'dictation'], keys: ['shortcuts'],
+  providers: ['accounts'], plugins: ['extensions', 'plugins'], mcp: ['extensions', 'mcp'],
+  privacy: ['system', 'privacy'], performance: ['system', 'performance'], updates: ['system', 'updates'], activity: ['debug', 'activity'],
+};
+
+function jumpToSettingsSub(name, sub) {
+  const panel = settingsBody.querySelector(`section[data-section="${name}"] [data-subp="${sub}"]`);
+  if (!panel) return;
+  settingsSpyHold = Date.now();
+  panel.scrollIntoView({ block: 'start' });
+  for (const flash of settingsBody.querySelectorAll('.is-flash')) flash.classList.remove('is-flash');
+  void panel.offsetWidth;
+  panel.classList.add('is-flash');
+}
+
+settingsBody.addEventListener('animationend', ({ target, animationName }) => {
+  if (animationName === 'pv-flash') target.classList.remove('is-flash');
+});
+settingsBody.addEventListener('scroll', () => {
+  const name = settingsSection;
+  if (settingsPaged(name) || settingsSearch.value.trim() || Date.now() - settingsSpyHold < 200) return;
+  const panels = [...settingsBody.querySelectorAll(`section[data-section="${name}"] [data-subp]`)];
+  const top = settingsBody.getBoundingClientRect().top + 32;
+  let panel = panels[0];
+  for (const candidate of panels) if (candidate.getBoundingClientRect().top <= top) panel = candidate;
+  if (settingsBody.scrollTop > 0 && settingsBody.scrollTop + settingsBody.clientHeight >= settingsBody.scrollHeight - 2) panel = panels.at(-1);
+  if (!panel) return;
+  settingsSubs[name] = panel.dataset.subp;
+  for (const tab of settingsTabs.filter((each) => each.dataset.section === name && each.dataset.sub)) {
+    if (tab.dataset.sub === panel.dataset.subp) tab.setAttribute('aria-current', 'location');
     else tab.removeAttribute('aria-current');
   }
-  for (const section of sections) section.hidden = section.dataset.section !== name;
-  if (dialog === settingsDialog) {
-    $('settings-head-title').textContent = t(dialog.querySelector('.tab[aria-current]').dataset.i18n);
-    dialog.querySelector('.body').scrollTop = 0;
-    syncAccountClock();
-  }
-  return name;
-}
-for (const dialog of document.querySelectorAll('dialog.settings')) {
-  dialog.querySelector('.nav, .settings__nav').onclick = (event) => {
-    const tab = event.target.closest('.tab, .settings__tab');
-    if (!tab) return;
-    if (dialog.id === 'settings-dialog') {
-      settingsSearch.value = '';
-      searchedLoaded.clear();
-      clearSettingsFilter();
-      showSettingsSection(tab.dataset.section);
-    }
-    else if (dialog.id === 'mcp-dialog') showMcpSection(tab.dataset.section);
-    else showSection(dialog, tab.dataset.section);
-  };
-}
-// Tabs merged into one section each; also maps tabs saved before the merge.
-const SETTINGS_MOVED = { mcp: 'extensions', plugins: 'extensions', voice: 'tools', appearance: 'general', permissions: 'general', handoff: 'chats', recorder: 'tools', privacy: 'system', performance: 'system', updates: 'system', activity: 'debug' };
+});
+
 function loadSection(name) {
   if (name === 'accounts' && settingsDialog.open) {
     loadAccounts(true);
@@ -7769,10 +7854,21 @@ function loadSection(name) {
   }
   if (name === 'system' && !perfTimer && !perfWrite) loadPerf();
 }
-function showSettingsSection(name) {
+function showSettingsSection(name, sub) {
   stopRecording();
-  name = showSection(settingsDialog, SETTINGS_MOVED[name] ?? name);
+  if (Object.hasOwn(SETTINGS_MOVED, name)) [name, sub] = SETTINGS_MOVED[name];
+  if (!settingsTab(name)) name = 'general';
+  const jump = sub;
+  sub ??= settingsSubs[name] ?? settingsTabs.find((tab) => tab.dataset.section === name && tab.dataset.sub)?.dataset.sub;
+  settingsSection = name;
+  settingsSubs[name] = sub;
+  showSettingsNav(name, sub);
+  for (const section of settingsBody.querySelectorAll(':scope > section[data-section]')) section.hidden = section.dataset.section !== name;
+  settingsSpyHold = Date.now();
+  settingsBody.scrollTop = 0;
+  syncAccountClock();
   loadSection(name);
+  if (jump && settingsDialog.open) jumpToSettingsSub(name, sub);
   localStorage.setItem('settingsSection', name);
   return name;
 }
@@ -7791,8 +7887,8 @@ function applySettingsFilter() {
   let any = false;
   for (const section of settingsDialog.querySelectorAll('.body > section[data-section]')) {
     const name = section.dataset.section;
-    const tab = settingsDialog.querySelector(`.tab[data-section="${name}"]`);
-    const whole = [...tab.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.toLowerCase().includes(query));
+    if (name === 'accounts') for (const panel of section.querySelectorAll('[data-subp]')) panel.hidden = false;
+    const whole = settingsTabs.some((tab) => tab.dataset.section === name && !tab.disabled && settingsLabel(tab).toLowerCase().includes(query));
     let shown = whole;
     for (const item of section.querySelectorAll(SETTINGS_ITEMS)) {
       const hit = whole || matches(item);
@@ -7840,7 +7936,7 @@ $('settings-search-clear').onclick = () => {
 };
 // Extensions and Delegate tasks load when their section shows in the open dialog.
 function loadSettingsPanel(name) {
-  if (name === 'extensions') loadExtensions();
+  if (name === 'extensions') loadExtensions(settingsSubs.extensions);
   if (name === 'debug') openTasks();
 }
 
@@ -8112,7 +8208,7 @@ function updateExternalCount() {
 }
 
 async function openSettings(section = localStorage.getItem('settingsSection')) {
-  const group = section;
+  const sub = Object.hasOwn(SETTINGS_MOVED, section) ? SETTINGS_MOVED[section][1] : undefined;
   settingsSearch.value = '';
   searchedLoaded.clear();
   clearSettingsFilter();
@@ -8162,7 +8258,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
       loadTraining();
     }
     loadSettingsPanel(section);
-    settingsDialog.querySelector(`[data-group="${group}"]`)?.scrollIntoView();
+    if (sub) jumpToSettingsSub(section, sub);
   }
   debugConsole.scrollTop = debugConsole.scrollHeight;
   loadActivity();
@@ -8726,11 +8822,12 @@ function mcpRow(row) {
   if (row.access) {
     const state = access = accessState(row);
     mcpAccess.set(row.name, state);
-    state.select = accessSelect(state, t('mcp.access.title', { name }));
+    const label = t('mcp.access.title', { name });
+    state.select = mcpScope.global ? mcpSegment(state, input, label) : accessSelect(state, label);
     state.button = state.select;
     controls.append(state.select);
     // The delegate kinds and the move to the Deck have no room in the row; this opens them.
-    if (state.kinds || row.import || row.everywhere) {
+    if (mcpScope.global || state.kinds || row.import || row.everywhere) {
       const more = node('button', 'btn btn--icon btn--ghost');
       more.type = 'button';
       more.setAttribute('aria-haspopup', 'dialog');
@@ -8752,6 +8849,15 @@ function mcpRow(row) {
     controls.append(locked);
   }
   controls.append(input);
+  if (mcpScope.global && !frugal && row.name.startsWith('plugin:')) {
+    const button = node('button', 'btn btn--ghost', t('mcp.plugin.view'));
+    button.type = 'button';
+    button.onclick = () => {
+      pluginJump = row.source;
+      openExtensions('plugins');
+    };
+    controls.append(button);
+  }
   if (row.removable) {
     const button = node('button', 'btn btn--icon btn--ghost');
     button.type = 'button';
@@ -8765,7 +8871,10 @@ function mcpRow(row) {
   }
   // An off server waits: its access is disabled, and a Deck server says Off and hides Sign in. A toggle or a reverted save ('input') syncs it.
   const sync = () => {
-    if (access) access.select.disabled = !input.checked;
+    if (access) {
+      if (mcpScope.global) drawAccessButton(access);
+      else access.select.disabled = !input.checked;
+    }
     if (!row.deck) return;
     if (signIn) signIn.hidden = !input.checked;
     if (!status) return;
@@ -8818,8 +8927,58 @@ function accessSelect(state, label) {
   return select;
 }
 
+function extensionSegment(name, label, choices, selected) {
+  const group = node('div', 'seg seg--on');
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', label);
+  for (const [value, key] of choices) {
+    const choice = node('label');
+    choice.dataset.s = value === 'checked' ? 'on' : value;
+    const radio = node('input');
+    radio.type = 'radio';
+    radio.name = name;
+    radio.value = value;
+    radio.checked = value === selected;
+    choice.append(radio, t(key));
+    group.append(choice);
+  }
+  return group;
+}
+
+const EXT_ACTIVE = ['on', 'plugins.state.on'];
+const EXT_OFF = ['off', 'settings.voice.input.off'];
+
+function mcpSegment(state, enabled, label) {
+  const group = extensionSegment(`mcp-mode-${state.row.name}`, label,
+    [['checked', EXT_ACTIVE[1]], ['delegates', 'mcp.access.delegates.label'], EXT_OFF]);
+  enabled.hidden = true;
+  group.onchange = ({ target }) => {
+    const previous = { mode: state.mode, checked: enabled.checked };
+    const next = { mode: target.value === 'off' ? state.mode : target.value, checked: target.value !== 'off' };
+    state.mode = next.mode;
+    enabled.checked = next.checked;
+    enabled.dispatchEvent(new Event('input'));
+    saveMcp('mcp-error', () => {
+      if (state.mode !== next.mode || enabled.checked !== next.checked) return;
+      state.mode = previous.mode;
+      enabled.checked = previous.checked;
+      enabled.dispatchEvent(new Event('input'));
+    });
+  };
+  state.enabled = enabled;
+  return group;
+}
+
 function drawAccessButton(state) {
-  state.select.value = state.mode;
+  if (!state.enabled) {
+    state.select.value = state.mode;
+    return;
+  }
+  const mode = state.mode === 'delegates' ? 'delegates' : 'checked';
+  const value = state.enabled.checked ? mode : 'off';
+  state.select.querySelector(`[value="${value}"]`).checked = true;
+  // Auto remains editable from the access dialog and is shown on the selected option.
+  state.select.querySelector('[value="checked"]').parentElement.lastChild.textContent = t(state.mode === 'auto' ? 'mcp.access.auto.label' : 'plugins.state.on');
 }
 
 function openAccess(state) {
@@ -8997,15 +9156,23 @@ function removedRow(entry) {
   const restore = node('button', 'btn', t('common.restore'));
   restore.type = 'button';
   restore.dataset.tip = t('mcp.removed.hint');
-  const forget = node('button', 'btn btn--ghost', t('common.delete'));
+  const forget = node('button', 'btn btn--icon btn--ghost');
   forget.type = 'button';
-  forget.setAttribute('aria-label', t('mcp.delete.title', { name: entry.name }));
+  forget.append(icon('trash'));
+  forget.dataset.i18nTip = 'mcp.delete.permanent';
+  forget.dataset.tip = t(forget.dataset.i18nTip);
+  forget.setAttribute('aria-label', t('extensions.action', { action: forget.dataset.tip, name: entry.name }));
   // The listing kept for the next visit drops the entry too.
   const gone = (restored) => {
     mcpCache.clear();
-    if (mcpShown?.removed) mcpShown.removed = mcpShown.removed.filter((each) => each !== entry);
+    if (mcpShown?.removed) mcpShown.removed = mcpShown.removed.filter(({ owner, place, name }) => owner !== entry.owner || place !== entry.place || name !== entry.name);
     if (mcpShown && !restored) mcpRemember(mcpScope, mcpShown);
     row.remove();
+    const count = $('mcp-removed').children.length;
+    mcpEmpty.removed = !count;
+    $('mcp-tab-removed').hidden = !count;
+    $('mcp-tab-removed').querySelector('.settings__count').textContent = count;
+    showMcpSection(mcpPanel);
   };
   restore.onclick = async () => {
     restore.disabled = forget.disabled = true;
@@ -9020,7 +9187,7 @@ function removedRow(entry) {
     refreshMcp();
   };
   forget.onclick = async () => {
-    if (!await askConfirm(t('mcp.delete.title', { name: entry.name }), t('mcp.delete.text'), t('mcp.delete.action'), true)) return;
+    if (!await askConfirm(t('mcp.delete.title', { name: entry.name }), t('mcp.delete.text'), t('mcp.delete.permanent'), true)) return;
     restore.disabled = forget.disabled = true;
     const result = await deck.mcpDelete(entry.owner, entry.place, entry.name).catch((error) => ({ error: String(error) }));
     if (result?.error) {
@@ -9091,11 +9258,16 @@ function drawMcp(result) {
   const listed = new Set([...rows.map((row) => row.name), ...deckServers.map(([name]) => name), ...moved]);
   const gone = new Set((result.removed ?? []).map((entry) => entry.name));
   for (const name of new Set([...global, ...on, ...off])) if (!listed.has(name) && !gone.has(name)) rows.push({ name, status: t('mcp.status.not-listed'), checked: checked(name), connected: true, access: !name.startsWith('plugin:frugal:') });
-  const frugal = (row) => row.name.startsWith('plugin:frugal:');
-  // Grouped as the preview does: Frugal's own, each account's, then the Deck's, which reach every account.
+  const fromPlugin = (row) => row.name.startsWith('plugin:');
+  if (mcpScope.global) {
+    const count = settingsTab('extensions', 'mcp').querySelector('.n');
+    count.textContent = rows.length + deckServers.length;
+    count.hidden = false;
+  }
+  // Plugin servers, account servers, then Deck servers available to every account.
   // One waiting for a sign-in stays in its account's group with its Sign in button; only failures go to Not connected.
   const owners = new Map();
-  for (const row of rows.filter((each) => (each.connected || each.auth) && !frugal(each))) {
+  for (const row of rows.filter((each) => (each.connected || each.auth) && !fromPlugin(each))) {
     const owner = row.accounts?.[0] ?? '';
     row.note = [row.source, row.accounts?.length > 1 ? t('mcp.also-in', { accounts: row.accounts.slice(1).join(', ') }) : ''].filter(Boolean).join(' · ');
     owners.set(owner, [...(owners.get(owner) ?? []), row]);
@@ -9103,12 +9275,12 @@ function drawMcp(result) {
   const deckGroup = mcpGroup(t('mcp.group.deck'), deckServers.map(([name, config]) => deckRow(name, config, checked(name), (result.signedIn ?? []).includes(name), (result.needsAuth ?? []).includes(name))), t('mcp.deck-servers.none'));
   deckGroup.id = 'mcp-deck';
   list.replaceChildren(
-    ...(rows.some(frugal) ? [mcpGroup(t('mcp.frugal.title'), rows.filter(frugal))] : []),
+    ...(rows.some(fromPlugin) ? [mcpGroup(t('mcp.group.plugins'), rows.filter(fromPlugin))] : []),
     ...[...owners].map(([owner, group]) => mcpGroup(owner ? t('mcp.group.account', { name: owner }) : t('mcp.account-servers.title'), group)),
     deckGroup,
   );
   // Not connected and Removed are their own tabs; the folder dialog shows its tab only when it holds something.
-  const failing = rows.filter((row) => !row.connected && !row.auth && !frugal(row));
+  const failing = rows.filter((row) => !row.connected && !row.auth && !fromPlugin(row));
   const removed = result.removed ?? [];
   const fill = (id, entries, empty) => $(id).replaceChildren(...(entries.length ? entries : [node('p', 'mcp__empty', empty)]));
   fill('mcp-failing', failing.map(mcpRow), t('mcp.failing.empty'));
@@ -9144,31 +9316,19 @@ function drawMcpSuggestions(servers) {
 // Global servers show in Settings > Extensions, the panels stacked as groups; a folder borrows the same panels in its own dialog, one at a time.
 const mcpBody = $('mcp-body');
 const mcpFooter = $('mcp-dialog').querySelector('.settings__footer');
-const mcpAddPanel = mcpBody.querySelector('[data-panel="add"]');
 const mcpOpen = () => (mcpScope?.global ? settingsDialog : $('mcp-dialog')).open;
 let mcpPanel = 'servers';
 const mcpEmpty = { failing: true, removed: true };
-// In Settings, Add opens its own dialog and the empty groups stay hidden.
+// Settings shows the server groups and add form together.
 function showMcpSection(name) {
   const global = Boolean(mcpScope?.global);
-  mcpPanel = global ? (name === 'add' ? name : 'servers') : mcpEmpty[name] ? 'servers' : name;
+  mcpPanel = global || mcpEmpty[name] ? 'servers' : name;
   for (const panel of mcpBody.children) panel.hidden = global ? Boolean(mcpEmpty[panel.dataset.panel]) : panel.dataset.panel !== mcpPanel;
-  if (global && (mcpPanel === 'add') !== $('mcp-add-dialog').open) {
-    if (mcpPanel === 'add') $('mcp-add-dialog').showModal();
-    else $('mcp-add-dialog').close();
-  }
   for (const tab of $('mcp-dialog').querySelectorAll('.settings__tab')) {
     if (tab.dataset.section === mcpPanel) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
 }
-$('mcp-add-open').onclick = () => {
-  showMcpSection('add');
-  $('mcp-new-name').focus();
-};
-$('mcp-add-close').onclick = () => $('mcp-add-dialog').close();
-$('mcp-add-dialog').onclose = () => { if (mcpScope?.global && mcpPanel === 'add') mcpPanel = 'servers'; };
-
 async function openMcpDialog(scope) {
   await mcpSaving; // Queued saves read the rows shown now.
   mcpScope = scope;
@@ -9176,10 +9336,6 @@ async function openMcpDialog(scope) {
 
   $('mcp-folder').textContent = $('mcp-folder').dataset.tip = scope.global ? t('mcp.scope.all') : scope.workspace ?? groupLabel(scope.group) ?? scope.folder;
   (scope.global ? $('settings-mcp') : $('mcp-dialog').querySelector('.settings__pane')).append(mcpBody, mcpFooter);
-  if (scope.global) {
-    $('mcp-add-slot').append(mcpAddPanel);
-    mcpAddPanel.hidden = false;
-  } else mcpBody.append(mcpAddPanel);
   mcpAccess.clear();
   showMcpSection('servers');
   const signIn = t('mcp.scope.sign-in');
@@ -9320,7 +9476,7 @@ $('mcp-new-add').onclick = async () => {
   const server = { name: $('mcp-new-name').value.trim(), transport: $('mcp-new-transport').value, target: $('mcp-new-target').value.trim() };
   const result = await deck.mcpAdd(server).catch((error) => ({ error: String(error) }));
   if (mcpScope !== scope) return;
-  if (result?.error) return showStatus($('mcp-add-dialog').open ? 'mcp-add-status' : 'mcp-error', result.error, true);
+  if (result?.error) return showStatus(scope.global ? 'mcp-add-status' : 'mcp-error', result.error, true);
   $('mcp-error').hidden = false;
   mcpCache.clear();
   showMcpForm({ name: '', transport: 'http', target: '' }, false);
@@ -9393,12 +9549,15 @@ async function writeMcp() {
 }
 let pluginsShown = null;
 let pluginSuggestion = null;
+let pluginJump = null;
 let pluginsVisit = 0;
 
 function drawPlugins(result, states = result.states) {
   pluginsShown = result;
   // Frugal comes first and cannot be turned off; the rest take Active, Auto or Off.
   const shown = [...(result.frugal ? [{ ...result.frugal, locked: true }] : []), ...result.plugins];
+  settingsTab('extensions', 'plugins').querySelector('.n').textContent = shown.length;
+  settingsTab('extensions', 'plugins').querySelector('.n').hidden = false;
   $('plugins-list').replaceChildren(...shown.map((plugin, index) => {
     const row = node('div', 'ent ent--plain');
     const info = node('div', 'ent__text');
@@ -9421,25 +9580,20 @@ function drawPlugins(result, states = result.states) {
       return row;
     }
     row.dataset.plugin = plugin.id;
-    const group = node('div', 'seg seg--on');
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-label', plugin.id);
     const state = states?.[plugin.id] ?? 'on';
-    for (const [value, text] of [['on', t('plugins.state.on')], ['auto', t('mcp.access.auto.label')], ['off', t('settings.voice.input.off')]]) {
-      const choice = node('label');
-      choice.dataset.s = value;
-      const input = document.createElement('input');
-      input.type = 'radio';
-      input.name = `plugin-${index}`;
-      input.value = value;
-      input.checked = value === state;
-      choice.append(input, text);
-      group.append(choice);
+    const group = extensionSegment(`plugin-${index}`, plugin.id, [EXT_ACTIVE, ['auto', 'mcp.access.auto.label'], EXT_OFF], state);
+    if (plugin.id.split('@')[0] === pluginJump) {
+      requestAnimationFrame(() => {
+        if (!row.getClientRects().length) return;
+        row.scrollIntoView({ block: 'nearest' });
+        group.querySelector('input:checked')?.focus({ preventScroll: true });
+      });
     }
     row.dataset.state = state;
     controls.append(group);
     return row;
   }));
+  pluginJump = null;
   if (!shown.length) $('plugins-list').append(emptyState(t('plugins.installed.empty')));
 }
 
@@ -9722,7 +9876,13 @@ for (const prefix of ['mcp', 'plugins']) {
           if (!suggestion || input.disabled) continue;
           const checked = input.checked;
           input.checked = suggestion.state !== 'off';
-          undo.push(() => { if (input.checked !== checked) input.checked = checked; });
+          const applied = input.checked;
+          input.dispatchEvent(new Event('input'));
+          undo.push(() => {
+            if (input.checked !== applied) return;
+            input.checked = checked;
+            input.dispatchEvent(new Event('input'));
+          });
           input.closest('.ent').dataset.tip = suggestion.why;
           const state = mcpAccess.get(input.dataset.name);
           if (!state) continue;
@@ -10028,14 +10188,13 @@ $('chat-manage').onclick = () => {
   openExtensions(kind, place.group ? { type: 'group', name: place.group, folder: chat.cwd } : place.space ? { type: 'workspace', name: place.space, folder: chat.cwd } : { type: 'all' });
 };
 // Settings > Extensions: MCP servers or plugins for All chats, or what one workspace or group changes on top of them.
-let extKind = 'mcp';
+let extKind = 'plugins';
 // { type: 'all' }, or { type: 'workspace' | 'group', name, folder }: MCP lists run in the folder of one of its chats.
 let extScope = { type: 'all' };
 let extData = null;
 let extVisit = 0;
 // Saves queue on one promise, so quick changes land in order.
 let extSaving = Promise.resolve();
-const extKindRadios = [...document.querySelectorAll('[name="ext-kind"]')];
 const extSelect = $('ext-scope');
 const extPicker = $('ext-picker');
 const extAdd = $('ext-add');
@@ -10065,24 +10224,27 @@ function drawExtScopes() {
   extSelect.value = extKey(extScope);
 }
 
-function loadExtensions() {
+function loadExtensions(kind) {
+  extKind = kind ?? extKind;
   drawExtScopes();
   drawExtensions();
 }
 
 // The sidebar menus open a workspace or group here; the toolbar opens its segment.
 async function openExtensions(kind = extKind, scope = { type: 'all' }) {
-  extKind = kind;
+  settingsSubs.extensions = kind;
   extScope = scope;
   await openSettings('extensions');
 }
 
 function drawExtensions() {
   const global = extScope.type === 'all';
-  for (const radio of extKindRadios) radio.checked = radio.value === extKind;
-  $('ext-mcp').hidden = !global || extKind !== 'mcp';
-  $('ext-plugins').hidden = !global || extKind !== 'plugins';
-  $('ext-scoped').hidden = global;
+  $('ext-scope').closest('section').dataset.scope = extScope.type;
+  $('ext-mcp').hidden = $('ext-mcp-guide').hidden = extKind !== 'mcp';
+  $('ext-plugins').hidden = $('ext-plugins-guide').hidden = extKind !== 'plugins';
+  const scoped = $('ext-scoped');
+  scoped.dataset.kind = extKind;
+  $(`ext-${extKind}`).append(scoped);
   $('ext-inherited').open = $('ext-chains-details').open = false;
   closeExtPicker();
   extVisit++;
@@ -10095,7 +10257,6 @@ function drawExtensions() {
   else openPlugins();
 }
 
-for (const radio of extKindRadios) radio.onchange = () => { extKind = radio.value; drawExtensions(); };
 extSelect.onchange = () => {
   extScope = extScopes().find((scope) => extKey(scope) === extSelect.value) ?? { type: 'all' };
   drawExtensions();
@@ -10157,6 +10318,8 @@ function extState(content) {
 async function loadScoped() {
   const visit = extVisit;
   const scope = extScope;
+  await extSaving;
+  if (visit !== extVisit) return;
   const show = (data) => {
     if (visit !== extVisit) return;
     extData = data;
@@ -10171,21 +10334,20 @@ async function loadScoped() {
     if (cached) show(extMcpData(scope, cached));
     const result = await fetchMcp(param, 30_000);
     if (result?.error) throw new Error(result.error);
-    if (!cached || JSON.stringify(result) !== JSON.stringify(cached)) show(extMcpData(scope, result));
+    if (!extData?.pending && (!cached || JSON.stringify(result) !== JSON.stringify(cached))) show(extMcpData(scope, result));
   } catch (error) {
     if (visit === extVisit && !extData) extState(emptyState(String(error?.message ?? error), () => { extState(emptyState(t('common.loading'))); loadScoped(); }));
     else if (visit === extVisit) showStatus('ext-status', String(error?.message ?? error), true);
   }
 }
 
-function extEntity(item, badge, sub, ...controls) {
+function extEntity(item, sub, ...controls) {
   const row = node('div', 'ent ent--plain');
   const text = node('div', 'ent__text');
   const title = node('span', 'ent__name');
   const label = node('span', '', item.name);
   if (item.full !== item.name) label.dataset.tip = item.full;
   title.append(label);
-  if (badge) title.append(badge);
   text.append(title);
   if (sub) text.append(node('span', 'ent__sub', sub));
   const ctl = node('div', 'ent__ctl');
@@ -10194,29 +10356,41 @@ function extEntity(item, badge, sub, ...controls) {
   return row;
 }
 
-function extAction(act, key, item, run, disabled = false) {
-  const button = node('button', 'btn btn--ghost inline', t(key));
+function extAction(act, key, item, run) {
+  const button = node('button', 'btn btn--ghost btn--xs', t(key));
   button.type = 'button';
   button.setAttribute('aria-label', t('extensions.action', { action: t(key), name: item.name }));
   button.dataset.act = act;
   button.dataset.id = item.id;
-  button.disabled = disabled;
   button.onclick = run;
   return button;
 }
 
-const extButton = (act, id) => document.querySelector(`#ext-scoped [data-act="${act}"][data-id="${CSS.escape(id)}"]`);
+const extButton = (act, id) => $('ext-scoped').querySelector(`[data-act="${act}"][data-id="${CSS.escape(id)}"]`);
+const extMode = (id) => extButton('mode', id)?.querySelector('input:checked');
 
-// A change shows at once and saves in turn; a failed save puts the lists back.
+function setExtRule({ on, off }, id, value) {
+  on.delete(id);
+  off.delete(id);
+  if (value === 'on') on.add(id);
+  if (value === 'off') off.add(id);
+}
+
+// Apply changes immediately and serialize writes for both scoped catalogs.
 function extChange(mutate, focus) {
   const data = extData;
-  const before = [new Set(data.on), new Set(data.off)];
+  data.saved ??= [new Set(data.on), new Set(data.off)];
   mutate(data);
+  const next = [new Set(data.on), new Set(data.off)];
+  data.pending = next;
   drawScoped();
   focus?.()?.focus();
-  extSaving = extSaving.then(() => data.save(data.on, data.off)).then(() => showStatus('ext-status', t('common.saved')), (error) => {
-    if (extData === data) {
-      [data.on, data.off] = before;
+  extSaving = extSaving.then(() => data.save(...next)).then(() => {
+    data.saved = next;
+    showStatus('ext-status', t('common.saved'));
+  }, (error) => {
+    if (extData === data && data.pending === next) {
+      [data.on, data.off] = data.saved.map((values) => new Set(values));
       drawScoped();
     }
     showStatus('ext-status', String(error?.message ?? error), true);
@@ -10226,24 +10400,34 @@ function extChange(mutate, focus) {
 function drawScoped() {
   const { items, on, off, scope } = extData;
   const level = scope.type;
+  const changed = (id) => on.has(id) || off.has(id);
   $('ext-state').hidden = true;
   for (const id of extGroups) $(id).hidden = false;
-  const inherited = items.filter((item) => item.parentOn);
+  const inherited = items.filter((item) => item.parentOn && !changed(item.id));
   $('ext-inherit-summary').textContent = t('extensions.inherits', { count: inherited.length });
   $('ext-inherited-list').replaceChildren(...(inherited.length
-    ? inherited.map((item) => extEntity(item, null, '', extAction('change', 'extensions.change', item, () => extChange((data) => data.off.add(item.id), () => extButton('reset', item.id)), off.has(item.id))))
+    ? inherited.map((item) => extEntity(item, item.hint, extAction('change', 'extensions.change', item,
+      () => extChange((data) => setExtRule(data, item.id, 'on'), () => extMode(item.id)))))
     : [node('p', 'pop-state', t('extensions.inherited.empty'))]));
-  const changes = items.filter((item) => (item.parentOn ? off : on).has(item.id));
+  const changes = items.filter((item) => changed(item.id));
   $('ext-changes-title').textContent = t(`extensions.changes.${level}`);
   $('ext-overrides').hidden = !changes.length;
   $('ext-overrides-empty').hidden = changes.length > 0;
   $('ext-overrides-empty').querySelector('strong').textContent = t(`extensions.empty.${level}`);
-  $('ext-overrides').replaceChildren(...changes.map((item) => extEntity(item,
-    node('span', item.parentOn ? 'badge badge--muted' : 'badge', t(item.parentOn ? 'extensions.badge.off' : 'extensions.badge.added')),
-    item.hint,
-    extAction('reset', 'extensions.reset', item, () => extChange(
-      (data) => { data.on.delete(item.id); data.off.delete(item.id); },
-      () => ($('ext-inherited').open ? extButton('change', item.id) : null) ?? extAdd)))));
+  $('ext-overrides').replaceChildren(...changes.map((item) => {
+    const group = extensionSegment(`ext-mode-${item.id}`, item.name, [EXT_ACTIVE, EXT_OFF], off.has(item.id) ? 'off' : 'on');
+    group.dataset.act = 'mode';
+    group.dataset.id = item.id;
+    group.onchange = ({ target }) => extChange((data) => setExtRule(data, item.id, target.value), () => extMode(item.id));
+    const reset = extAction('reset', 'extensions.reset', item, () => extChange(
+      (data) => setExtRule(data, item.id),
+      () => ($('ext-inherited').open ? extButton('change', item.id) : null) ?? extAdd));
+    reset.className = 'btn btn--icon btn--ghost';
+    reset.dataset.i18nTip = 'extensions.reset';
+    reset.dataset.tip = t(reset.dataset.i18nTip);
+    reset.replaceChildren(icon('undo'));
+    return extEntity(item, item.hint, group, reset);
+  }));
   drawExtChains(extChatRules());
   if (extPicker.matches(':popover-open')) drawExtPicker();
 }
@@ -10286,7 +10470,7 @@ function drawExtChains(chains) {
   $('ext-chains-summary').textContent = chains.length ? tp('extensions.chats', chains.length) : t('extensions.chats-none');
   const label = (id) => (extKind === 'plugins' ? id.split('@')[0] : mcpLabel(id));
   $('ext-chains-list').replaceChildren(...(chains.length
-    ? chains.map((chain) => extEntity({ id: chain.root, name: chain.name, full: chain.name }, null,
+    ? chains.map((chain) => extEntity({ id: chain.root, name: chain.name, full: chain.name },
       tp('extensions.chain.meta', chain.sessions, { rules: [...chain.on.map((id) => `+${label(id)}`), ...chain.off.map((id) => `\u2212${label(id)}`)].join(', ') }),
       extAction('chain-reset', 'extensions.reset', { id: chain.root, name: chain.name }, () => extChainReset(chain))))
     : (() => {
@@ -10302,12 +10486,12 @@ const extPosition = () => popPosition(extPicker, extAdd);
 function drawExtPicker() {
   const { items, on, off } = extData;
   const query = extSearch.value.trim().toLowerCase();
-  const list = items.filter((item) => !(item.parentOn ? !off.has(item.id) : on.has(item.id)) && item.name.toLowerCase().includes(query));
+  const list = items.filter((item) => !on.has(item.id) && !off.has(item.id) && item.name.toLowerCase().includes(query));
   extPicker.querySelector('.catalog-list').replaceChildren(...(list.length ? list.map((item) => {
     const row = node('div', 'pop-row');
     const add = extAction('pick', 'common.add', item, () => {
       extPicker.hidePopover();
-      extChange((data) => (item.parentOn ? data.off.delete(item.id) : data.on.add(item.id)), () => extButton('reset', item.id) ?? extAdd);
+      extChange((data) => setExtRule(data, item.id, 'on'), () => extMode(item.id) ?? extAdd);
     });
     row.append(node('span', 'pop-row__text', item.name), add);
     return row;

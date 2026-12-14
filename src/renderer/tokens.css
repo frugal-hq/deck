@@ -26,6 +26,7 @@
   --shadow-inset: inset 0 1px 2px oklch(0% 0 0 / 0.35); --shadow-ring: var(--shadow-inset), 0 0 0 3px var(--color-accent-soft);
   --color-claude: oklch(70% 0.14 40); --color-codex: oklch(82% 0.02 250); --color-opencode: oklch(80% 0.02 250); --color-api: oklch(74% 0.1 170); --size-account: 8.3125rem;
   --color-grok: oklch(90% 0.01 250); --color-antigravity: oklch(78% 0.12 250);
+  --color-openrouter: oklch(76% 0.11 285); --color-hf: oklch(84% 0.14 90); --color-higgsfield: oklch(80% 0.13 145); --color-local: oklch(77% 0.12 245);
   --shadow-seg: 0 1px 2px oklch(0% 0 0 / 0.3);
   --color-shade: oklch(0% 0 0 / 0.12);
   --tracking-display: -0.03em; --display-weight: 500;
@@ -42,5 +43,6 @@
   --color-rec: oklch(65% 0.22 25); --color-rec-ink: oklch(98% 0.01 25); --color-rec-soft: oklch(27% 0.07 25); --color-rec-glow: oklch(65% 0.22 25 / 0.45);
   --color-wall: oklch(23% 0.03 270); --color-wall-2: oklch(30% 0.06 300);
   --size-rec: 56px; --size-tile: 72px; --size-cam: 112px; --rec-side: 22rem;
+  --dur-settings-flash: 2.4s;
   --dur-tally: 1600ms;
 }
