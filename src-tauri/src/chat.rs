@@ -678,7 +678,7 @@ fn switch_account(app: &AppHandle, o: SwitchOptions, output: Channel<Value>) -> 
         return json!({ "ok": true, "account": account_id });
     }
     let (folder, resume, group, space) = match (session, fresh) {
-        (Some(session), _) => (session["cwd"].as_str().map(PathBuf::from).unwrap_or_default(), true, Value::Null, Value::Null),
+        (Some(session), _) => (session["cwd"].as_str().map(PathBuf::from).unwrap_or_else(|| info.folder.clone()), true, Value::Null, Value::Null),
         (None, Some((group, space))) => (info.folder.clone(), false, group.clone(), space.clone()),
         // A chat with input and no indexed transcript has nothing safe to resume yet.
         (None, None) if o.restart && !moving && !flags_changed => return json!({ "ok": true, "account": account_id }),
