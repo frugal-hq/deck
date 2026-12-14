@@ -275,6 +275,8 @@ fn main() {
             accounts::account_openrouter_sign_in,
             accounts::account_openrouter_cancel,
             accounts::account_notices,
+            accounts::frugal_settings_list,
+            accounts::frugal_settings_set,
             accounts::install_cli,
             accounts::opencode_models,
             accounts::account_set_models,

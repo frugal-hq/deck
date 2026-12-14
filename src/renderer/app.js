@@ -12,6 +12,7 @@ import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage,
 import { initTooltips, tooltipPlacement } from './tips.mjs';
 import { createSummaries, lineCapacity, lineChars, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
+import { ACCOUNT_PLANS, accountSetKey, groupFrugalSettings, isFrugalSettingsCommand, itemText, optionEntry, serializeFrugalValue } from './frugal-settings.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -8633,6 +8634,7 @@ function loadSection(name) {
     loadOrder();
     loadTraining();
   }
+  if (name === 'frugal' && settingsDialog.open) loadFrugalSettings();
   if (settingsDialog.open) loadSettingsPanel(name);
   if (name === 'debug') debugConsole.scrollTop = debugConsole.scrollHeight;
   if (name === 'system' && !updatesBusy) {
@@ -9457,6 +9459,189 @@ $('settings-sidebar-days').onchange = (event) => {
   loadSidebar();
 };
 $('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
+
+let frugalSettingsData = null;
+let frugalSettingsLoading = false;
+let frugalSettingsError = '';
+const frugalRowErrors = new Map();
+
+function makeSelect(options, value) {
+  const select = node('select');
+  const button = node('button');
+  button.type = 'button';
+  button.append(node('selectedcontent'));
+  select.append(button);
+  for (const opt of options) {
+    const option = node('option', '', opt.label);
+    option.value = opt.value;
+    select.append(option);
+  }
+  select.value = value;
+  return select;
+}
+
+function frugalSettingRow(item) {
+  const lang = currentLanguage();
+  const { label, help } = itemText(item, lang);
+  const row = node('div', 'row');
+  const text = node('div', 'row__text');
+  const controlId = `frugal-setting-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const usesLabel = item.type === 'bool' || item.type === 'choice' || item.type === 'number';
+  const title = node(usesLabel ? 'label' : 'span', 'row__label', label);
+  if (usesLabel) title.htmlFor = controlId;
+  text.append(title);
+  if (help) text.append(node('p', 'row__hint', help));
+
+  const ctl = node('div', 'row__ctl');
+  if (item.type === 'bool') {
+    const input = node('input', 'switch');
+    input.id = controlId;
+    input.type = 'checkbox';
+    input.role = 'switch';
+    input.checked = Boolean(item.value);
+    input.onchange = () => saveFrugalSetting(item.key, item.key, serializeFrugalValue('bool', input.checked));
+    ctl.append(input);
+  } else if (item.type === 'choice') {
+    const options = (item.options ?? []).map((opt) => optionEntry(opt, lang));
+    const select = makeSelect(options, String(item.value ?? ''));
+    select.id = controlId;
+    select.onchange = () => saveFrugalSetting(item.key, item.key, select.value);
+    ctl.append(select);
+  } else if (item.type === 'number') {
+    const field = node('label', 'field');
+    const input = node('input');
+    input.id = controlId;
+    input.type = 'number';
+    if (item.min != null) input.min = String(item.min);
+    if (item.max != null) input.max = String(item.max);
+    if (item.step != null) input.step = String(item.step);
+    input.value = item.value ?? '';
+    input.onchange = () => saveFrugalSetting(item.key, item.key, input.value);
+    const step = node('span', 'step');
+    for (const [delta, iconName, i18nKey] of [['-1', 'minus', 'settings.field.decrease'], ['1', 'plus', 'settings.field.increase']]) {
+      const btn = node('button');
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.dataset.step = delta;
+      btn.setAttribute('aria-label', t(i18nKey));
+      btn.append(icon(iconName, 'icon icon--sm'));
+      btn.onclick = () => {
+        if (input.disabled) return;
+        if (delta === '1') input.stepUp();
+        else input.stepDown();
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      step.append(btn);
+    }
+    field.append(input, step);
+    ctl.append(field);
+  } else if (item.type === 'path') {
+    const pathEl = node('span', 'path', String(item.value ?? ''));
+    const btn = node('button', 'btn', t('settings.frugal.change'));
+    btn.type = 'button';
+    btn.onclick = async () => {
+      const picked = await deck.pickFolder();
+      if (picked) await saveFrugalSetting(item.key, item.key, picked);
+    };
+    ctl.append(pathEl, btn);
+  } else if (item.type === 'account') {
+    const val = item.value && typeof item.value === 'object' ? item.value : {};
+    const plans = (item.options ?? ACCOUNT_PLANS).map((opt) => {
+      if (typeof opt === 'string' && ACCOUNT_PLANS.includes(opt)) return { value: opt, label: t(`settings.frugal.plan.${opt}`) };
+      return optionEntry(opt, lang);
+    });
+    const select = makeSelect(plans, String(val.plan ?? 'auto'));
+    select.setAttribute('aria-label', t('settings.frugal.account.plan', { name: label }));
+    select.onchange = () => saveFrugalSetting(item.key, accountSetKey(item.key, 'plan'), select.value);
+    const sw = node('input', 'switch');
+    sw.type = 'checkbox';
+    sw.role = 'switch';
+    sw.checked = Boolean(val.enabled);
+    sw.setAttribute('aria-label', t('settings.frugal.account.enabled', { name: label }));
+    sw.onchange = () => saveFrugalSetting(item.key, accountSetKey(item.key, 'enabled'), serializeFrugalValue('bool', sw.checked));
+    ctl.append(select, sw);
+  }
+
+  const err = frugalRowErrors.get(item.key) || '';
+  const warn = node('p', 'row__warn');
+  warn.setAttribute('role', 'alert');
+  warn.hidden = !err;
+  warn.append(icon('alert', 'icon icon--sm'), node('span', '', err));
+  row.append(text, ctl, warn);
+  return row;
+}
+
+function drawFrugalSettings() {
+  const panel = $('settings-frugal-state');
+  const groupsEl = $('settings-frugal-groups');
+  if (!settingsDialog.open || groupsEl.closest('[data-section]').hidden) return;
+  if (frugalSettingsLoading && !frugalSettingsData) {
+    drawState(panel, t('settings.frugal.loading'), false);
+    groupsEl.replaceChildren();
+    return;
+  }
+  if (frugalSettingsError) {
+    drawState(panel, frugalSettingsError, true);
+    groupsEl.replaceChildren();
+    return;
+  }
+  if (frugalSettingsData?.supported === false) {
+    const msg = frugalSettingsData.reason === 'not-installed'
+      ? t('settings.frugal.not-installed')
+      : t('settings.frugal.update-required');
+    drawState(panel, msg, false);
+    groupsEl.replaceChildren();
+    return;
+  }
+  const groups = groupFrugalSettings(frugalSettingsData);
+  if (!groups.length) {
+    drawState(panel, t('settings.frugal.empty'), false);
+    groupsEl.replaceChildren();
+    return;
+  }
+  drawState(panel, '', false);
+  const nodes = groups.map(({ group, items }) => {
+    const groupEl = node('div', 'group');
+    groupEl.dataset.group = `frugal-${group}`;
+    const titleKey = `settings.frugal.group.${group}`;
+    const translated = t(titleKey);
+    groupEl.append(node('h3', 'group__title', translated === titleKey ? group : translated));
+    const rowsEl = node('div', 'group__rows');
+    rowsEl.append(...items.map(frugalSettingRow));
+    groupEl.append(rowsEl);
+    return groupEl;
+  });
+  groupsEl.replaceChildren(...nodes);
+  applySettingsFilter();
+}
+
+async function loadFrugalSettings() {
+  frugalSettingsLoading = true;
+  frugalSettingsError = '';
+  drawFrugalSettings();
+  try {
+    frugalSettingsData = await deck.frugalSettingsList();
+  } catch (error) {
+    frugalSettingsError = String(error);
+  }
+  frugalSettingsLoading = false;
+  drawFrugalSettings();
+}
+
+async function saveFrugalSetting(itemKey, setKey, value) {
+  frugalRowErrors.delete(itemKey);
+  try {
+    await deck.frugalSettingsSet(setKey, value);
+  } catch (error) {
+    frugalRowErrors.set(itemKey, String(error));
+  }
+  await loadFrugalSettings();
+}
+
+$('settings-frugal-state').querySelector('button').onclick = () => {
+  frugalRowErrors.clear();
+  loadFrugalSettings();
+};
 function syncHandoffDelay() {
   for (const control of $('settings-handoff-delay').closest('.field').querySelectorAll('input, button')) {
     control.disabled = !handoffAuto();

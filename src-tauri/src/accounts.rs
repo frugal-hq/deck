@@ -1100,10 +1100,57 @@ fn valid_usd(s: &str) -> bool { !s.starts_with(['-', '+']) && s.parse::<f64>().i
 fn valid_period(s: &str) -> bool { matches!(s, "day" | "week" | "month" | "quarter" | "year") }
 fn valid_limit(rest: &[String]) -> bool { match rest { [] => true, [flag, usd, period] => flag == "--limit" && valid_usd(usd) && valid_period(period), _ => false } }
 
-fn frugal_script(app: &AppHandle) -> Result<PathBuf> {
+fn frugal_plugin_root(app: &AppHandle) -> Result<PathBuf> {
     let accounts = app.state::<Mutex<Accounts>>();
     let a = accounts.lock().unwrap();
-    Ok(a.chat_frugal_dir(&a.primary()).ok_or_else(|| crate::i18n::t("error.install-frugal-first", &[]))?.join("accounts/server.py"))
+    a.chat_frugal_dir(&a.primary()).ok_or_else(|| crate::i18n::t("error.install-frugal-first", &[]).into())
+}
+
+fn frugal_script(app: &AppHandle) -> Result<PathBuf> {
+    Ok(frugal_plugin_root(app)?.join("accounts/server.py"))
+}
+
+// Frugal plugin settings: `hooks/settings.py list --json` and `set <key> <value>`.
+#[tauri::command]
+pub async fn frugal_settings_list(app: AppHandle) -> std::result::Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
+        let Ok(root) = frugal_plugin_root(&app) else {
+            return Ok(json!({ "supported": false, "reason": "not-installed", "items": [] }));
+        };
+        let script = root.join("hooks/settings.py");
+        if !script.is_file() {
+            return Ok(json!({ "supported": false, "reason": "update-required", "items": [] }));
+        }
+        let mut command = Command::new("python");
+        command.arg("-u").arg(script).args(["list", "--json"]);
+        let out = run(&mut command, Duration::from_secs(15))?;
+        let data: Value = serde_json::from_slice(&out)?;
+        if !data["items"].is_array() {
+            return Err(crate::i18n::t("error.invalid-request", &[]).into());
+        }
+        Ok(data)
+    })().map_err(|e| e.to_string().trim().to_string()) }).await.map_err(|e| e.to_string())?
+}
+
+fn valid_setting_value(s: &str) -> bool {
+    s.len() <= 4096 && !s.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+}
+
+#[tauri::command]
+pub async fn frugal_settings_set(app: AppHandle, key: String, value: String) -> std::result::Result<(), String> {
+    if !cli_word(&key) || !valid_setting_value(&value) {
+        return Err(crate::i18n::t("error.invalid-request", &[]));
+    }
+    tauri::async_runtime::spawn_blocking(move || { (|| -> Result<()> {
+        let script = frugal_plugin_root(&app)?.join("hooks/settings.py");
+        if !script.is_file() {
+            return Err(crate::i18n::t("error.update-frugal-for-settings", &[]).into());
+        }
+        let mut command = Command::new("python");
+        command.arg("-u").arg(script).args(["set", &key, &value]);
+        run(&mut command, Duration::from_secs(15))?;
+        Ok(())
+    })().map_err(|e| e.to_string().trim().to_string()) }).await.map_err(|e| e.to_string())?
 }
 
 // Old add commands opened an external terminal; reject those before registration.

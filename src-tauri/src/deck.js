@@ -208,6 +208,8 @@
     accountOpenrouterSignIn: (id, model) => invoke('account:openrouter-sign-in', { id, model }),
     accountOpenrouterCancel: () => invoke('account:openrouter-cancel', {}),
     accountNotices: (action, id = null, session = null) => invoke('account:notices', { action, id, session }),
+    frugalSettingsList: () => invoke('frugal:settings-list'),
+    frugalSettingsSet: (key, value) => invoke('frugal:settings-set', { key, value }),
     installCli: (kind) => invoke('install:cli', { kind }),
     opencodeModels: (refresh) => invoke('opencode:models', { refresh }),
     setAccountModels: (id, models) => invoke('account:set-models', { id, models }),
