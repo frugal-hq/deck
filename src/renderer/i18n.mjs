@@ -1,6 +1,6 @@
 export const languages = ['en', 'es', 'es-ES', 'es-PE', 'es-MX', 'pt-PT', 'pt-BR', 'ru', 'tr', 'fr', 'de', 'it', 'ja', 'zh-CN', 'ko', 'pl', 'uk', 'nl'];
 const DEFAULT_VARIANTS = { pt: 'pt-BR', zh: 'zh-CN' };
-const attributes = ['tip', 'aria-label', 'placeholder', 'title'];
+const attributes = ['tip', 'aria-label', 'placeholder'];
 const selector = ['[data-i18n]', ...attributes.map(name => `[data-i18n-${name}]`)].join(', ');
 
 let language = 'en';

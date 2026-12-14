@@ -6413,10 +6413,8 @@ function sessionTip(session, sessions) {
     session.turns && [tp('session.prompts', session.turns), String(session.turns)],
     sessions > 1 && [tp('session.sessions', sessions), String(sessions)],
   ].filter(Boolean);
-  return { title: session.title, rows, hint: t('session.organize.tip') };
+  return [session.title, ...rows.map(([label, value]) => t('common.label-value', { label, value })), t('session.organize.tip')].join('\n');
 }
-
-const tipText = ({ title, rows, hint }) => [title, ...rows.map(([label, value]) => t('common.label-value', { label, value })), hint].join('\n');
 
 const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
 function ageText(at) {
@@ -6454,8 +6452,8 @@ function sessionButton(session, side = false) {
   // The list redraws once a day per session, so the tip is read again from the index on each hover.
   const sessions = session.earlier ? session.earlier.length + 1 : 0;
   const refreshTip = () => {
-    button.tipRich = sessionTip(currentIndex?.sessions?.find((s) => s.id === session.id) ?? session, sessions);
-    button.dataset.tip = tipText(button.tipRich);
+    const latest = currentIndex?.sessions?.find((s) => s.id === session.id) ?? session;
+    button.dataset.tip = sessionTip(latest, sessions);
   };
   button.dataset.tip = session.title;
   button.addEventListener('pointerover', refreshTip);

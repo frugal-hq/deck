@@ -1,7 +1,7 @@
 // One shared tooltip for every [data-tip], in a popover: it renders in the top layer, so sidebars and dialogs cannot clip it.
-// Used by the main window (app.js) and Deck Rec (rec.mjs); Settings > Tooltips places it above, below or never.
+// Settings > Tooltips places it above, below or never.
 const DELAY = 400;
-const GAP = 6;
+const GAP = 8;
 const EDGE = 8;
 // frugal: the default Windows arrow; a larger or custom cursor can still reach a tip placed below it.
 const CURSOR = 20;
@@ -13,15 +13,6 @@ function node(tag, className, text) {
   if (className) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
-}
-
-// A labelled tip: the title, then each label muted beside its value.
-function richTip({ title, rows, hint }) {
-  const content = document.createDocumentFragment();
-  const list = node('dl', 'tooltip__rows');
-  for (const [label, value] of rows) list.append(node('dt', null, label), node('dd', null, value));
-  content.append(node('strong', 'tooltip__title', title), list, node('p', 'tooltip__hint', hint));
-  return content;
 }
 
 // A label's tip moves to a small info mark after its text: a button named by the tip, which shows it on hover and keyboard focus.
@@ -59,14 +50,11 @@ export function initTooltips(tooltip, keyText = (kbd) => kbd) {
   let timer;
 
   function open() {
-    if (!target.isConnected) return;
-    const rich = target.tipRich;
-    tooltip.classList.toggle('tooltip--rich', Boolean(rich));
-    if (rich) tooltip.replaceChildren(richTip(rich));
-    else if (target.tipContent) tooltip.replaceChildren(target.tipContent);
-    else tooltip.textContent = target.dataset.tip;
-    // A shortcut ends the tip as a key.
-    const kbd = rich ? null : target.dataset.kbd;
+    const text = target?.dataset.tip;
+    const placement = tooltipPlacement();
+    if (!target?.isConnected || !text || placement === 'never') return;
+    tooltip.textContent = text;
+    const kbd = target.dataset.kbd;
     if (kbd) tooltip.append(node('kbd', null, keyText(kbd)));
     target.setAttribute('aria-describedby', tooltip.id);
     tooltip.showPopover();
@@ -78,13 +66,15 @@ export function initTooltips(tooltip, keyText = (kbd) => kbd) {
     const below = Math.max(anchor.bottom, pointer == null ? 0 : top + CURSOR) + GAP;
     const fitsAbove = above >= EDGE;
     const fitsBelow = below + height <= innerHeight - EDGE;
-    const preferAbove = tooltipPlacement() === 'above';
+    const preferAbove = placement === 'above';
     tooltip.style.top = `${(preferAbove ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove) ? above : below}px`;
     tooltip.style.left = `${Math.min(Math.max(EDGE, anchor.left + (anchor.width - width) / 2), innerWidth - width - EDGE)}px`;
+    tooltip.classList.add('is-on');
   }
 
   function close() {
     clearTimeout(timer);
+    tooltip.classList.remove('is-on');
     if (tooltip.matches(':popover-open')) tooltip.hidePopover();
   }
 

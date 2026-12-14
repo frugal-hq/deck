@@ -899,17 +899,12 @@ body { transition: opacity var(--dur-short) var(--ease-out); }
 .palette[open]::backdrop, .mdl[open]::backdrop, .organize[open]::backdrop { opacity: 1; }
 @starting-style { .palette[open]::backdrop, .mdl[open]::backdrop, .organize[open]::backdrop { opacity: 0; } }
 
-.tooltip { position: fixed; inset: auto; max-width: 16rem; margin: 0; padding: var(--space-2xs) var(--space-xs); border: 0; border-radius: var(--radius-sm); background: var(--color-ink); color: var(--color-paper-3); font-size: var(--text-xs); line-height: 1.35; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; opacity: 0; translate: 0 2px; transition: opacity var(--dur-micro) var(--ease-out), translate var(--dur-micro) var(--ease-out), display var(--dur-micro) allow-discrete, overlay var(--dur-micro) allow-discrete; }
-.tooltip:popover-open { opacity: 1; translate: 0 0; }
-.tooltip kbd { margin-inline-start: var(--space-xs); padding-inline: var(--space-2xs); border-radius: var(--radius-xs); background: var(--color-shade); font: inherit; font-family: var(--font-outlier); }
-/* A labelled tip reads as the activity rows' hover card: head, details, hint. */
-.tooltip--rich { width: 18.5rem; max-width: calc(100vw - 2 * var(--space-xs)); padding: 0; overflow: hidden; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-control-2); box-shadow: var(--shadow-float); color: var(--color-ink-2); line-height: 1.45; white-space: normal; }
-.tooltip__title { display: block; padding: var(--space-xs) var(--space-sm); color: var(--color-ink); font-size: var(--text-sm); font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
-.tooltip__rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2xs) var(--space-sm); margin: 0; padding: var(--space-xs) var(--space-sm) var(--space-sm); border-block-start: var(--rule-hair) solid var(--color-rule); }
-.tooltip__rows dt { color: var(--color-muted); }
-.tooltip__rows dd { margin: 0; color: var(--color-ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.tooltip__hint { margin: 0; padding: 6px var(--space-sm); border-block-start: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); color: var(--color-muted); font-size: 0.6875rem; }
-@starting-style { .tooltip:popover-open { opacity: 0; translate: 0 2px; } }
+.tip { position: fixed; z-index: var(--z-toast); max-width: 16rem; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--color-ink); color: var(--color-paper-3); font-size: var(--text-xs); line-height: 1.35; pointer-events: none; opacity: 0; translate: 0 2px; transition: opacity var(--dur-micro) var(--ease-out), translate var(--dur-micro) var(--ease-out); }
+.tip.is-on { opacity: 1; translate: 0 0; }
+.tip kbd { margin-inline-start: var(--space-xs); padding-inline: var(--space-2xs); border-radius: var(--radius-xs); background: var(--color-shade); font: inherit; font-family: var(--font-outlier); }
+/* Reset the popover box and preserve line breaks in tooltip text. */
+.tip[popover] { inset: auto; margin: 0; border: 0; white-space: pre-line; overflow-wrap: anywhere; }
+@starting-style { .tip.is-on { opacity: 0; translate: 0 2px; } }
 
 @media (prefers-reduced-motion: reduce) {
   ::backdrop, ::picker(select), ::details-content, ::picker-icon { transition-duration: 0.01ms !important; }
