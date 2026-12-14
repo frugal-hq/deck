@@ -100,11 +100,14 @@ pub(crate) fn consolidation_file(home: &Path) -> PathBuf {
 
 const INSTALLED_PLUGINS: &str = "plugins/installed_plugins.json";
 const KNOWN_MARKETPLACES: &str = "plugins/known_marketplaces.json";
-const PLUGIN_CACHE: &str = "plugins/cache";
 static CONSOLIDATION: Mutex<()> = Mutex::new(());
 
 fn store_dir(home: &Path) -> PathBuf {
-    home.join(".frugal-deck/store")
+    home.join(".frugal-deck").join("store")
+}
+
+fn plugin_cache(dir: &Path) -> PathBuf {
+    dir.join("plugins").join("cache")
 }
 
 fn desktop_config() -> Option<PathBuf> {
@@ -156,32 +159,46 @@ fn dotted_version(version: &str) -> Option<Vec<u64>> {
 }
 
 fn newer_version(candidate: &str, current: &str) -> bool {
-    match (dotted_version(candidate), dotted_version(current)) {
-        (Some(candidate), Some(current)) => candidate > current,
-        _ => candidate != current,
-    }
+    version_order(candidate, current).is_gt()
 }
 
 fn version_order(left: &str, right: &str) -> std::cmp::Ordering {
     match (dotted_version(left), dotted_version(right)) {
         (Some(left), Some(right)) => left.cmp(&right),
-        (None, None) => left.cmp(right),
-        (left, right) => left.is_some().cmp(&right.is_some()),
+        _ => std::cmp::Ordering::Equal,
     }
+}
+
+fn stored_version<'a>(versions: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut latest = None;
+    for version in versions {
+        // An opaque version cannot safely be replaced by a numbered one.
+        if dotted_version(version).is_none() { return Some(version); }
+        if latest.is_none_or(|current| newer_version(version, current)) { latest = Some(version); }
+    }
+    latest
 }
 
 type Places = BTreeMap<String, Vec<Value>>;
 
+fn plugin_name(id: &str) -> Option<&str> {
+    id.rsplit_once('@').map(|(name, _)| name)
+}
+
 fn group_inventory(kind: &str, store: &Places, accounts: &Places) -> Vec<Value> {
     // Only what some account or Claude Desktop still has: a name only in the store has nothing to clean.
     accounts.keys().collect::<BTreeSet<_>>().into_iter().map(|name| {
-        let stored = store.get(name).map_or(&[][..], Vec::as_slice);
+        let exact = store.get(name);
+        let stored = exact.or_else(|| {
+            let plugin = (kind == "plugin").then(|| plugin_name(name)).flatten()?;
+            store.iter().find(|(id, _)| plugin_name(id) == Some(plugin)).map(|(_, places)| places)
+        }).map_or(&[][..], Vec::as_slice);
         let outside = accounts.get(name).map_or(&[][..], Vec::as_slice);
-        let store_version = stored.iter().filter_map(|place| place["version"].as_str()).max_by(|a, b| version_order(a, b));
+        let store_version = stored_version(stored.iter().filter_map(|place| place["version"].as_str()));
         // A plugin only enabled in settings (a builtin one) or whose cache folder is gone has nothing to copy.
         let importable = |place: &&Value| kind != "plugin" || place["importable"] == true;
-        let newer = outside.iter().filter(importable).filter_map(|place| place["version"].as_str())
-            .any(|version| store_version.map_or(!stored.is_empty(), |current| newer_version(version, current)));
+        let newer = exact.is_some() && outside.iter().filter(importable).filter_map(|place| place["version"].as_str())
+            .any(|version| store_version.is_none_or(|current| newer_version(version, current)));
         let (status, action) = if stored.is_empty() && !outside.iter().any(|place| importable(&place)) { ("can't import", "keep") }
             else if stored.is_empty() { ("not in store", "import") }
             else if newer { ("newer in account", "import") }
@@ -202,9 +219,7 @@ fn plugin_places(dir: &Path, account: &str, places: &mut Places) -> Value {
     for name in plugins.into_iter().flat_map(Map::keys).chain(enabled.into_iter().flat_map(Map::keys)).collect::<BTreeSet<_>>() {
         let mut found = false;
         for entry in installed["plugins"][name].as_array().into_iter().flatten() {
-            let importable = entry["installPath"].as_str().zip(entry["version"].as_str()).zip(name.rsplit_once('@'))
-                .and_then(|((path, version), (plugin, market))| Some((dir.join(path), cache_for_plugin(market, plugin, version).ok()?)))
-                .is_some_and(|(path, suffix)| same_path(&path, &dir.join(PLUGIN_CACHE).join(suffix)) && path.is_dir());
+            let importable = importable_cache(dir, name, entry).is_some();
             let mut place = json!({ "account": account, "dir": dir, "scope": entry["scope"].as_str().unwrap_or("user"),
                 "version": entry["version"].as_str(), "importable": importable });
             if let Some(path) = entry["projectPath"].as_str() { place["projectPath"] = json!(path); }
@@ -230,10 +245,18 @@ fn mcp_places(servers: &Value, dir: &Path, account: &str, scope: &str, project: 
     }
 }
 
+fn is_temporary_clone(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b"temp_git_")
+}
+
 fn cache_dirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    entries(&dir.join(PLUGIN_CACHE)).filter(|path| path.is_dir())
-        .flat_map(|market| entries(&market).filter(|path| path.is_dir()))
-        .flat_map(|plugin| entries(&plugin).filter(|path| path.is_dir()))
+    entries(&plugin_cache(dir)).filter(|path| path.is_dir())
+        .flat_map(|market| {
+            let temporary = market.file_name().is_some_and(is_temporary_clone);
+            let versions = (!temporary).then(|| entries(&market).filter(|path| path.is_dir())
+                .flat_map(|plugin| entries(&plugin).filter(|path| path.is_dir())));
+            versions.into_iter().flatten().chain(temporary.then_some(market))
+        })
 }
 
 fn cache_referenced(installed: &Value, dir: &Path, cache: &Path) -> bool {
@@ -315,7 +338,7 @@ fn plain_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
-fn safe_relative<'a>(home: &Path, path: &'a Path) -> Result<&'a Path, String> {
+pub(crate) fn safe_relative<'a>(home: &Path, path: &'a Path) -> Result<&'a Path, String> {
     let relative = path.strip_prefix(home).map_err(|_| crate::i18n::t("error.outside-user-folder", &[("path", &path.display())]))?;
     let mut current = home.to_path_buf();
     for component in relative.components() {
@@ -373,10 +396,14 @@ fn installed_config(home: &Path, dir: &Path) -> Result<Value, String> {
 }
 
 fn cache_suffix<'a>(dir: &Path, path: &'a Path) -> Option<&'a Path> {
-    let root = dir.join(PLUGIN_CACHE);
+    let root = plugin_cache(dir);
     let suffix = path.strip_prefix(root).ok()?;
-    (suffix.components().count() == 3 && suffix.components().all(|part| matches!(part, std::path::Component::Normal(_))))
-        .then_some(suffix)
+    use std::path::Component::Normal;
+    let mut parts = suffix.components();
+    let Normal(market) = parts.next()? else { return None; };
+    let valid = if is_temporary_clone(market) { parts.next().is_none() }
+        else { matches!((parts.next(), parts.next(), parts.next()), (Some(Normal(_)), Some(Normal(_)), None)) };
+    valid.then_some(suffix)
 }
 
 fn cache_for_plugin(market: &str, plugin: &str, version: &str) -> Result<PathBuf, String> {
@@ -391,6 +418,13 @@ fn cache_for_plugin(market: &str, plugin: &str, version: &str) -> Result<PathBuf
     Ok(path)
 }
 
+fn importable_cache(dir: &Path, id: &str, entry: &Value) -> Option<PathBuf> {
+    let (plugin, market) = id.rsplit_once('@')?;
+    let suffix = cache_for_plugin(market, plugin, entry["version"].as_str()?).ok()?;
+    let path = dir.join(entry["installPath"].as_str()?);
+    (same_path(&path, &plugin_cache(dir).join(suffix)) && path.is_dir()).then_some(path)
+}
+
 #[derive(Default)]
 struct ConsolidationEdit {
     account: String,
@@ -399,12 +433,41 @@ struct ConsolidationEdit {
     removals: Vec<PathBuf>,
 }
 
+fn normalize_path_field(value: &mut Value, field: &str) -> bool {
+    let Some(Value::String(path)) = value.get_mut(field) else { return false };
+    if !path.contains('/') { return false; }
+    *path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+    true
+}
+
+fn plan_store_paths(home: &Path) -> Result<Vec<ConsolidationEdit>, String> {
+    let store = store_dir(home);
+    let mut edit = ConsolidationEdit { account: "Deck store".into(), ..Default::default() };
+
+    let mut installed = installed_config(home, &store)?;
+    let mut changed = false;
+    for entries in installed.get_mut("plugins").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
+        for entry in entries.as_array_mut().unwrap() {
+            changed |= normalize_path_field(entry, "installPath");
+        }
+    }
+    if changed { edit.writes.push((store.join(INSTALLED_PLUGINS), installed)); }
+
+    let file = store.join(KNOWN_MARKETPLACES);
+    let mut known = load_config(home, &file)?;
+    let mut changed = false;
+    for entry in known.as_object_mut().unwrap().values_mut() {
+        changed |= normalize_path_field(entry, "installLocation");
+    }
+    if changed { edit.writes.push((file, known)); }
+    Ok(if edit.writes.is_empty() { Vec::new() } else { vec![edit] })
+}
+
 fn plan_plugin(home: &Path, dirs: &[PathBuf], name: &str, import: bool) -> Result<Vec<ConsolidationEdit>, String> {
     let store = store_dir(home);
     let mut saved = if import { installed_config(home, &store)? } else { Value::Null };
     let store_entries = saved["plugins"][name].as_array();
-    let store_version = store_entries.into_iter().flatten().filter_map(|entry| entry["version"].as_str())
-        .max_by(|a, b| version_order(a, b));
+    let store_version = stored_version(store_entries.into_iter().flatten().filter_map(|entry| entry["version"].as_str()));
     let mut source: Option<(PathBuf, Value)> = None;
     let mut edits = Vec::new();
     for dir in dirs {
@@ -413,7 +476,7 @@ fn plan_plugin(home: &Path, dirs: &[PathBuf], name: &str, import: bool) -> Resul
         if let Some(removed) = drop_config_key(&mut installed, "plugins", name)? {
             let removed = removed.as_array().unwrap();
             for entry in removed {
-                if let Some(version) = entry["version"].as_str().filter(|_| import) {
+                if let Some(version) = entry["version"].as_str().filter(|_| import && importable_cache(dir, name, entry).is_some()) {
                     if store_version.is_none_or(|current| newer_version(version, current))
                         && source.as_ref().is_none_or(|(_, entry)| version_order(version, entry["version"].as_str().unwrap()).is_gt()) {
                         source = Some((dir.clone(), entry.clone()));
@@ -439,25 +502,26 @@ fn plan_plugin(home: &Path, dirs: &[PathBuf], name: &str, import: bool) -> Resul
         if let Some((dir, mut entry)) = source {
             let (plugin, market) = name.rsplit_once('@').ok_or_else(|| crate::i18n::t("error.expected-plugin-marketplace", &[]))?;
             let suffix = cache_for_plugin(market, plugin, entry["version"].as_str().unwrap())?;
-            let destination = store.join(PLUGIN_CACHE).join(&suffix);
+            let destination = plugin_cache(&store).join(&suffix);
             safe_relative(home, &destination)?;
             if destination.is_dir() {
                 inspect_tree(&destination).map_err(|error| path_error(&destination, error))?;
             } else {
                 let source = entry["installPath"].as_str().map(|path| dir.join(path)).ok_or_else(|| crate::i18n::t("error.plugin-has-no-install-path", &[]))?;
-                if !same_path(&source, &dir.join(PLUGIN_CACHE).join(&suffix)) || !source.is_dir() {
+                if !same_path(&source, &plugin_cache(&dir).join(&suffix)) || !source.is_dir() {
                     return Err(crate::i18n::t("error.invalid-plugin-cache-version-directory", &[("path", &source.display())]));
                 }
                 edit.copies.push((source, destination.clone()));
             }
             entry["scope"] = json!("user");
             entry["installPath"] = json!(destination);
+            normalize_path_field(&mut entry, "installPath");
             entry.as_object_mut().unwrap().remove("projectPath");
             put_config_key(&mut saved, "plugins", name, json!([entry]))?;
             saved["version"] = json!(2);
             edit.writes.push((store.join(INSTALLED_PLUGINS), saved));
 
-            let location = Path::new("plugins/marketplaces").join(market);
+            let location = Path::new("plugins").join("marketplaces").join(market);
             let destination = store.join(&location);
             safe_relative(home, &destination)?;
             let file = store.join(KNOWN_MARKETPLACES);
@@ -467,6 +531,7 @@ fn plan_plugin(home: &Path, dirs: &[PathBuf], name: &str, import: bool) -> Resul
                 let mut marketplace = known.get(market).or_else(|| source.get(market)).filter(|entry| entry.is_object())
                     .cloned().ok_or_else(|| crate::i18n::t("error.missing-marketplace-entry", &[("market", &market)]))?;
                 marketplace["installLocation"] = json!(destination);
+                normalize_path_field(&mut marketplace, "installLocation");
                 if known.get(market) != Some(&marketplace) {
                     known[market] = marketplace;
                     edit.writes.push((file, known));
@@ -630,7 +695,7 @@ fn copy_directory(home: &Path, source: &Path, destination: &Path) -> Result<(), 
 
 fn consolidation_scratch(home: &Path) -> Result<PathBuf, String> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_nanos();
-    let path = home.join(".frugal-deck/backups").join(format!(".consolidate-{}-{stamp}", std::process::id()));
+    let path = home.join(".frugal-deck").join("backups").join(format!(".consolidate-{}-{stamp}", std::process::id()));
     safe_relative(home, &path)?;
     fs::create_dir(&path).map_err(|error| path_error(&path, error))?;
     Ok(path)
@@ -652,8 +717,8 @@ pub(crate) fn create_zip(home: &Path, zip: &Path, list_file: &Path, list: &[Stri
 fn cache_in_store(home: &Path, path: &Path) -> Option<PathBuf> {
     let name = path.strip_prefix(home).ok()?.components().next()?.as_os_str().to_str()?;
     if name != ".claude" && !name.starts_with(".claude-") { return None; }
-    let suffix = cache_suffix(&home.join(name), path)?;
-    Some(store_dir(home).join(PLUGIN_CACHE).join(suffix))
+    let suffix = cache_suffix(&home.join(name), path).filter(|suffix| suffix.components().count() == 3)?;
+    Some(plugin_cache(&store_dir(home)).join(suffix))
 }
 
 fn usable_cache(home: &Path, path: &Path) -> bool {
@@ -681,6 +746,7 @@ pub(crate) async fn consolidate(app: tauri::AppHandle, actions: Value) -> Result
     // Steps for a progress bar: the backup, then one per picked item; removing an old copy can take minutes.
     let progress = |done: usize, total: usize, step: String| { let _ = app.emit("consolidate:progress", json!([{ "done": done, "total": total, "step": step }])); };
     let home = home()?;
+    let store = store_dir(&home);
     let mut dirs = claude_dirs(&home);
     dirs.sort();
     let mut errors = Vec::new();
@@ -706,8 +772,18 @@ pub(crate) async fn consolidate(app: tauri::AppHandle, actions: Value) -> Result
     }
     // Imports establish store references before checking the selected orphan copies again.
     plans.sort_by_key(|(kind, _, _, _)| *kind == "copy");
+    if !plans.is_empty() {
+        match plan_store_paths(&home).and_then(|edits| {
+            validate_edits(&home, &edits)?;
+            Ok(edits)
+        }) {
+            Ok(edits) if !edits.is_empty() => plans.insert(0, ("plugin", "Store paths", "normalize", edits)),
+            Ok(_) => {}
+            Err(error) => errors.push(format!("Store paths: {error}")),
+        }
+    }
     let store_removals: HashSet<_> = plans.iter().flat_map(|(_, _, _, edits)| edits)
-        .flat_map(|edit| &edit.removals).filter(|path| path.starts_with(store_dir(&home))).collect();
+        .flat_map(|edit| &edit.removals).filter(|path| path.starts_with(&store)).collect();
     let store_copies: HashSet<_> = plans.iter().flat_map(|(_, _, _, edits)| edits)
         .flat_map(|edit| edit.copies.iter().map(|(_, target)| target)).collect();
     let mut archived = BTreeSet::new();
@@ -735,7 +811,7 @@ pub(crate) async fn consolidate(app: tauri::AppHandle, actions: Value) -> Result
                 if *kind != "copy" && !same_in_store { archived.insert(path.clone()); }
             }
             if !paths.is_empty() {
-                let action = if *action == "import" && *kind != "account" && !paths[0].starts_with(".frugal-deck/store") {
+                let action = if *action == "import" && *kind != "account" && !home.join(paths[0]).starts_with(&store) {
                     "remove"
                 } else { action };
                 changes.push(json!({ "action": action, "kind": kind, "name": name, "account": edit.account, "paths": paths }));
@@ -755,7 +831,7 @@ pub(crate) async fn consolidate(app: tauri::AppHandle, actions: Value) -> Result
     }
 
     let mut manifest = consolidation_manifest(&home)?;
-    let backup_dir = home.join(".frugal-deck/backups");
+    let backup_dir = home.join(".frugal-deck").join("backups");
     safe_relative(&home, &backup_dir)?;
     fs::create_dir_all(&backup_dir).map_err(|error| path_error(&backup_dir, error))?;
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_secs();
@@ -782,7 +858,9 @@ pub(crate) async fn consolidate(app: tauri::AppHandle, actions: Value) -> Result
     for (index, (kind, name, action, _)) in plans.into_iter().enumerate() {
         progress(index + 1, total, format!("{action} {kind} {name}"));
         let result = (|| {
-            for edit in plan_consolidation(&home, &dirs, kind, name, action)? {
+            let edits = if action == "normalize" { plan_store_paths(&home)? }
+                else { plan_consolidation(&home, &dirs, kind, name, action)? };
+            for edit in edits {
                 for (source, target) in edit.copies {
                     if !created.contains(&target) { return Err(crate::i18n::t("error.unplanned-copy", &[("path", &target.display())])); }
                     copy_directory(&home, &source, &target)?;
@@ -832,7 +910,7 @@ pub(crate) fn restore_config() -> Result<(), String> {
     let mut manifest = consolidation_manifest(&home)?;
     while let Some(backup) = manifest["backups"].as_array_mut().unwrap().pop() {
         let zip = home.join(backup["zip"].as_str().ok_or_else(|| crate::i18n::t("setup.error.backup-no-zip", &[]))?);
-        let backup_dir = home.join(".frugal-deck/backups");
+        let backup_dir = home.join(".frugal-deck").join("backups");
         if zip.parent() != Some(backup_dir.as_path()) || zip.extension().is_none_or(|ext| ext != "zip") {
             return Err(crate::i18n::t("setup.error.invalid-backup-path", &[("path", &zip.display())]));
         }
@@ -867,6 +945,44 @@ pub(crate) fn restore_config() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!("deck-consolidation-{}-{stamp}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+    }
+
+    #[test]
+    fn temporary_clone_is_one_removable_cache_directory() {
+        let temp = TempDir::new();
+        let home = &temp.0;
+        let dirs = [home.join(".claude-claude-5x")];
+        let cache = plugin_cache(&dirs[0]);
+        let clone = cache.join("temp_git_1796604142000_ii2gvc");
+        let git = clone.join(".git");
+        for name in ["hooks", "objects", "refs"] {
+            fs::create_dir_all(git.join(name)).unwrap();
+        }
+        let version = cache.join("market").join("example").join("1.0");
+        fs::create_dir_all(&version).unwrap();
+
+        let mut copies: Vec<_> = cache_dirs(&dirs[0]).collect();
+        copies.sort();
+        assert_eq!(copies, [version, clone.clone()]);
+        let edits = plan_consolidation(home, &dirs, "copy", clone.to_str().unwrap(), "remove").unwrap();
+        validate_edits(home, &edits).unwrap();
+        assert_eq!(edits[0].removals, [clone]);
+        assert!(plan_consolidation(home, &dirs, "copy", git.join("hooks").to_str().unwrap(), "remove").is_err());
+    }
+
     fn plugin_inventory(store: Option<&str>, account: &str) -> Value {
         plugin_row(store, account, true)
     }
@@ -892,11 +1008,102 @@ mod tests {
 
     #[test]
     fn newer_in_account() {
-        for (store, account) in [("1.9", "1.10"), ("release", "nightly")] {
-            let row = plugin_inventory(Some(store), account);
-            assert_eq!(row["status"], "newer in account");
-            assert_eq!(row["action"], "import");
+        assert!(newer_version("1.10", "1.9"));
+        let row = plugin_inventory(Some("1.9"), "1.10");
+        assert_eq!(row["status"], "newer in account");
+        assert_eq!(row["action"], "import");
+    }
+
+    #[test]
+    fn opaque_versions_are_not_newer() {
+        let hash = "3c32168c6e4c";
+        assert!(!newer_version("2.1.2", hash));
+        assert!(!newer_version(hash, "2.1.2"));
+        assert!(!newer_version("nightly", "release"));
+        assert!(version_order("2.1.2", hash).is_eq());
+        assert_eq!(stored_version(["1.0", hash, "2.0"].into_iter()), Some(hash));
+        let row = plugin_inventory(Some(hash), "2.1.2");
+        assert_eq!(row["store_version"], hash);
+        assert_eq!(row["action"], "remove");
+    }
+
+    #[test]
+    fn duplicate_plugins_are_removed_from_each_account() {
+        let temp = TempDir::new();
+        let home = &temp.0;
+        let store = store_dir(home);
+        let duplicate = "caveman@local-desktop-app-uploads";
+        let same_id = "shopify-ai-toolkit@shopify";
+        let account_version = "2.1.2";
+        let store_version = "3c32168c6e4c";
+        let store_cache = plugin_cache(&store).join("shopify").join("shopify-ai-toolkit").join(store_version);
+        write_json(&store.join(INSTALLED_PLUGINS), &json!({"plugins": {
+            "caveman@caveman": [{"version": "1.0", "installPath": store.join("caveman")}],
+            (same_id): [{"version": store_version, "installPath": store_cache}],
+        }})).unwrap();
+        let dirs = [".claude", ".claude-claude-5x", ".claude-claude-sm"].map(|name| home.join(name));
+        let (mut stored, mut outside) = (Places::new(), Places::new());
+        plugin_places(&store, "Deck store", &mut stored);
+        for dir in &dirs {
+            let account_cache = plugin_cache(dir).join("shopify").join("shopify-ai-toolkit").join(account_version);
+            fs::create_dir_all(&account_cache).unwrap();
+            write_json(&dir.join(INSTALLED_PLUGINS), &json!({"plugins": {
+                (duplicate): [{"version": "2.0", "installPath": dir.join("missing")}],
+                (same_id): [{"version": account_version, "installPath": account_cache}],
+            }})).unwrap();
+            write_json(&dir.join("settings.json"), &json!({"enabledPlugins": {(duplicate): true, (same_id): true}})).unwrap();
+            plugin_places(dir, dir.file_name().unwrap().to_str().unwrap(), &mut outside);
         }
+        assert!(outside[duplicate].iter().all(|place| place["importable"] == false));
+        assert!(outside[same_id].iter().all(|place| place["importable"] == true));
+        let rows = group_inventory("plugin", &stored, &outside);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["action"], "remove");
+            let id = row["name"].as_str().unwrap();
+            let edits = plan_consolidation(home, &dirs, "plugin", id, "remove").unwrap();
+            validate_edits(home, &edits).unwrap();
+            assert_eq!(edits.len(), dirs.len());
+            for (edit, dir) in edits.iter().zip(&dirs) {
+                let keep = if id == duplicate { same_id } else { duplicate };
+                assert_eq!(edit.writes.len(), 2);
+                assert_eq!(edit.writes[0].0, dir.join(INSTALLED_PLUGINS));
+                assert!(edit.writes[0].1["plugins"].get(id).is_none());
+                assert!(edit.writes[0].1["plugins"].get(keep).is_some());
+                assert_eq!(edit.writes[1].0, dir.join("settings.json"));
+                assert_eq!(edit.writes[1].1["enabledPlugins"], json!({(keep): true}));
+            }
+        }
+        let edits = plan_plugin(home, &dirs, same_id, true).unwrap();
+        assert!(edits[0].copies.is_empty());
+        assert!(edits[0].writes.iter().all(|(path, _)| path != &store.join(INSTALLED_PLUGINS)));
+    }
+
+    #[test]
+    fn store_paths_use_native_separators() {
+        let temp = TempDir::new();
+        let home = &temp.0;
+        let store = store_dir(home);
+        assert_eq!(store, home.join(".frugal-deck").join("store"));
+        let installed = store.join(INSTALLED_PLUGINS);
+        let known = store.join(KNOWN_MARKETPLACES);
+        let cache = plugin_cache(&store).join("market").join("example").join("1.0");
+        let location = store.join("plugins").join("marketplaces").join("market");
+        write_json(&installed, &json!({"plugins": {"example@market": [{
+            "installPath": store.join("plugins/cache/market/example/1.0"), "version": "1.0"
+        }]}})).unwrap();
+        write_json(&known, &json!({"market": {
+            "installLocation": store.join("plugins/marketplaces/market"), "source": {"url": "https://example.test"}
+        }})).unwrap();
+        let edits = plan_store_paths(home).unwrap();
+        validate_edits(home, &edits).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].writes, [
+            (installed, json!({"plugins": {"example@market": [{"installPath": cache, "version": "1.0"}]}})),
+            (known, json!({"market": {"installLocation": location, "source": {"url": "https://example.test"}}})),
+        ]);
+        for (path, config) in &edits[0].writes { write_json(path, config).unwrap(); }
+        assert!(plan_store_paths(home).unwrap().is_empty());
     }
 
     #[test]
