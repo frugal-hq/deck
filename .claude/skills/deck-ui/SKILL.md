@@ -20,7 +20,8 @@ The reference implementations live in `~/.frugal-deck/previews/<name>/index.html
 | Preview | Screen |
 |---|---|
 | `principal` | main window: title bar, tabs, sidebar, stage, info panel, tools popover |
-| `ajustes` | Settings, variant A (`data-v="a"`, groups as surfaces) |
+| `proveedores` | Settings: collapsible nav with subsections, Providers, Extensions, Tools > Dictation; replaces `ajustes` |
+| `ajustes` | Settings, variant A (`data-v="a"`, groups as surfaces); superseded by `proveedores` |
 | `conversacion` | a chat's earlier sessions above the terminal |
 
 When a screen has a preview, the preview is the spec and every rule below yields to it. A screen without one follows the closest preview: a dialog looks like the Settings models dialog (`.mdl`), a list like Settings rows or the main window's activity list, a menu like `.menu`, a form like the MCP Add panel. A new screen big enough to need its own look gets a preview first, approved by the user before any code.
