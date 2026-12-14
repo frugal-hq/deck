@@ -892,11 +892,21 @@ const delegateSignsIn = (account) => {
 
 // Claude accounts sign in, sign out and delete their config folder; delegates sign in again when logged out and are removed from frugal.
 function accountMenu(account, opener) {
+  if (account.kind === HIGGSFIELD) return [
+    { label: t('account.key.change'), run: () => changeKey(account, opener) },
+    { separator: true },
+    { label: t('account.key.delete.action'), danger: true, run: () => confirmAccountAction(
+      t('account.key.delete.title', { name: account.name }),
+      t('account.key.delete.text'),
+      t('account.key.delete.action'),
+      async () => { await deck.higgsfieldDeleteKey(); setAccounts(await deck.getAccounts()); },
+    ) },
+  ];
   const items = [{ label: t('account.rename.menu'), run: () => askRename(account) }];
   if ('kind' in account) {
     if (!account.signedIn && ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account)) items.push({ label: t('account.steps.sign-in'), run: () => signInAccount(account, opener) });
     if (account.capsApply === 'ok') items.push({ label: t('account.limits.menu'), run: () => askLimits(account, opener) });
-    if (keyKind(account.kind)) items.push({ label: t('account.spend.menu'), run: () => askSpend(account, opener) });
+    if (keyKind(account.kind)) items.push({ label: t('account.key.change'), run: () => changeKey(account, opener) }, { label: t('account.spend.menu'), run: () => askSpend(account, opener) });
     if (account.kind === 'opencode') items.push({ label: t('account.models.view'), run: () => askModels(account, opener) });
     items.push({ separator: true }, { label: t('account.remove.action'), danger: true, run: () => confirmAccountAction(
       t('account.remove.title', { name: account.name }),
@@ -1357,6 +1367,7 @@ function claudeNotes(account) {
 // How an account stands, as a dot colour, a short label and the full text for its tooltip.
 function accountStatus(account, supported, defaultGone) {
   if (!supported) return ['bad', t('account.status.attention'), t('account.unsupported')];
+  if (keyKind(account.kind) && account.needsLogin) return ['bad', t('account.status.invalid'), t('account.key.invalid-note')];
   if (!account.signedIn) return ['warn', t('account.signed-out')];
   if (defaultGone) return ['warn', t('account.status.attention'), t('account.models.default-gone')];
   if (trainingBlocked(account)) return ['bad', t('account.status.blocked'), t('account.training-blocked')];
@@ -1387,7 +1398,7 @@ function spendLine(account) {
   line.dataset.tip = capped
     ? t(`account.spend.of.${period}`, { spent: usd.format(spent), limit: usd.format(account.spendLimit) })
     : t(`account.spend.this.${period}`, { spent: usd.format(spent) });
-  line.append(node('span', '', t('account.spend.label')), node('small', '', capped ? t('account.spend.cap', { limit: usd.format(account.spendLimit) }) : t('account.spend.no-cap')), node('b', '', usd.format(spent)), node('i'));
+  line.append(node('span', '', t(`account.spend.label.${period}`)), node('small', '', capped ? t('account.spend.cap', { limit: usd.format(account.spendLimit) }) : t('account.spend.no-cap')), node('b', '', usd.format(spent)), node('i'));
   return line;
 }
 
@@ -1400,7 +1411,8 @@ function accountRow(account, claude) {
   const supported = claude || ACCOUNT_KINDS.has(account.kind);
   const defaultGone = account.kind === 'opencode' && unavailableModels((account.models ?? []).slice(0, 1), opencodeListed).length > 0;
   card.classList.toggle('is-main', primary);
-  card.classList.toggle('is-out', !account.signedIn);
+  const invalid = keyKind(account.kind) && account.needsLogin === true;
+  card.classList.toggle('is-out', !account.signedIn || invalid);
   const age = account.limits?.at ? t('account.read-ago', { duration: spanText(Date.now() - account.limits.at) }) : '';
   const tile = node('span', `ent__tile k-${kind}`);
   tile.setAttribute('aria-label', kindName(kind));
@@ -1432,15 +1444,22 @@ function accountRow(account, claude) {
   head.append(tile, text, corner);
   card.append(head);
   // Only a provider that trains on its traffic turns the dot red on a supported account; the note says where to allow it.
-  const blocked = supported && tone === 'bad';
+  const blocked = supported && tone === 'bad' && !invalid;
   if (blocked) card.append(node('p', 'acct__note', t('account.training-note')));
   const always = account.signedIn && (kind === 'claude' || kind === 'codex');
   const lines = node('div', 'acct__lims');
   lines.append(...accountLimits(account).filter(([, limit]) => always || limit).map(([limitLabel, limit]) => limitLine(limitLabel, limit)));
-  if (keyKind(account.kind)) lines.append(spendLine(account));
+  if (keyKind(account.kind) && !invalid) lines.append(spendLine(account));
   if (lines.childElementCount) card.append(lines);
   const signable = claude || (ACCOUNT_KINDS.has(account.kind) && delegateSignsIn(account));
-  if (!account.signedIn && supported) {
+  if (invalid) {
+    const foot = node('footer', 'acct__foot acct__foot--note');
+    const change = node('button', 'btn btn--accent', t('account.key.change'));
+    change.type = 'button';
+    change.onclick = () => changeKey(account, change);
+    foot.append(node('p', 'acct__note', t('account.key.invalid-note')), change);
+    card.append(foot);
+  } else if (!account.signedIn && supported) {
     const foot = node('footer', 'acct__foot acct__foot--note');
     foot.append(node('p', 'acct__note', signable ? t('account.sign-in-note') : t('account.signed-out')));
     if (signable) {
@@ -1456,10 +1475,32 @@ function accountRow(account, claude) {
   return card;
 }
 
+// Higgsfield is not a delegate: its key lives in a Deck-only file, never in frugal's account list, so its card has no spend line and always reads Unused.
+function higgsfieldCard(state) {
+  const account = { id: HIGGSFIELD, name: HIGGSFIELD, kind: HIGGSFIELD };
+  const card = node('article', 'acct');
+  const tile = node('span', `ent__tile k-${HIGGSFIELD}`);
+  tile.setAttribute('aria-label', 'Higgsfield');
+  tile.append(icon('kind-api'));
+  const name = node('span', 'ent__name');
+  name.append(node('span', '', account.name), node('span', 'chip chip--neutral', t('account.higgsfield.badge')));
+  const sub = node('span', 'ent__sub', 'Higgsfield');
+  if (state.tail) sub.append(node('span', 'path', `…${state.tail}`));
+  const text = node('div', 'ent__text');
+  text.append(name, sub);
+  const corner = node('div', 'acct__corner');
+  corner.append(node('span', 'dot dot--off', t('account.status.unused')), withMenu(card, account));
+  const head = node('header', 'acct__head');
+  head.append(tile, text, corner);
+  card.append(head, node('p', 'acct__note', t('account.higgsfield.note')));
+  return card;
+}
+
 // Settings lists accounts by kind in this order; the keys match the kind options in the Add account dialog.
 const ACCOUNT_KINDS = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity'], ['opencode', t('account.kind.opencode')], ['openrouter', 'OpenRouter'], ['deepseek', 'DeepSeek'], ['api', t('account.kind.api')]]);
 // Kinds of their own that are paid by API key with the provider fixed, and where each one's key comes from. frugal stores them as `api` accounts of that provider; Deck lists them under their own kind.
 const KEY_PAGES = { openrouter: 'https://openrouter.ai/settings/keys', deepseek: 'https://platform.deepseek.com/api_keys' };
+const HIGGSFIELD = 'higgsfield';
 const keyKind = (kind) => kind === 'api' || Object.hasOwn(KEY_PAGES, kind);
 // Providers > API keys lists the accounts whose kind is a typed-in key; OpenRouter signs in through the browser and lists with Accounts.
 const keyListed = (account) => account.kind === 'api' || account.kind === 'deepseek';
@@ -1502,9 +1543,10 @@ function drawAccounts() {
   $('settings-accounts-other-empty').hidden = rest.length > 0;
   drawAccountStatus($('settings-keys-state'), '');
   drawAccountStatus($('settings-use-state'), '');
-  $('settings-keys').replaceChildren(...keys.map((account) => accountRow(account, false)));
-  $('settings-keys-empty').hidden = keys.length > 0 || Boolean(accountsLoading || accountsError);
-  for (const [sub, total] of [['accounts', ordered.length + rest.length], ['keys', keys.length]]) {
+  const higgsfield = accountState.higgsfield ? [higgsfieldCard(accountState.higgsfield)] : [];
+  $('settings-keys').replaceChildren(...keys.map((account) => accountRow(account, false)), ...higgsfield);
+  $('settings-keys-empty').hidden = keys.length + higgsfield.length > 0 || Boolean(accountsLoading || accountsError);
+  for (const [sub, total] of [['accounts', ordered.length + rest.length], ['keys', keys.length + higgsfield.length]]) {
     const count = settingsTab('accounts', sub)?.querySelector('.n');
     if (!count) continue;
     count.textContent = total;
@@ -4192,9 +4234,11 @@ function accountFields() {
   const locked = Boolean(accountAdd?.busy || accountAdd?.registered);
   const api = kind === 'api';
   if (oauth) $('account-provider').value = 'openrouter';
-  const provider = $('account-provider').value;
+  const change = Boolean(keyChange);
+  const provider = keyChange?.provider ?? $('account-provider').value;
+  const higgs = api && !oauth && provider === HIGGSFIELD;
   // A fixed provider asks only for the key (and model): its name and no spend limit are filled in.
-  const fixed = oauth || (api && Object.hasOwn(KEY_PAGES, provider));
+  const fixed = oauth || (api && Object.hasOwn(KEY_PAGES, provider)) || higgs;
   const keyed = api && !oauth;
   for (const input of $('account-detail').querySelectorAll('input, select')) input.disabled = locked;
   $('account-models-field').hidden = kind !== 'opencode';
@@ -4205,35 +4249,36 @@ function accountFields() {
   $('account-paid').disabled = locked || kind !== 'antigravity';
   apiPaidField();
   $('account-key-field').hidden = !keyed;
-  $('account-provider-field').hidden = !keyed;
-  $('account-spend-field').hidden = !keyed || fixed;
-  $('account-name').closest('label').hidden = fixed;
-  $('account-name').required = !fixed;
-  $('account-key-where').hidden = !keyed || !fixed;
-  if (keyed && fixed) {
+  $('account-provider-field').hidden = !keyed || change;
+  $('account-spend-field').hidden = !keyed || fixed || change;
+  $('account-name').closest('label').hidden = fixed || change;
+  $('account-name').required = !fixed && !change;
+  $('account-key-where').hidden = !keyed || !fixed || higgs;
+  $('account-higgs-hint').hidden = !higgs;
+  if (keyed && fixed && !higgs) {
     const link = $('account-key-where').querySelector('a');
     link.href = link.textContent = KEY_PAGES[provider];
   }
-  for (const id of ['account-key', 'account-provider', 'account-spend', 'account-period']) $(id).disabled = locked || !keyed;
-  $('account-provider').required = keyed;
+  for (const id of ['account-key', 'account-provider', 'account-spend', 'account-period']) $(id).disabled = locked || !keyed || (change && id !== 'account-key');
+  $('account-provider').required = keyed && !change;
   $('account-key').required = keyed && !accountAdd?.registered;
   if (!keyed) $('account-key').value = '';
-  if (!api) $('account-providers-state').hidden = true;
+  if (!api || change) $('account-providers-state').hidden = true;
   else if (accountProviders) providersStatus();
   else loadProviders();
   if (oauth) fillModels();
   const hasModels = $('account-api-model').options.length > 0;
   const providersReady = Boolean(accountProviders?.list || accountProviders?.error);
-  const showModelSelect = api && hasModels;
-  const showModelText = api && !hasModels && providersReady;
+  const showModelSelect = api && hasModels && !higgs && !change;
+  const showModelText = api && !hasModels && providersReady && !higgs && !change;
   $('account-api-model-field').hidden = !showModelSelect;
   $('account-api-model').disabled = locked || !showModelSelect;
   $('account-api-model').required = showModelSelect;
   $('account-api-model-text-field').hidden = !showModelText;
   $('account-api-model-text').disabled = locked || !showModelText;
   $('account-api-model-text').required = showModelText;
-  $('account-back').hidden = accountDialog.dataset.view !== 'form' || locked;
-  $('account-submit').disabled = Boolean(accountAdd?.busy) || (api && !accountAdd?.registered && !showModelSelect && !showModelText);
+  $('account-back').hidden = accountDialog.dataset.view !== 'form' || locked || change;
+  $('account-submit').disabled = Boolean(accountAdd?.busy) || (api && !accountAdd?.registered && !showModelSelect && !showModelText && !higgs && !change);
 }
 
 // API providers load once per dialog open and stay in memory until it closes.
@@ -4256,7 +4301,8 @@ async function loadProviders() {
     state.error = t('account.providers.error', { error: error?.message ?? String(error) });
   }
   if (accountProviders !== state) return;
-  $('account-provider').replaceChildren(...(state.list ?? []).map((provider) => Object.assign(node('option', '', provider.name), { value: provider.id })));
+  $('account-provider').replaceChildren(...(state.list ?? []).map((provider) => Object.assign(node('option', '', provider.name), { value: provider.id })),
+    Object.assign(node('option', '', 'Higgsfield'), { value: HIGGSFIELD }));
   guessProvider();
   fillModels();
   accountFields();
@@ -4269,7 +4315,7 @@ const KEY_PREFIXES = [['sk-ant-', 'anthropic'], ['sk-or-', 'openrouter'], ['xai-
   ['hf_', 'huggingface'], ['csk-', 'cerebras'], ['fw_', 'fireworks-ai'], ['nvapi-', 'nvidia'], ['sk-', 'openai']];
 
 function guessProvider() {
-  if (accountOAuth()) return;
+  if (accountOAuth() || keyChange || $('account-provider').value === HIGGSFIELD) return;
   const key = $('account-key').value.trim();
   const id = KEY_PREFIXES.find(([prefix]) => key.startsWith(prefix))?.[1];
   const select = $('account-provider');
@@ -4366,6 +4412,47 @@ $('account-key-where').querySelector('a').onclick = (event) => {
   event.preventDefault();
   openLink(event.currentTarget.href);
 };
+
+// Change key… opens the API key form for one account with its provider fixed and the key field empty; only the stored key is replaced.
+let keyChange = null;
+function changeKey(account, opener) {
+  if (accountDialog.open) return;
+  addAccount();
+  accountOpener = opener;
+  keyChange = { id: account.id, name: account.name, provider: account.kind === HIGGSFIELD ? HIGGSFIELD : account.provider ?? account.kind };
+  pickAccountKind('api');
+  $('account-title').textContent = t('account.key.change-title', { name: account.name });
+  $('account-sub').textContent = kindName(account.kind === 'api' ? account.provider : account.kind);
+  $('account-submit').textContent = t('account.key.save');
+  $('account-key').focus();
+}
+
+async function saveKey() {
+  const higgs = (keyChange?.provider ?? $('account-provider').value) === HIGGSFIELD;
+  const key = $('account-key').value.trim();
+  const problem = !key ? 'empty' : /\s/.test(key) ? 'spaces' : higgs && !/^[^:]+:.+$/.test(key) ? 'higgsfield' : '';
+  const error = $('account-error');
+  error.hidden = !problem;
+  error.textContent = problem ? t(`account.key.error.${problem}`) : '';
+  if (problem) return;
+  const submit = $('account-submit');
+  submit.disabled = true;
+  submit.setAttribute('aria-busy', 'true');
+  const name = keyChange?.name ?? 'Higgsfield';
+  try {
+    await (higgs ? deck.higgsfieldSetKey(key) : deck.accountSetKey(keyChange.id, key));
+  } catch (failure) {
+    error.textContent = t('account.key.error.save', { error: failure?.message ?? String(failure) });
+    error.hidden = false;
+    return;
+  } finally {
+    submit.disabled = false;
+    submit.removeAttribute('aria-busy');
+  }
+  accountDialog.close();
+  setAccounts(await deck.getAccounts());
+  showUndo(t('account.key.saved', { name }), null, true);
+}
 
 function addAccount() {
   if (accountDialog.open) return;
@@ -4684,6 +4771,8 @@ accountDialog.onclose = () => {
   if (accountDialog.open) return;
   clearAccountAdd();
   accountProviders = null;
+  keyChange = null;
+  $('account-submit').textContent = t('common.add');
   if (accountOpener?.checkVisibility()) accountOpener.focus();
   else if (settingsDialog.open) $('account-add').focus();
   else if ($('usage-open').checkVisibility()) $('usage-open').focus();
@@ -4746,6 +4835,7 @@ deck.onExit((id, code) => {
 accountForm.onsubmit = (event) => {
   event.preventDefault();
   if (accountDialog.dataset.view !== 'form') return;
+  if (keyChange || ($('account-kind').value === 'api' && $('account-provider').value === HIGGSFIELD)) return saveKey();
   const oauth = accountOAuth();
   const kind = oauth ? 'api' : $('account-kind').value;
   const provider = oauth ? 'openrouter' : $('account-provider').value;

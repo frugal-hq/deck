@@ -408,6 +408,7 @@ impl Accounts {
                 "models": account_models(e),
                 "provider": e["provider"].clone(), "spendLimit": e["spend_limit"].clone(), "spendPeriod": e["spend_period"].clone(), "spend": e["spend"].clone(),
                 "signedIn": e["kind"] == "api" || e["needs_login"] != true,
+                "needsLogin": e["needs_login"] == true,
                 "exhaustedUntil": if number(&e["exhausted_until"]) > at / 1000.0 { e["exhausted_until"].clone() } else { Value::Null },
                 "benchReason": e["bench_reason"].clone(),
                 "usedToday": if e["day"] == local_day(at) && e["used"].is_number() { e["used"].clone() } else { json!(0) },
@@ -426,7 +427,7 @@ impl Accounts {
                 "planSource": shared[id]["source"].clone(),
                 "caps": account_caps(id, &s), "capsApply": self.caps_apply(id)})
         }).collect();
-        json!({"primary": self.primary()["id"], "accounts": list, "others": others})
+        json!({"primary": self.primary()["id"], "accounts": list, "others": others, "higgsfield": higgsfield_state(&self.home)})
     }
 
     pub fn rename_account(&self, id: &str, name: &Value) -> Result<bool> {
@@ -1446,6 +1447,68 @@ pub fn read_now(app: &AppHandle, id: &str) {
 static REFRESHING: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
+// A stored API key is printable text with no whitespace, as frugal reads it.
+fn valid_api_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 4096 && !key.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+// Higgsfield's credential is `id:secret`; Deck sends it later as `Authorization: Key id:secret`.
+fn valid_higgsfield_key(key: &str) -> bool {
+    valid_api_key(key) && key.split_once(':').is_some_and(|(id, secret)| !id.is_empty() && !secret.is_empty())
+}
+
+fn write_key_file(file: &Path, key: &str) -> Result<()> {
+    fs::create_dir_all(file.parent().ok_or_else(|| crate::i18n::t("error.no-parent-folder", &[]))?)?;
+    let mut temporary = file.as_os_str().to_owned();
+    temporary.push(".tmp");
+    fs::write(&temporary, format!("{key}\n"))?;
+    fs::rename(temporary, file)?;
+    Ok(())
+}
+
+// Replaces the key of the api account `id` and nothing else, except frugal's logged-out mark that a 401 left, so the card reads Ready again. False when there is no such account.
+fn replace_api_key(home: &Path, id: &str, key: &str) -> Result<bool> {
+    let file = home.join(".frugal/accounts.json");
+    let mut data = read_strict(&file, json!({}))?;
+    let Some(entry) = data["accounts"].as_array_mut().and_then(|list| list.iter_mut().find(|e| e["id"] == id && e["kind"] == "api")) else { return Ok(false); };
+    write_key_file(&home.join(".frugal").join(format!("api-{id}")).join("key"), key)?;
+    if entry.as_object_mut().is_some_and(|o| o.remove("needs_login").is_some()) { write_json(&file, &data)?; }
+    Ok(true)
+}
+
+// Higgsfield never joins frugal's accounts.json, which is its delegation list: its key lives in a Deck-only file.
+fn higgsfield_file(home: &Path) -> PathBuf { home.join(".frugal-deck/higgsfield/key") }
+
+// null without a key; otherwise the last four characters of its id, never the secret.
+fn higgsfield_state(home: &Path) -> Value {
+    let Ok(text) = fs::read_to_string(higgsfield_file(home)) else { return Value::Null; };
+    let id = text.trim().split_once(':').map_or("", |(id, _)| id);
+    json!({"tail": id.chars().skip(id.chars().count().saturating_sub(4)).collect::<String>()})
+}
+
+#[tauri::command]
+pub fn account_set_key(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String, key: String) -> std::result::Result<(), String> {
+    let mut a = accounts.lock().unwrap();
+    if !valid_id(&id) || !valid_api_key(&key) || !replace_api_key(&a.home, &id, &key).map_err(|e| e.to_string())? { return Err(crate::i18n::t("error.invalid-request", &[])); }
+    publish(&app, &mut a).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn higgsfield_set_key(app: AppHandle, accounts: State<Mutex<Accounts>>, key: String) -> std::result::Result<(), String> {
+    let mut a = accounts.lock().unwrap();
+    if !valid_higgsfield_key(&key) { return Err(crate::i18n::t("error.invalid-request", &[])); }
+    write_key_file(&higgsfield_file(&a.home), &key).map_err(|e| e.to_string())?;
+    publish(&app, &mut a).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn higgsfield_delete_key(app: AppHandle, accounts: State<Mutex<Accounts>>) -> std::result::Result<(), String> {
+    let mut a = accounts.lock().unwrap();
+    match fs::remove_file(higgsfield_file(&a.home)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    publish(&app, &mut a).map_err(|e| e.to_string())
+}
 pub async fn accounts_refresh(app: AppHandle) {
     let _ = tauri::async_runtime::spawn_blocking(move || refresh(&app, false)).await;
 }
@@ -2350,6 +2413,50 @@ openrouter/meta/llama:free
         fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY":"k","tokens":null}"#).unwrap();
         assert_eq!(codex_plan(&dir), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
+    #[test]
+    fn api_keys_are_non_empty_without_whitespace() {
+        assert!(valid_api_key("sk-abc_123"));
+        for bad in ["", " ", "sk abc", "sk-abc\n", "\tsk", "sk\u{a0}abc", "sk\0abc"] { assert!(!valid_api_key(bad), "{bad:?}"); }
+        assert!(!valid_api_key(&"k".repeat(4097)));
+    }
+
+    #[test]
+    fn higgsfield_keys_are_id_colon_secret() {
+        assert!(valid_higgsfield_key("e5d1:s3cr3t") && valid_higgsfield_key("id:se:cret"));
+        for bad in ["", "e5d1", ":secret", "id:", ":", "id: secret", "id:sec ret", "id:secret\n"] { assert!(!valid_higgsfield_key(bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn changing_a_key_replaces_only_the_key() {
+        let temp = TempDir::new();
+        let accounts = temp.accounts();
+        let stored = json!({"accounts": [
+            {"id": "ds", "kind": "api", "provider": "deepseek", "model": "m", "needs_login": true, "spend_limit": 5.0, "spend": {"usd": 1.5}},
+            {"id": "oc", "kind": "opencode", "model": "opencode/big-pickle"}
+        ]});
+        write_json(&accounts.frugal_file(), &stored).unwrap();
+        let key = temp.0.join(".frugal/api-ds/key");
+        assert!(replace_api_key(&temp.0, "ds", "sk-new").unwrap());
+        assert_eq!(fs::read_to_string(&key).unwrap(), "sk-new\n");
+        let mut expected = stored.clone();
+        expected["accounts"][0].as_object_mut().unwrap().remove("needs_login");
+        assert_eq!(read_json(&accounts.frugal_file(), json!({})), expected, "the 401 mark clears and nothing else in frugal's file changes");
+        assert!(!replace_api_key(&temp.0, "oc", "sk-new").unwrap() && !replace_api_key(&temp.0, "nope", "sk-new").unwrap(), "only an api account has a key to change");
+        assert!(!temp.0.join(".frugal/api-oc").exists());
+    }
+
+    #[test]
+    fn higgsfield_stays_out_of_frugals_account_list() {
+        let temp = TempDir::new();
+        let mut accounts = temp.accounts();
+        assert_eq!(accounts.snapshot(0.0)["higgsfield"], Value::Null);
+        write_key_file(&higgsfield_file(&temp.0), "e5d1:s3cr3t").unwrap();
+        let snapshot = accounts.snapshot(0.0);
+        assert_eq!(snapshot["higgsfield"], json!({"tail": "e5d1"}), "the card shows the id's tail, never the secret");
+        assert!(snapshot["others"].as_array().unwrap().is_empty(), "no delegate entry");
+        assert!(!accounts.frugal_file().exists(), "frugal's accounts.json is not created or touched");
+    }
+
     }
 
     #[test]

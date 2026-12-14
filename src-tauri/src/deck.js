@@ -17,7 +17,7 @@
       return '?';
     }
   };
-  const quietCalls = new Set(['chat:input', 'chat:resize', 'perf:suggest', 'ui:save', 'files:thumbnail', 'window:attention', 'debug:set', 'debug:lines', 'debug:clear', 'debug:reveal', 'recorder:state']);
+  const quietCalls = new Set(['chat:input', 'chat:resize', 'perf:suggest', 'ui:save', 'files:thumbnail', 'window:attention', 'debug:set', 'debug:lines', 'debug:clear', 'debug:reveal', 'recorder:state', 'account:set-key', 'higgsfield:set-key']);
   const quietEvents = new Set(['chat:meters', 'debug:line', 'voice:progress', 'topics:progress', 'recorder:transcribe']);
   // frugal: a call logs when it settles, so one that never returns leaves no line; log the start too if hangs need finding.
   const invoke = (channel, args) => {
@@ -220,6 +220,9 @@
     mcpRestore: (owner, place, name) => invoke('mcp:restore', { owner, place, name }),
     mcpRemove: (name, deck, scope) => invoke('mcp:remove', { name, deck, scope }),
     mcpDelete: (owner, place, name) => invoke('mcp:delete', { owner, place, name }),
+    accountSetKey: (id, key) => invoke('account:set-key', { id, key }),
+    higgsfieldSetKey: (key) => invoke('higgsfield:set-key', { key }),
+    higgsfieldDeleteKey: () => invoke('higgsfield:delete-key', {}),
     mcpAccessSet: (changes) => invoke('mcp:access-set', { changes }),
     mcpLogin: (options) => invoke('mcp:login', { options, output: output(options.id) }),
     getRoles: () => invoke('settings:roles'),
