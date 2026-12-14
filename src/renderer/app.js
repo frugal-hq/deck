@@ -554,8 +554,12 @@ $('settings-notify-system').onchange = async (event) => {
 };
 
 // Summaries: a summarized title keeps the original in its tip, a summarized detail gets a link to it.
+// Settings > Providers > Usage > Deck AI features: the model each feature runs on, kept by ai_models.rs. Summaries use AI
+// unless this says local, so the queue reads it as its AI switch instead of keeping a second one.
+const aiChoices = { summaries: 'local', titles: 'sonnet', ask: 'haiku', mcp: 'haiku' };
+let aiFallback = true;
 const summaries = createSummaries({
-  storage: localStorage,
+  storage: { getItem: (key) => (key === 'summaries.ai' ? String(aiChoices.summaries !== 'local') : localStorage.getItem(key)) },
   lookup: (items) => window.__TAURI__.core.invoke('summary_lookup', { items }),
   make: (text, mode) => window.__TAURI__.core.invoke('summary_make', { text, mode }),
   onChange: () => drawSummaries(),
@@ -2507,8 +2511,6 @@ function syncSummarySettings() {
   const on = summaries.enabled();
   const ai = summaries.ai();
   $('settings-summaries').checked = on;
-  $('settings-summaries-ai').checked = ai;
-  $('settings-summaries-ai').disabled = !on;
   for (const [item] of SUMMARY_ITEMS) {
     for (const radio of document.getElementsByName(`summary-${item}`)) {
       radio.checked = radio.value === summaries.mode(item);
@@ -2526,24 +2528,84 @@ function setSummaries(on) {
 }
 
 $('settings-summaries').onchange = (event) => setSummaries(event.target.checked);
-$('settings-summaries-ai').onchange = async (event) => {
-  const toggle = event.target;
-  if (toggle.checked && chats.size) {
-    toggle.disabled = true;
-    // A failed count still asks, with what the tabs alone would cost.
-    const count = await openChatTexts().then((pairs) => summaries.pending(pairs)).catch(() => chats.size);
-    toggle.disabled = false;
-    const tokens = (count * TOKENS_PER_TEXT).toLocaleString(currentLanguage());
-    if (count && !await askConfirm(t('summary.confirm.title'), tp('summary.confirm.text', chats.size, { tokens }), t('summary.confirm.action'))) {
-      toggle.checked = false;
-      return;
-    }
-  }
-  localStorage.setItem('summaries.ai', toggle.checked);
-  syncSummarySettings();
-  summaries.reset();
-  if (toggle.checked) prefetchSummaries();
+const AI_MODELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' };
+const AI_CHOICES = {
+  summaries: ['local', ...Object.keys(AI_MODELS)], titles: Object.keys(AI_MODELS), ask: Object.keys(AI_MODELS), mcp: ['local', ...Object.keys(AI_MODELS)],
 };
+function aiOption(value) {
+  const option = new Option('', value);
+  const label = node('span', 'opt', value === 'local' ? t('settings.ai.local') : AI_MODELS[value]);
+  label.append(node('small', '', t(`settings.ai.${value}.hint`)));
+  option.append(label, node('span', 'opt__meta', t(value === 'local' ? 'settings.ai.meta.local' : 'settings.ai.meta.account')));
+  return option;
+}
+function drawAiModels() {
+  for (const feature of Object.keys(AI_CHOICES)) $(`settings-ai-${feature}`).value = aiChoices[feature];
+  $('settings-ai-fallback').checked = aiFallback;
+}
+for (const [feature, values] of Object.entries(AI_CHOICES)) {
+  const select = $(`settings-ai-${feature}`);
+  select.append(...values.map(aiOption));
+  select.onchange = async () => {
+    const before = aiChoices[feature];
+    const value = select.value;
+    // Summarizing the open chats spends tokens, so the first AI choice for summaries asks, as the old switch did.
+    if (feature === 'summaries' && before === 'local' && chats.size) {
+      select.disabled = true;
+      // A failed count still asks, with what the tabs alone would cost.
+      const count = await openChatTexts().then((pairs) => summaries.pending(pairs)).catch(() => chats.size);
+      select.disabled = false;
+      const tokens = (count * TOKENS_PER_TEXT).toLocaleString(currentLanguage());
+      if (count && !await askConfirm(t('summary.confirm.title'), tp('summary.confirm.text', chats.size, { tokens }), t('summary.confirm.action'))) {
+        select.value = before;
+        return;
+      }
+    }
+    try {
+      await deck.aiModelSet(feature, value);
+    } catch (error) {
+      select.value = before;
+      return showStatus('settings-ai-status', t('settings.ai.error', { error }), true);
+    }
+    aiChoices[feature] = value;
+    if (feature !== 'summaries') return;
+    syncSummarySettings();
+    summaries.reset();
+    if (value !== 'local') prefetchSummaries();
+  };
+}
+$('settings-ai-fallback').onchange = (event) => {
+  const on = event.target.checked;
+  deck.aiFallbackSet(on).then(() => { aiFallback = on; }, (error) => {
+    event.target.checked = aiFallback;
+    showStatus('settings-ai-status', t('settings.ai.error', { error }), true);
+  });
+};
+// Summaries had their own AI switch: a person who turned it on keeps Haiku.
+async function loadAiModels() {
+  try {
+    const stored = await deck.aiModels();
+    Object.assign(aiChoices, stored.models);
+    aiFallback = stored.fallback;
+    const old = localStorage.getItem('summaries.ai');
+    if (old !== null) {
+      localStorage.removeItem('summaries.ai');
+      if (old === 'true' && aiChoices.summaries === 'local') {
+        await deck.aiModelSet('summaries', 'haiku');
+        aiChoices.summaries = 'haiku';
+      }
+    }
+  } catch (error) {
+    deck.debugLog('ui', `ai models not loaded: ${error}`);
+  }
+  drawAiModels();
+  syncSummarySettings();
+  if (aiChoices.summaries !== 'local') {
+    summaries.reset();
+    prefetchSummaries();
+  }
+}
+loadAiModels();
 for (const [item] of SUMMARY_ITEMS) {
   for (const radio of document.getElementsByName(`summary-${item}`)) {
     radio.onchange = () => {
@@ -7254,7 +7316,7 @@ async function askAi() {
   button.textContent = t('palette.ask.pending');
   paletteLoading = t('palette.searching-ai');
   drawPalette();
-  const reply = await deck.searchAi({ model: $('palette-model').value, effort: $('palette-effort').value, rename: false, excerpts: sendsExcerpts() }, query)
+  const reply = await deck.searchAi({ effort: $('palette-effort').value, rename: false, excerpts: sendsExcerpts() }, query)
     .catch((error) => ({ error: String(error) }));
   button.disabled = false;
   button.removeAttribute('aria-busy');
@@ -9507,7 +9569,7 @@ mcpBody.onchange = ({ target }) => {
     target.dispatchEvent(new Event('input'));
   });
 };
-// The AI fallback is one Haiku request at low effort, as mcp_from_prompt in organizer.rs sends it: ~1,400 tokens of overhead, ~110 of instructions, ~80 out, plus the description.
+// The AI fallback is one request at low effort, as mcp_from_prompt in organizer.rs sends it: ~1,400 tokens of overhead, ~110 of instructions, ~80 out, plus the description.
 const mcpAskTokens = (text) => 1590 + Math.ceil(text.length / 4);
 function syncMcpAsk() {
   $('mcp-ask-run').disabled = !$('mcp-ask').value.trim();
@@ -9557,8 +9619,9 @@ $('mcp-ask-run').onclick = async () => {
     return;
   }
   const tokens = mcpAskTokens(text);
-  $('mcp-ask-cost').textContent = `${reply?.error ?? t('mcp.add.no-server')} ${tp('mcp.add.estimate', tokens, { count: tokens.toLocaleString() })}.`;
-  $('mcp-ask-ai').hidden = false;
+  const ai = aiChoices.mcp !== 'local';
+  $('mcp-ask-cost').textContent = ai ? `${reply?.error ?? t('mcp.add.no-server')} ${tp('mcp.add.estimate', tokens, { count: tokens.toLocaleString(), model: AI_MODELS[aiChoices.mcp] })}.` : (reply?.error ?? t('mcp.add.no-server'));
+  $('mcp-ask-ai').hidden = !ai;
 };
 $('mcp-ask-ai').onclick = async () => {
   const scope = mcpScope;
@@ -9566,7 +9629,7 @@ $('mcp-ask-ai').onclick = async () => {
   if (!scope || !text || $('mcp-ask-ai').disabled) return;
   $('mcp-ask-ai').disabled = true;
   $('mcp-ask-run').disabled = true;
-  $('mcp-ask-cost').textContent = t('mcp.add.asking');
+  $('mcp-ask-cost').textContent = t('mcp.add.asking', { model: AI_MODELS[aiChoices.mcp] });
   const reply = await deck.mcpFromPrompt(text).catch((error) => ({ error: String(error) }));
   $('mcp-ask-ai').disabled = false;
   if (mcpScope !== scope) return;

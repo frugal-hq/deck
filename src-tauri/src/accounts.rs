@@ -1400,53 +1400,6 @@ pub fn settings_set_keep_transcripts(accounts: State<Mutex<Accounts>>, on: Value
     let Some(on) = on.as_bool() else { return Ok(()); };
     accounts.lock().unwrap().set_keep_transcripts(on).map_err(|e| e.to_string())
 }
-#[tauri::command]
-pub fn accounts_get(accounts: State<Mutex<Accounts>>) -> Value { accounts.lock().unwrap().snapshot(now()) }
-#[tauri::command]
-pub fn settings_roles(accounts: State<Mutex<Accounts>>) -> bool { accounts.lock().unwrap().roles() }
-#[tauri::command]
-pub fn settings_set_roles(app: AppHandle, accounts: State<Mutex<Accounts>>, on: Value) -> std::result::Result<(), String> {
-    let Some(on) = on.as_bool() else { return Ok(()); };
-    let mut a = accounts.lock().unwrap();
-    a.set_roles(on).and_then(|()| publish(&app, &mut a)).map_err(|e| e.to_string())
-}
-#[tauri::command]
-pub fn accounts_rename(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String, name: Value) -> std::result::Result<(), String> {
-    let mut a = accounts.lock().unwrap();
-    if a.rename_account(&id, &name).map_err(|e| e.to_string())? { publish(&app, &mut a).map_err(|e| e.to_string())?; }
-    Ok(())
-}
-#[tauri::command]
-pub fn accounts_set_cap(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String, field: String, value: Value) -> std::result::Result<(), String> {
-    let mut a = accounts.lock().unwrap();
-    if a.set_account_cap(&id, &field, &value).map_err(|e| e.to_string())? { publish(&app, &mut a).map_err(|e| e.to_string())?; }
-    Ok(())
-}
-#[tauri::command]
-pub fn accounts_set_primary(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String) -> std::result::Result<Value, String> {
-    let mut a = accounts.lock().unwrap();
-    if !a.claude_accounts().iter().any(|a| a["id"] == id) { return Ok(json!({"error": crate::i18n::t("error.invalid-request", &[])})); }
-    a.set_primary(&id).and_then(|()| publish(&app, &mut a)).map_err(|e| e.to_string())?;
-    read_now(&app, &id);
-    Ok(json!({"ok": true}))
-}
-
-// main.js:404-408: the account a chat moves to shows its limits now instead of after its first turn; the main account has no -p reading.
-pub fn read_now(app: &AppHandle, id: &str) {
-    let Some(claude) = crate::chat::find_claude() else { return; };
-    let (app, id) = (app.clone(), id.to_owned());
-    thread::spawn(move || {
-        let accounts = app.state::<Mutex<Accounts>>();
-        if Accounts::refresh_readings(&accounts, &claude, &crate::chat::clean_env(), &HashSet::new(), Some(&id)).unwrap_or(false) {
-            let _ = publish(&app, &mut accounts.lock().unwrap());
-        }
-    });
-}
-
-// Electron's `refreshing`: held by accounts:refresh, awaited by accounts:remove.
-static REFRESHING: Mutex<()> = Mutex::new(());
-
-#[tauri::command]
 // A stored API key is printable text with no whitespace, as frugal reads it.
 fn valid_api_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 4096 && !key.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -1509,6 +1462,53 @@ pub fn higgsfield_delete_key(app: AppHandle, accounts: State<Mutex<Accounts>>) -
     }
     publish(&app, &mut a).map_err(|e| e.to_string())
 }
+#[tauri::command]
+pub fn accounts_get(accounts: State<Mutex<Accounts>>) -> Value { accounts.lock().unwrap().snapshot(now()) }
+#[tauri::command]
+pub fn settings_roles(accounts: State<Mutex<Accounts>>) -> bool { accounts.lock().unwrap().roles() }
+#[tauri::command]
+pub fn settings_set_roles(app: AppHandle, accounts: State<Mutex<Accounts>>, on: Value) -> std::result::Result<(), String> {
+    let Some(on) = on.as_bool() else { return Ok(()); };
+    let mut a = accounts.lock().unwrap();
+    a.set_roles(on).and_then(|()| publish(&app, &mut a)).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn accounts_rename(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String, name: Value) -> std::result::Result<(), String> {
+    let mut a = accounts.lock().unwrap();
+    if a.rename_account(&id, &name).map_err(|e| e.to_string())? { publish(&app, &mut a).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+#[tauri::command]
+pub fn accounts_set_cap(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String, field: String, value: Value) -> std::result::Result<(), String> {
+    let mut a = accounts.lock().unwrap();
+    if a.set_account_cap(&id, &field, &value).map_err(|e| e.to_string())? { publish(&app, &mut a).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+#[tauri::command]
+pub fn accounts_set_primary(app: AppHandle, accounts: State<Mutex<Accounts>>, id: String) -> std::result::Result<Value, String> {
+    let mut a = accounts.lock().unwrap();
+    if !a.claude_accounts().iter().any(|a| a["id"] == id) { return Ok(json!({"error": crate::i18n::t("error.invalid-request", &[])})); }
+    a.set_primary(&id).and_then(|()| publish(&app, &mut a)).map_err(|e| e.to_string())?;
+    read_now(&app, &id);
+    Ok(json!({"ok": true}))
+}
+
+// main.js:404-408: the account a chat moves to shows its limits now instead of after its first turn; the main account has no -p reading.
+pub fn read_now(app: &AppHandle, id: &str) {
+    let Some(claude) = crate::chat::find_claude() else { return; };
+    let (app, id) = (app.clone(), id.to_owned());
+    thread::spawn(move || {
+        let accounts = app.state::<Mutex<Accounts>>();
+        if Accounts::refresh_readings(&accounts, &claude, &crate::chat::clean_env(), &HashSet::new(), Some(&id)).unwrap_or(false) {
+            let _ = publish(&app, &mut accounts.lock().unwrap());
+        }
+    });
+}
+
+// Electron's `refreshing`: held by accounts:refresh, awaited by accounts:remove.
+static REFRESHING: Mutex<()> = Mutex::new(());
+
+#[tauri::command]
 pub async fn accounts_refresh(app: AppHandle) {
     let _ = tauri::async_runtime::spawn_blocking(move || refresh(&app, false)).await;
 }
@@ -2367,6 +2367,50 @@ openrouter/meta/llama:free
     }
 
     #[test]
+    fn api_keys_are_non_empty_without_whitespace() {
+        assert!(valid_api_key("sk-abc_123"));
+        for bad in ["", " ", "sk abc", "sk-abc\n", "\tsk", "sk\u{a0}abc", "sk\0abc"] { assert!(!valid_api_key(bad), "{bad:?}"); }
+        assert!(!valid_api_key(&"k".repeat(4097)));
+    }
+
+    #[test]
+    fn higgsfield_keys_are_id_colon_secret() {
+        assert!(valid_higgsfield_key("e5d1:s3cr3t") && valid_higgsfield_key("id:se:cret"));
+        for bad in ["", "e5d1", ":secret", "id:", ":", "id: secret", "id:sec ret", "id:secret\n"] { assert!(!valid_higgsfield_key(bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn changing_a_key_replaces_only_the_key() {
+        let temp = TempDir::new();
+        let accounts = temp.accounts();
+        let stored = json!({"accounts": [
+            {"id": "ds", "kind": "api", "provider": "deepseek", "model": "m", "needs_login": true, "spend_limit": 5.0, "spend": {"usd": 1.5}},
+            {"id": "oc", "kind": "opencode", "model": "opencode/big-pickle"}
+        ]});
+        write_json(&accounts.frugal_file(), &stored).unwrap();
+        let key = temp.0.join(".frugal/api-ds/key");
+        assert!(replace_api_key(&temp.0, "ds", "sk-new").unwrap());
+        assert_eq!(fs::read_to_string(&key).unwrap(), "sk-new\n");
+        let mut expected = stored.clone();
+        expected["accounts"][0].as_object_mut().unwrap().remove("needs_login");
+        assert_eq!(read_json(&accounts.frugal_file(), json!({})), expected, "the 401 mark clears and nothing else in frugal's file changes");
+        assert!(!replace_api_key(&temp.0, "oc", "sk-new").unwrap() && !replace_api_key(&temp.0, "nope", "sk-new").unwrap(), "only an api account has a key to change");
+        assert!(!temp.0.join(".frugal/api-oc").exists());
+    }
+
+    #[test]
+    fn higgsfield_stays_out_of_frugals_account_list() {
+        let temp = TempDir::new();
+        let mut accounts = temp.accounts();
+        assert_eq!(accounts.snapshot(0.0)["higgsfield"], Value::Null);
+        write_key_file(&higgsfield_file(&temp.0), "e5d1:s3cr3t").unwrap();
+        let snapshot = accounts.snapshot(0.0);
+        assert_eq!(snapshot["higgsfield"], json!({"tail": "e5d1"}), "the card shows the id's tail, never the secret");
+        assert!(snapshot["others"].as_array().unwrap().is_empty(), "no delegate entry");
+        assert!(!accounts.frugal_file().exists(), "frugal's accounts.json is not created or touched");
+    }
+
+    #[test]
     fn openrouter_and_deepseek_keys_list_as_their_own_kinds() {
         let temp = TempDir::new();
         let mut accounts = temp.accounts();
@@ -2413,50 +2457,6 @@ openrouter/meta/llama:free
         fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY":"k","tokens":null}"#).unwrap();
         assert_eq!(codex_plan(&dir), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
-    #[test]
-    fn api_keys_are_non_empty_without_whitespace() {
-        assert!(valid_api_key("sk-abc_123"));
-        for bad in ["", " ", "sk abc", "sk-abc\n", "\tsk", "sk\u{a0}abc", "sk\0abc"] { assert!(!valid_api_key(bad), "{bad:?}"); }
-        assert!(!valid_api_key(&"k".repeat(4097)));
-    }
-
-    #[test]
-    fn higgsfield_keys_are_id_colon_secret() {
-        assert!(valid_higgsfield_key("e5d1:s3cr3t") && valid_higgsfield_key("id:se:cret"));
-        for bad in ["", "e5d1", ":secret", "id:", ":", "id: secret", "id:sec ret", "id:secret\n"] { assert!(!valid_higgsfield_key(bad), "{bad:?}"); }
-    }
-
-    #[test]
-    fn changing_a_key_replaces_only_the_key() {
-        let temp = TempDir::new();
-        let accounts = temp.accounts();
-        let stored = json!({"accounts": [
-            {"id": "ds", "kind": "api", "provider": "deepseek", "model": "m", "needs_login": true, "spend_limit": 5.0, "spend": {"usd": 1.5}},
-            {"id": "oc", "kind": "opencode", "model": "opencode/big-pickle"}
-        ]});
-        write_json(&accounts.frugal_file(), &stored).unwrap();
-        let key = temp.0.join(".frugal/api-ds/key");
-        assert!(replace_api_key(&temp.0, "ds", "sk-new").unwrap());
-        assert_eq!(fs::read_to_string(&key).unwrap(), "sk-new\n");
-        let mut expected = stored.clone();
-        expected["accounts"][0].as_object_mut().unwrap().remove("needs_login");
-        assert_eq!(read_json(&accounts.frugal_file(), json!({})), expected, "the 401 mark clears and nothing else in frugal's file changes");
-        assert!(!replace_api_key(&temp.0, "oc", "sk-new").unwrap() && !replace_api_key(&temp.0, "nope", "sk-new").unwrap(), "only an api account has a key to change");
-        assert!(!temp.0.join(".frugal/api-oc").exists());
-    }
-
-    #[test]
-    fn higgsfield_stays_out_of_frugals_account_list() {
-        let temp = TempDir::new();
-        let mut accounts = temp.accounts();
-        assert_eq!(accounts.snapshot(0.0)["higgsfield"], Value::Null);
-        write_key_file(&higgsfield_file(&temp.0), "e5d1:s3cr3t").unwrap();
-        let snapshot = accounts.snapshot(0.0);
-        assert_eq!(snapshot["higgsfield"], json!({"tail": "e5d1"}), "the card shows the id's tail, never the secret");
-        assert!(snapshot["others"].as_array().unwrap().is_empty(), "no delegate entry");
-        assert!(!accounts.frugal_file().exists(), "frugal's accounts.json is not created or touched");
-    }
-
     }
 
     #[test]

@@ -783,10 +783,20 @@ pub async fn joins_run(app: AppHandle, options: Value) -> Value {
 #[tauri::command]
 pub async fn search_ai(app: AppHandle, options: Value, query: String) -> Value {
     if query.trim().is_empty() || query.encode_utf16().count() > 2000 { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); }
+    let Some(pick) = crate::ai_models::pick(&app, crate::ai_models::Feature::Ask) else { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); };
     let found = Arc::new(Mutex::new(Vec::new()));
     let out = found.clone();
+    let mut options = options;
+    if let Some(options) = options.as_object_mut() { options.insert("model".into(), json!(pick.alias)); }
     let mut reply = in_background(app, options, move |app, claude, env, options, run| {
-        let ids = search(claude, env, &query, slice(&app.state::<Index>().get("sessions")), &index::open_read()?, options, run, SEARCH_TIMEOUT_MS)?;
+        let stopped = run.stopped.clone();
+        let sessions = app.state::<Index>().get("sessions");
+        let db = index::open_read()?;
+        let ids = pick.run(|_| !stopped.load(Ordering::Relaxed), |alias| {
+            let mut options = options.clone();
+            options["model"] = json!(alias);
+            search(claude, env, &query, slice(&sessions), &db, &options, run, SEARCH_TIMEOUT_MS)
+        })?;
         *out.lock().unwrap() = ids;
         Ok(())
     }).await;
@@ -794,7 +804,7 @@ pub async fn search_ai(app: AppHandle, options: Value, query: String) -> Value {
     reply
 }
 
-// Always Haiku at low effort: three fields from a sentence need no bigger model, and the person checks the form before adding.
+// Haiku at low effort unless Settings > Providers > Usage says otherwise: three fields from a sentence need no bigger model, and the person checks the form before adding.
 // The renderer's estimate (mcpAskTokens in app.js) counts this system prompt as ~110 tokens.
 fn mcp_schema() -> Value {
     json!({"type": "object", "properties": {"name": {"type": "string"}, "transport": {"type": "string", "enum": ["http", "sse", "stdio"]}, "target": {"type": "string"}, "note": {"type": "string"}}, "required": ["name", "transport", "target"]})
@@ -807,11 +817,16 @@ fn mcp_system() -> String {
 #[tauri::command]
 pub async fn mcp_from_prompt(app: AppHandle, prompt: String) -> Value {
     if prompt.trim().is_empty() || prompt.encode_utf16().count() > 2000 { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); }
+    // Set to Local, the registry and known-server lookup stay and the model request does not run.
+    let Some(pick) = crate::ai_models::pick(&app, crate::ai_models::Feature::Mcp) else { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); };
     let found = Arc::new(Mutex::new(Value::Null));
     let out = found.clone();
-    let mut reply = in_background(app, json!({ "model": "haiku", "effort": "low", "rename": false }), move |_, claude, env, _, run| {
-        let request = Options { claude: claude.to_owned(), env: env.clone(), model: "haiku".into(), effort: "low".into() };
-        *out.lock().unwrap() = ask_claude(&request, &mcp_schema(), &mcp_system(), &prompt, run, SEARCH_TIMEOUT_MS)?;
+    let mut reply = in_background(app, json!({ "model": pick.alias, "effort": "low", "rename": false }), move |_, claude, env, _, run| {
+        let stopped = run.stopped.clone();
+        *out.lock().unwrap() = pick.run(|_| !stopped.load(Ordering::Relaxed), |alias| {
+            let request = Options { claude: claude.to_owned(), env: env.clone(), model: alias.into(), effort: "low".into() };
+            ask_claude(&request, &mcp_schema(), &mcp_system(), &prompt, run, SEARCH_TIMEOUT_MS)
+        })?;
         Ok(())
     }).await;
     reply["server"] = found.lock().unwrap().clone();

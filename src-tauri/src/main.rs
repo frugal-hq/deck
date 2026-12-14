@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod ai_models;
 mod activity;
 mod archive;
 mod chat;
@@ -290,13 +291,13 @@ fn main() {
             accounts::accounts_set_order,
             accounts::accounts_logout,
             accounts::accounts_remove,
+            accounts::account_set_key,
+            accounts::higgsfield_set_key,
+            accounts::higgsfield_delete_key,
             accounts::mcp_set,
             voice::voice_mode,
             os::permissions_set,
             voice::voice_status,
-            accounts::account_set_key,
-            accounts::higgsfield_set_key,
-            accounts::higgsfield_delete_key,
             voice::voice_prepare,
             voice::voice_transcribe,
             rec_windows::rec_open,
@@ -397,6 +398,9 @@ fn main() {
             organizer::topics_run,
             organizer::topics_run_code,
             organizer::workspaces_run_code,
+            ai_models::ai_models_get,
+            ai_models::ai_models_set,
+            ai_models::ai_fallback_set,
             organizer::search_ai,
             organizer::mcp_from_prompt,
             mcp::mcp_lookup,

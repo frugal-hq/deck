@@ -1,4 +1,4 @@
-// Settings > Chats > Summaries: Haiku shortens long titles and details on the primary account, through the same isolated
+// Settings > Chats > Summaries: the model chosen in Settings > Providers > Usage shortens long titles and details on the primary account, through the same isolated
 // `claude -p` call as the organizer. Summaries are cached in ~/.frugal-deck/summaries.json; the renderer runs the queue.
 
 use crate::accounts::{read_json, write_json, Accounts};
@@ -166,7 +166,11 @@ enum Failed {
     Other(String),
 }
 
-fn small_model(app: &AppHandle) -> Result<Options, String> { model(app, "haiku", "low") }
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self { Failed::TooLong => f.write_str("reply over the limit"), Failed::Other(error) => f.write_str(error) }
+    }
+}
 
 fn model(app: &AppHandle, model: &str, effort: &str) -> Result<Options, String> {
     let claude = find_claude().ok_or_else(|| no_claude())?.to_string_lossy().into_owned();
@@ -185,7 +189,13 @@ fn make(app: &AppHandle, text: &str, mode: &str) -> Result<String, Failed> {
         Value::String(summary) => return Ok(summary),
         _ => {}
     }
-    let options = small_model(app).map_err(Failed::Other)?;
+    let Some(pick) = crate::ai_models::pick(app, crate::ai_models::Feature::Summaries) else { return Err(Failed::Other(crate::i18n::t("error.invalid-request", &[]))); };
+    // A reply over the limit is the model's answer, not a failure of it, so only the other errors try Haiku.
+    pick.run(|failed| matches!(failed, Failed::Other(_)), |alias| ask(app, alias, text, mode))
+}
+
+fn ask(app: &AppHandle, alias: &str, text: &str, mode: &str) -> Result<String, Failed> {
+    let options = model(app, alias, "low").map_err(Failed::Other)?;
     let schema = json!({"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]});
     let (system, input) = prompt(text, mode);
     let mut ask = system.clone();
@@ -241,17 +251,21 @@ const ICON_TIMEOUT_MS: u64 = 120_000;
 #[tauri::command]
 pub async fn sidebar_icon_generate(app: AppHandle, text: String, name: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let options = model(&app, "sonnet", "low")?;
+        let Some(pick) = crate::ai_models::pick(&app, crate::ai_models::Feature::Titles) else { return Err(crate::i18n::t("error.invalid-request", &[])); };
         let schema = json!({
             "type": "object", "additionalProperties": false, "required": ["icons"],
             "properties": {"icons": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string"}}}
         });
-        let reply = ask_claude(&options, &schema, ICON_SYSTEM, &clip(&text), &mut Run::default(), ICON_TIMEOUT_MS)
-            .map_err(|error| error.to_string())?;
-        let svgs = reply["icons"].as_array().map(|icons| icons.iter().filter_map(|icon| icon.as_str().map(str::to_owned)).take(3).collect()).unwrap_or_default();
-        let saved = crate::svg_icons::save_all(&crate::svg_icons::dir(&app), &name, svgs);
-        if saved.is_empty() { return Err(crate::i18n::t("error.claude-no-result", &[])); }
-        Ok(Value::Array(saved))
+        // An error or a reply with no usable icon is a failure of the model.
+        pick.run(|_| true, |alias| {
+            let options = model(&app, alias, "low")?;
+            let reply = ask_claude(&options, &schema, ICON_SYSTEM, &clip(&text), &mut Run::default(), ICON_TIMEOUT_MS)
+                .map_err(|error| error.to_string())?;
+            let svgs = reply["icons"].as_array().map(|icons| icons.iter().filter_map(|icon| icon.as_str().map(str::to_owned)).take(3).collect()).unwrap_or_default();
+            let saved = crate::svg_icons::save_all(&crate::svg_icons::dir(&app), &name, svgs);
+            if saved.is_empty() { return Err(crate::i18n::t("error.claude-no-result", &[])); }
+            Ok(Value::Array(saved))
+        })
     }).await.map_err(|error| error.to_string())?
 }
 
