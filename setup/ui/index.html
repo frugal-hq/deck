@@ -52,9 +52,14 @@
   .inventory caption { margin-bottom: var(--space-2xs); text-align: start; font-weight: 500; }
   .inventory caption .warn { display: block; font-weight: 400; }
   .inventory th, .inventory td { padding: var(--space-2xs); border-bottom: var(--rule-hair) solid var(--color-rule); vertical-align: top; text-align: start; }
-  .inventory th { font-weight: 500; }
-  .inventory th:last-child { width: 96px; }
-  #clean-plugins th:nth-child(3) { width: 28%; }
+  .inventory th { font-weight: 500; font-size: var(--text-xs); }
+  .inventory td:last-child select { width: 100%; min-width: 0; padding-inline: var(--space-xs); }
+  .inventory th:last-child { width: 104px; }
+  #clean-plugins th:nth-child(1) { width: 17%; }
+  #clean-plugins th:nth-child(2) { width: 11%; }
+  #clean-plugins th:nth-child(3) { width: 24%; }
+  #clean-plugins th:nth-child(4) { width: 14%; }
+  #clean-plugins th:nth-child(5) { width: 14%; }
   .inventory td { white-space: pre-line; }
   .check { display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; }
   .check input { appearance: none; display: grid; place-content: center; width: 16px; height: 16px; margin: 0; border-radius: 4px; background: var(--color-paper-3); }
