@@ -32,14 +32,16 @@
   // localStorage is mirrored to ~/.frugal-deck/ui.json (window.__deckUi, from main.rs): keys missing here come back from
   // it, so a reinstall or a cleared WebView2 folder keeps the settings, and the installer can preset the language.
   try {
-    for (const [key, value] of Object.entries(window.__deckUi ?? {})) {
+    for (const [key, value] of Object.entries(sessionStorage.getItem('deckUiImported') ? {} : window.__deckUi ?? {})) {
       if (typeof value === 'string' && localStorage.getItem(key) === null) localStorage.setItem(key, value);
     }
   } catch {}
   debugOn = localStorage.getItem('debugLog') === 'true';
   let uiTimer = null;
+  let uiPaused = false;
   const saveUi = () => {
     clearTimeout(uiTimer);
+    if (uiPaused) return;
     uiTimer = setTimeout(() => invoke('ui:save', { values: { ...localStorage } }).catch((error) => console.warn('ui:save', error)), 500);
   };
   for (const name of ['setItem', 'removeItem', 'clear']) {
@@ -106,6 +108,24 @@
   });
 
   window.deck = {
+    pauseUiSave() {
+      clearTimeout(uiTimer);
+      uiPaused = true;
+      return (values) => {
+        try {
+          if (values) {
+            sessionStorage.setItem('deckUiImported', 'true');
+            localStorage.clear();
+            for (const [key, value] of Object.entries(values)) {
+              if (typeof value === 'string') localStorage.setItem(key, value);
+            }
+          }
+        } finally {
+          uiPaused = false;
+          saveUi();
+        }
+      };
+    },
     pickFolder: () => invoke('folder:pick'),
     pickFiles: () => invoke('files:pick'),
     cleanInventory: () => invoke('inventory'),
