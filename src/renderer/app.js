@@ -5300,8 +5300,9 @@ function answerTrustPrompt(chat) {
 }
 
 // A shortcut is a combo like "Ctrl+Shift+K". The Settings > Shortcuts rows record it; the handlers below compare against it.
-const SHORTCUTS = { palette: 'Ctrl+Shift+K', send: 'Ctrl+Enter', rec: 'Ctrl+Shift+R' };
-const shortcutName = (action) => t(action === 'rec' ? 'settings.recorder.title' : `settings.shortcuts.${action}.label`);
+const SHORTCUTS = { palette: 'Ctrl+Shift+K', send: 'Ctrl+Enter', rec: 'Ctrl+Shift+R', snap: 'Alt+Shift+S' };
+const SHORTCUT_TITLES = { rec: 'settings.recorder.title', snap: 'settings.snap.title' };
+const shortcutName = (action) => t(SHORTCUT_TITLES[action] ?? `settings.shortcuts.${action}.label`);
 function savedShortcuts() {
   try { return JSON.parse(localStorage.getItem('shortcuts')) ?? {}; } catch { return {}; }
 }
@@ -5353,6 +5354,19 @@ function setShortcut(action, combo) {
   stopRecording();
   shortcutWarning(action);
   drawShortcut(action);
+  if (action === 'snap') drawSnap();
+}
+// Deck Snap's is a global hotkey: Windows must take the keys before they are saved, else the old ones stay.
+async function setSnapShortcut(combo) {
+  const on = snapOn();
+  const result = await callSnap('snap_hotkey', { on, combo });
+  if (result.error) return shortcutWarning('snap', t('snap.hotkey.failed', { error: result.error }));
+  if (result.failed.length) {
+    const previous = shortcutOf('snap');
+    await callSnap('snap_hotkey', { on, combo: previous });
+    return shortcutWarning('snap', t('snap.hotkey.taken', { keys: result.failed.join(', ') }));
+  }
+  setShortcut('snap', combo);
 }
 for (const action of Object.keys(SHORTCUTS)) {
   const row = shortcutRow(action);
@@ -5372,16 +5386,19 @@ for (const action of Object.keys(SHORTCUTS)) {
   };
   drawShortcut(action);
 }
-$('settings-recorder-keys').setAttribute('aria-label', t('settings.shortcuts.change', { name: shortcutName('rec') }));
-$('settings-recorder-keys').onclick = () => {
-  clearSettingsSearch();
-  showSettingsSection('shortcuts', 'tools');
-  shortcutRow('rec').querySelector('[data-edit]').focus();
-};
+for (const [action, id] of [['rec', 'settings-recorder-keys'], ['snap', 'settings-snap-keys']]) {
+  $(id).setAttribute('aria-label', t('settings.shortcuts.change', { name: shortcutName(action) }));
+  $(id).onclick = () => {
+    clearSettingsSearch();
+    showSettingsSection('shortcuts', 'tools');
+    shortcutRow(action).querySelector('[data-edit]').focus();
+  };
+}
 $('shortcuts-reset-all').onclick = () => {
   stopRecording();
   localStorage.removeItem('shortcuts');
   for (const action of Object.keys(SHORTCUTS)) { shortcutWarning(action); drawShortcut(action); }
+  drawSnap();
 };
 // Before the palette's own capture listener, so a key pressed while recording is only recorded.
 window.addEventListener('keydown', (event) => {
@@ -5396,7 +5413,8 @@ window.addEventListener('keydown', (event) => {
   if (!event.ctrlKey && !event.altKey) return shortcutWarning(action, t('settings.shortcuts.need-modifier'));
   const clash = Object.keys(SHORTCUTS).find((other) => other !== action && shortcutOf(other) === combo);
   if (clash) return shortcutWarning(action, t('settings.shortcuts.clash', { name: shortcutName(clash) }));
-  setShortcut(action, combo);
+  if (action === 'snap') setSnapShortcut(combo);
+  else setShortcut(action, combo);
 }, true);
 
 const confirmsClose = () => localStorage.getItem('confirmClose') !== 'false';
@@ -5786,7 +5804,7 @@ function drawNotices(list) {
   if (key === noticesKey) return;
   noticesKey = key;
   notices = list;
-  $('notices-open').hidden = !list.length;
+  $('notices-open').hidden = !topBarOn('notices') || !list.length;
   $('notices-count').textContent = list.length ? tp('notices.count', list.length) : '';
   $('notices-status').hidden = true;
   $('notices-list').replaceChildren(...list.map(noticeRow));
@@ -7231,7 +7249,7 @@ paletteQuery.onkeydown = (event) => {
 // Capture phase: xterm must never see this key, and Ctrl+K stays with the TUI (delete to end of line).
 window.addEventListener('keydown', (event) => {
   const palette = matchesShortcut(event, 'palette');
-  const record = !document.querySelector('dialog:modal') && matchesShortcut(event, 'rec') && !$('record').hidden && !$('record').disabled;
+  const record = !document.querySelector('dialog:modal') && matchesShortcut(event, 'rec') && (recorderOn() || recorder.recording) && !$('record').disabled;
   if (!palette && !record) return;
   event.preventDefault();
   event.stopPropagation();
@@ -8241,6 +8259,9 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-reopen').checked = reopensChats();
   $('settings-recorder').checked = recorderOn();
   $('settings-snap').checked = snapOn();
+  $('settings-recorder-bar').checked = toolBarOn('recorder');
+  $('settings-snap-bar').checked = toolBarOn('snap');
+  drawTopBarSettings();
   showSnapFolder();
   $('settings-volume').value = notifyVolume();
   drawSettingsVolume($('settings-volume'));
@@ -10720,6 +10741,8 @@ $('undo-close').onclick = () => {
 // Deck Rec (Settings > Tools, off by default): the toolbar button and the shortcut open its window (rec.html). While it
 // records, the button shows the time and still opens it, and the shortcut stops the recording.
 const recorderOn = () => localStorage.getItem('recorder') === 'true';
+// Whether a tool's button sits next to the chat. On unless turned off, so a tool switched on before this setting keeps its button.
+const toolBarOn = (tool) => localStorage.getItem(`${tool}Bar`) !== 'false';
 const settle = (call) => call.catch((error) => ({ error: String(error) }));
 // Set while a recording is being prepared for a chat: shows the transcription progress.
 let onTranscribe = null;
@@ -10743,7 +10766,7 @@ function drawRecorder() {
   const button = $('record');
   const on = recorder.recording;
   // Turned off mid-recording, the button stays until the recording stops.
-  button.hidden = !recorderOn() && !on;
+  button.hidden = !(recorderOn() && toolBarOn('recorder')) && !on;
   button.classList.toggle('btn--icon', !on);
   if (on) button.setAttribute('aria-pressed', 'true');
   else button.removeAttribute('aria-pressed');
@@ -10751,6 +10774,7 @@ function drawRecorder() {
   button.dataset.tip = t(on ? 'recorder.open.tip' : 'recorder.button.tip');
   $('settings-recordings').disabled = !recorderOn();
   $('settings-recorder-keys').disabled = !recorderOn();
+  $('settings-recorder-bar').disabled = !recorderOn();
   // A recording can outlive every chat, so its button keeps the readout open.
   $('readout').hidden = !chats.get(activeId) && !on;
   $('record-time').hidden = !on;
@@ -10810,6 +10834,10 @@ $('settings-recorder').onchange = (event) => {
   localStorage.setItem('recorder', event.target.checked);
   drawRecorder();
 };
+$('settings-recorder-bar').onchange = (event) => {
+  localStorage.setItem('recorderBar', event.target.checked);
+  drawRecorder();
+};
 $('settings-recordings').onclick = () => openRec('lib');
 
 // Deck Snap (Settings > Tools, off by default): the toolbar button opens its window (snap.html), and while it is on,
@@ -10824,9 +10852,12 @@ function snapWarning(id, text) {
 
 function drawSnap() {
   const on = snapOn();
-  $('screenshot').hidden = !on;
+  $('screenshot').hidden = !(on && toolBarOn('snap'));
   $('settings-screenshots').disabled = !on;
-  callSnap('snap_hotkey', { on }).then((result) => {
+  $('settings-snap-keys').disabled = !on;
+  $('settings-snap-bar').disabled = !on;
+  const combo = shortcutOf('snap');
+  callSnap('snap_hotkey', { on, combo }).then((result) => {
     if (result.error) return snapWarning('settings-snap-warn', t('snap.hotkey.failed', { error: result.error }));
     snapWarning('settings-snap-warn', result.failed.length ? t('snap.hotkey.taken', { keys: result.failed.join(', ') }) : null);
   });
@@ -10858,6 +10889,10 @@ $('screenshot').onclick = async () => {
 };
 $('settings-snap').onchange = (event) => {
   localStorage.setItem('snap', event.target.checked);
+  drawSnap();
+};
+$('settings-snap-bar').onchange = (event) => {
+  localStorage.setItem('snapBar', event.target.checked);
   drawSnap();
 };
 $('settings-screenshots').onclick = async () => {
@@ -11228,8 +11263,27 @@ function lockUpdates(button, locked) {
 }
 
 function drawUpdateBadge() {
-  $('update-badge').hidden = !(deckUpdateAvailable || notifications.has(CLAUDE_UPDATE_NOTICE) || claudeUpdateWithoutNotice);
+  $('update-badge').hidden = !topBarOn('update') || !(deckUpdateAvailable || notifications.has(CLAUDE_UPDATE_NOTICE) || claudeUpdateWithoutNotice);
 }
+
+// Settings > Tools > Top bar: which of the top bar's buttons may show. Settings is always there; the notices and update
+// buttons also wait until there is something to show.
+const topBarOn = (name) => localStorage.getItem(`topBar.${name}`) !== 'false';
+function drawTopBar() {
+  $('new').closest('.split').hidden = !topBarOn('new');
+  $('notices-open').hidden = !topBarOn('notices') || !notices.length;
+  drawUpdateBadge();
+}
+function drawTopBarSettings() {
+  for (const name of ['new', 'notices', 'update']) $(`settings-topbar-${name}`).checked = topBarOn(name);
+}
+for (const name of ['new', 'notices', 'update']) {
+  $(`settings-topbar-${name}`).onchange = (event) => {
+    localStorage.setItem(`topBar.${name}`, event.target.checked);
+    drawTopBar();
+  };
+}
+$('new').closest('.split').hidden = !topBarOn('new');
 
 function newerClaude(version, previous) {
   if (!version || !previous || version === previous) return false;

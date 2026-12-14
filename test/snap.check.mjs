@@ -174,4 +174,14 @@ assert.equal(ed.layoutSize(base, 'c', work).width, 1120);
 assert.equal(ed.layoutSize({ width: 1872, height: 992 }, 'b', work).width, 1872);
 assert.doesNotMatch(editorSource, /\.title\s*=/);
 
+// The Snap hotkey is editable: its combo is sent to Rust at each start and on each change, and the rows and tip follow it.
+assert.match(app, /SHORTCUTS = \{[^}]*snap: 'Alt\+Shift\+S'/);
+assert.match(app, /callSnap\('snap_hotkey', \{ on, combo \}\)/);
+assert.match(rust, /pub async fn snap_hotkey\(app: AppHandle, on: bool, combo: Option<String>\)/);
+assert.match(read('src/renderer/index.html'), /data-row="snap"[\s\S]*data-reset="snap"[\s\S]*data-edit="snap"/);
+assert.match(read('src/renderer/index.html'), /id="screenshot"[^>]*data-kbd="snap"/);
+// Each tool's button next to the chat has its own switch, on until turned off.
+assert.match(app, /\$\('screenshot'\)\.hidden = !\(on && toolBarOn\('snap'\)\)/);
+assert.match(app, /button\.hidden = !\(recorderOn\(\) && toolBarOn\('recorder'\)\) && !on/);
+
 console.log('snap check ok');

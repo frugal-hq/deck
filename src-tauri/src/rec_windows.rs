@@ -11,7 +11,7 @@ use tauri::{
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
     MOD_SHIFT, VIRTUAL_KEY, VK_D, VK_M, VK_N, VK_P, VK_R,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -40,6 +40,7 @@ static REC_KEYS: Hotkeys = Hotkeys {
     name: "rec-hotkeys",
     modifiers: HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_SHIFT.0),
     keys: &HOTKEYS,
+    custom: Mutex::new(None),
     pressed: rec_pressed,
     thread: Mutex::new(None),
 };
@@ -61,6 +62,8 @@ pub(crate) struct Hotkeys {
     pub name: &'static str,
     pub modifiers: HOT_KEY_MODIFIERS,
     pub keys: &'static [(VIRTUAL_KEY, &'static str)],
+    // Replaces `modifiers` and the first key when the user picked other keys.
+    pub custom: Mutex<Option<(HOT_KEY_MODIFIERS, VIRTUAL_KEY)>>,
     pub pressed: fn(&AppHandle, &str),
     pub thread: Mutex<Option<HotkeyThread>>,
 }
@@ -317,36 +320,92 @@ fn rec_pressed(app: &AppHandle, action: &str) {
     let _ = app.emit("rec-hotkey", json!({ "action": action }));
 }
 
+// Keys a global hotkey takes besides letters, digits and F1-F24: the name the renderer sends and the virtual-key code.
+const NAMED_KEYS: &[(&str, u16)] = &[
+    ("Space", 0x20), ("Enter", 0x0D), ("Tab", 0x09), ("Insert", 0x2D), ("Delete", 0x2E), ("Home", 0x24), ("End", 0x23),
+    ("PageUp", 0x21), ("PageDown", 0x22), ("ArrowLeft", 0x25), ("ArrowUp", 0x26), ("ArrowRight", 0x27), ("ArrowDown", 0x28),
+];
+
+fn key_code(name: &str) -> Option<VIRTUAL_KEY> {
+    if let Some(&(_, code)) = NAMED_KEYS.iter().find(|(known, _)| *known == name) {
+        return Some(VIRTUAL_KEY(code));
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_uppercase() || c.is_ascii_digit() => Some(VIRTUAL_KEY(c as u16)),
+        (Some('F'), Some(_)) if name[1..].bytes().all(|b| b.is_ascii_digit()) => {
+            name[1..].parse::<u16>().ok().filter(|n| (1..=24).contains(n)).map(|n| VIRTUAL_KEY(0x6F + n))
+        }
+        _ => None,
+    }
+}
+
+fn key_name(key: VIRTUAL_KEY) -> String {
+    if let Some((name, _)) = NAMED_KEYS.iter().find(|(_, code)| *code == key.0) {
+        return (*name).to_string();
+    }
+    match key.0 {
+        0x70..=0x87 => format!("F{}", key.0 - 0x6F),
+        code => char::from(code as u8).to_string(),
+    }
+}
+
+// "Ctrl+Shift+K" as global hotkey keys. None for a combo Windows cannot register here: no Ctrl or Alt (it would take
+// plain typing), a repeated or unknown modifier, or a key outside letters, digits, F1-F24 and `NAMED_KEYS`.
+pub(crate) fn parse_combo(text: &str) -> Option<(HOT_KEY_MODIFIERS, VIRTUAL_KEY)> {
+    let mut parts: Vec<&str> = text.split('+').collect();
+    let key = key_code(parts.pop()?)?;
+    let mut modifiers = 0;
+    for part in parts {
+        let bit = match part {
+            "Ctrl" => MOD_CONTROL.0,
+            "Alt" => MOD_ALT.0,
+            "Shift" => MOD_SHIFT.0,
+            "Meta" => MOD_WIN.0,
+            _ => return None,
+        };
+        if modifiers & bit != 0 {
+            return None;
+        }
+        modifiers |= bit;
+    }
+    (modifiers & (MOD_CONTROL.0 | MOD_ALT.0) != 0).then_some((HOT_KEY_MODIFIERS(modifiers), key))
+}
+
 // How a key that failed to register is reported: "Ctrl+Shift+R".
 fn combo(modifiers: HOT_KEY_MODIFIERS, key: VIRTUAL_KEY) -> String {
-    let names = [(MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+")];
+    let names = [(MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+"), (MOD_WIN, "Meta+")];
     let held: String = names
         .iter()
         .filter(|(modifier, _)| modifiers.0 & modifier.0 != 0)
         .map(|(_, name)| *name)
         .collect();
-    format!("{held}{}", char::from(key.0 as u8))
+    format!("{held}{}", key_name(key))
 }
 
 fn run_hotkeys(app: AppHandle, set: &'static Hotkeys, ready: mpsc::Sender<(u32, Vec<String>)>) {
     let mut message = MSG::default();
     let mut registered = Vec::new();
     let mut failed = Vec::new();
-    let modifiers = set.modifiers | MOD_NOREPEAT;
+    let (base, keys): (HOT_KEY_MODIFIERS, Vec<(VIRTUAL_KEY, &str)>) = match *set.custom.lock().unwrap() {
+        Some((modifiers, key)) => (modifiers, vec![(key, set.keys[0].1)]),
+        None => (set.modifiers, set.keys.to_vec()),
+    };
+    let modifiers = base | MOD_NOREPEAT;
     unsafe {
         // Create a message queue before publishing the thread ID to hotkeys(false).
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-        for (index, &(key, _)) in set.keys.iter().enumerate() {
+        for (index, &(key, _)) in keys.iter().enumerate() {
             let id = index as i32;
             match RegisterHotKey(None, id, modifiers, u32::from(key.0)) {
                 Ok(()) => registered.push(id),
-                Err(_) => failed.push(combo(set.modifiers, key)),
+                Err(_) => failed.push(combo(base, key)),
             }
         }
         if ready.send((GetCurrentThreadId(), failed)).is_ok() {
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 if message.message == WM_HOTKEY {
-                    if let Some((_, action)) = set.keys.get(message.wParam.0) {
+                    if let Some((_, action)) = keys.get(message.wParam.0) {
                         (set.pressed)(&app, action);
                     }
                 }
@@ -419,6 +478,30 @@ mod tests {
                 (u16::from(b'M'), "mic"),
             ]
         );
+    }
+
+    #[test]
+    fn parses_hotkey_combos() {
+        let parsed = |text| parse_combo(text).map(|(modifiers, key)| (modifiers.0, key.0));
+        assert_eq!(parsed("Alt+Shift+S"), Some((MOD_ALT.0 | MOD_SHIFT.0, u16::from(b'S'))));
+        assert_eq!(parsed("Ctrl+Shift+K"), Some((MOD_CONTROL.0 | MOD_SHIFT.0, u16::from(b'K'))));
+        assert_eq!(parsed("Ctrl+7"), Some((MOD_CONTROL.0, u16::from(b'7'))));
+        assert_eq!(parsed("Ctrl+F"), Some((MOD_CONTROL.0, u16::from(b'F'))));
+        assert_eq!(parsed("Ctrl+F1"), Some((MOD_CONTROL.0, 0x70)));
+        assert_eq!(parsed("Alt+F24"), Some((MOD_ALT.0, 0x87)));
+        assert_eq!(parsed("Ctrl+Meta+Space"), Some((MOD_CONTROL.0 | MOD_WIN.0, 0x20)));
+        assert_eq!(parsed("Alt+ArrowUp"), Some((MOD_ALT.0, 0x26)));
+        for bad in ["", "S", "Alt+", "+S", "Shift+S", "Meta+S", "Ctrl+Ctrl+S", "Ctrl+s", "Ctrl+F0", "Ctrl+F25", "Ctrl+F+1", "Ctrl+;", "Ctrl+Plus", "Ctrl+Escape", "Ctrl+AB", "Super+S", "Ctrl+Alt+S+D"] {
+            assert_eq!(parsed(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_hotkeys_the_way_the_renderer_sends_them() {
+        for text in ["Alt+Shift+S", "Ctrl+Alt+Shift+Meta+F12", "Ctrl+PageDown", "Alt+9"] {
+            let (modifiers, key) = parse_combo(text).unwrap();
+            assert_eq!(combo(modifiers, key), text);
+        }
     }
 
     #[test]

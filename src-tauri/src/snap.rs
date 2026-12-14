@@ -27,6 +27,7 @@ pub(crate) static HOTKEY: Hotkeys = Hotkeys {
     name: "snap-hotkey",
     modifiers: HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_SHIFT.0),
     keys: &[(VK_S, "capture")],
+    custom: Mutex::new(None),
     pressed,
     thread: Mutex::new(None),
 };
@@ -357,10 +358,24 @@ pub async fn snap_ocr(png: Option<String>, path: Option<String>) -> Value {
     recorder::blocking(move || ocr(png, path)).await
 }
 
-// Alt+Shift+S from any app while Deck Snap is on in Settings; on answers {failed} with the keys another app holds.
+// The global hotkey (Alt+Shift+S, or `combo` like "Ctrl+Alt+S" from Settings > Shortcuts) while Deck Snap is on in
+// Settings; on answers {failed} with the keys another app holds. A combo Windows cannot register is an error and
+// changes nothing. The renderer keeps the combo and sends it again at each start.
 #[tauri::command]
-pub async fn snap_hotkey(app: AppHandle, on: bool) -> Value {
-    reply(rec_windows::hotkeys(app, on, &HOTKEY).map_err(text))
+pub async fn snap_hotkey(app: AppHandle, on: bool, combo: Option<String>) -> Value {
+    reply(set_hotkey(app, on, combo))
+}
+
+fn set_hotkey(app: AppHandle, on: bool, combo: Option<String>) -> Result<Value> {
+    if let Some(combo) = combo {
+        let parsed = rec_windows::parse_combo(&combo).ok_or_else(|| t("snap.hotkey.unsupported"))?;
+        let changed = HOTKEY.custom.lock().unwrap().replace(parsed) != Some(parsed);
+        // The running hotkey thread registered the old keys; stopping it makes the next start take the new ones.
+        if changed {
+            rec_windows::hotkeys(app.clone(), false, &HOTKEY).map_err(text)?;
+        }
+    }
+    rec_windows::hotkeys(app, on, &HOTKEY).map_err(text)
 }
 
 #[cfg(test)]
