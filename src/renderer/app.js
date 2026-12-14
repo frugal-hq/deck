@@ -8035,8 +8035,7 @@ window.addEventListener('keydown', (event) => {
   event.stopPropagation();
   if (event.repeat) return;
   if (palette) togglePalette();
-  else if (recorder.recording) stopRecorder();
-  else openRec();
+  else toggleRecorder();
 }, true);
 
 let undoAction = null;
@@ -11761,6 +11760,8 @@ function openRec(tab) {
   });
 }
 
+const toggleRecorder = () => (recorder.recording ? stopRecorder() : openRec());
+
 async function stopRecorder() {
   const result = await settle(deck.recorderStop());
   if (result.error) showUndo(t('recorder.stop-failed', { error: result.error }), null, true);
@@ -11849,10 +11850,11 @@ function sendSnap({ path, text } = {}) {
 }
 window.__TAURI__.event.listen('snap-send', ({ payload }) => window.__TAURI__.event.emitTo('snap', 'snap-sent', sendSnap(payload)));
 
-$('screenshot').onclick = async () => {
+const openSnap = async () => {
   const result = await callSnap('snap_open');
   if (result.error) showUndo(t('snap.open-failed', { error: result.error }), null, true);
 };
+$('screenshot').onclick = openSnap;
 $('settings-snap').onchange = (event) => {
   localStorage.setItem('snap', event.target.checked);
   drawSnap();
@@ -12148,6 +12150,43 @@ newMore.onclick = () => {
     { label: t('menu.new-in-folder'), run: startInPicked, icon: 'folder' },
     ...(spaces.length ? [{ separator: true }, ...spaces] : []),
   ], newMore);
+};
+
+// The Tools button in the top bar: Deck Rec and Deck Snap run their usual actions, with the shortcut set in Settings.
+const toolsPop = $('tools-pop');
+const toolsItems = () => [...toolsPop.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+const toolsActions = { rec: toggleRecorder, snap: openSnap };
+toolsPop.addEventListener('beforetoggle', (event) => {
+  if (event.newState !== 'open') return;
+  for (const tool of ['rec', 'snap']) {
+    // A tool that is off stays in the menu and opens its settings page, where it is turned on.
+    toolsPop.querySelector(`[data-tool="${tool}"]`).dataset.off = String(!(tool === 'rec' ? recorderOn() || recorder.recording : snapOn()));
+    toolsPop.querySelector(`[data-tool-keys="${tool}"]`).replaceChildren(...shortcutOf(tool).split('+').map((part) => node('b', '', part === 'Plus' ? '+' : part)));
+  }
+});
+toolsPop.addEventListener('toggle', (event) => {
+  $('tools-btn').ariaExpanded = String(event.newState === 'open');
+  if (event.newState === 'open') toolsItems()[0].focus();
+});
+toolsPop.onkeydown = (event) => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  const items = toolsItems();
+  items[(items.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+};
+toolsPop.onclick = (event) => {
+  const item = event.target.closest('[data-tool]');
+  if (!item) return;
+  toolsPop.hidePopover();
+  if (item.dataset.off === 'true') {
+    openSettings('tools').then(() => document.querySelector(`#settings-dialog .tab--sub[data-section="tools"][data-sub="${item.dataset.tool}"]`).click());
+    return;
+  }
+  toolsActions[item.dataset.tool]();
+};
+$('tools-manage').onclick = () => {
+  toolsPop.hidePopover();
+  openSettings('tools');
 };
 let tasksLoad = 0;
 // Every delegate job, from any chat: how many each account took today and in all, newest first.

@@ -868,6 +868,13 @@ option:not(:has(.opt__meta))::checkmark { margin-inline-start: auto; }
 .menu__item .icon { flex: none; margin-inline-start: calc(var(--space-sm) * var(--menu-depth, 0)); color: var(--color-muted); }
 .menu__item[data-danger] { color: var(--color-bad); }
 .menu__item[data-danger] .icon { color: inherit; }
+#tools-btn { anchor-name: --tools; }
+.tools-pop { position-anchor: --tools; top: anchor(bottom); right: anchor(right); margin: var(--space-2xs) 0 0; width: 21rem; max-width: 90vw; max-height: none; overflow: visible; }
+.tools-pop .menu__item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-sm); min-height: 0; padding: var(--space-xs); text-align: start; }
+.tools-pop .menu__item:disabled { opacity: 0.5; cursor: not-allowed; }
+.tools-pop .menu__item[data-off="true"] :is(.tile, .kbd) { opacity: 0.5; }
+.tools-pop small { display: block; color: var(--color-muted); font-size: var(--text-xs); }
+.tools-pop__foot { display: flex; justify-content: start; }
 .menu__separator { margin: var(--space-2xs) 0; border-block-start: var(--rule-hair) solid var(--color-rule); }
 .menu__item[aria-checked]::before { content: ""; flex: none; width: var(--icon); height: var(--icon); }
 .menu__item[aria-checked="true"]::before { background: var(--color-accent); mask: var(--mask-check) center / var(--icon-sm) no-repeat; }
@@ -1708,8 +1715,8 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .chat-pop .row__hint { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
 .pop-hint { padding: 0 var(--space-xs) var(--space-xs); }
 .chat-pop hr { margin: var(--space-2xs) 0; border: 0; border-block-start: var(--rule-hair) solid var(--color-rule); }
-.chat-pop .badge { padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); font-size: var(--text-xs); font-weight: 500; }
-.chat-pop .badge--muted { background: var(--color-control); color: var(--color-muted); }
+.chat-pop .badge, .tools-pop .badge { padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); font-size: var(--text-xs); font-weight: 500; }
+.chat-pop .badge--muted, .tools-pop .badge--muted { background: var(--color-control); color: var(--color-muted); }
 .pop-row .badge { flex: none; white-space: nowrap; }
 .pop-row__text { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
 .pop-row__name { flex: none; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

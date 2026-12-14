@@ -125,6 +125,7 @@
       <button id="new" class="btn btn--icon" type="button" aria-label="New chat" data-tip="Start a new chat in the default folder" data-i18n-aria-label="bar.new.label" data-i18n-tip="bar.new.tip"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
       <button id="new-more" class="btn btn--icon" type="button" aria-label="New chat options" aria-haspopup="menu" aria-expanded="false" data-tip="New chat options" data-i18n-aria-label="bar.new.more" data-i18n-tip="bar.new.more"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
     </span>
+    <button id="tools-btn" class="btn btn--icon" type="button" popovertarget="tools-pop" aria-label="Tools" aria-haspopup="menu" aria-expanded="false" data-tip="Tools" data-i18n-aria-label="bar.tools.label" data-i18n-tip="bar.tools.label"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg></button>
     <button id="notices-open" class="btn btn--acct" type="button" popovertarget="notices" aria-haspopup="dialog" data-tip="Accounts that need to sign in" data-i18n-tip="notices.tip" hidden><span class="dot" aria-hidden="true"></span><span id="notices-count"></span></button>
     <button id="update-badge" class="btn btn--icon btn--dl" type="button" aria-label="Update available" data-tip="Update available" data-i18n-aria-label="bar.update.label" data-i18n-tip="bar.update.label" hidden><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg></button>
     <button id="settings-open" class="btn btn--icon" type="button" aria-label="Settings" data-tip="Settings" data-i18n-aria-label="settings.title" data-i18n-tip="settings.title"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
@@ -255,6 +256,13 @@
   <div id="accounts" class="accounts"></div>
   <p id="usage-delegates" class="usage__delegates" hidden><span data-i18n="usage.delegates.label">Delegates</span> <span id="usage-delegate-count" class="row__meta"></span></p>
   <button id="usage-manage" class="btn btn--ghost usage__manage" type="button" data-i18n="usage.manage-accounts">Manage accounts…</button>
+</div>
+<div id="tools-pop" class="menu tools-pop" popover="auto" role="menu" aria-label="Tools" data-i18n-aria-label="bar.tools.label">
+  <button class="menu__item" type="button" role="menuitem" data-tool="rec"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-rec"/></svg></span><span><span data-i18n="settings.recorder.title">Deck Rec</span><small data-i18n="tools.rec.hint">Screen, window or area</small></span><span class="kbd" data-tool-keys="rec"></span></button>
+  <button class="menu__item" type="button" role="menuitem" data-tool="snap"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-snap"/></svg></span><span><span data-i18n="settings.snap.title">Deck Snap</span><small data-i18n="tools.snap.hint">Capture and mark up</small></span><span class="kbd" data-tool-keys="snap"></span></button>
+  <button class="menu__item" type="button" role="menuitem" disabled><span class="tile tile--off"><svg class="icon" aria-hidden="true"><use href="#i-sketch"/></svg></span><span><span data-i18n="settings.sketch.title">Deck Sketch</span><small data-i18n="tools.sketch.hint">Sketch an interface</small></span><span class="badge badge--muted" data-i18n="settings.sketch.soon">Soon</span></button>
+  <div class="menu__separator" role="separator"></div>
+  <div class="tools-pop__foot"><button id="tools-manage" class="btn btn--ghost" type="button" role="menuitem" data-i18n="tools.manage">Manage tools…</button></div>
 </div>
 <div id="notices" class="notices" popover="auto" role="dialog" aria-labelledby="notices-title">
   <h3 id="notices-title" data-i18n="notices.title">Accounts signed out</h3>
