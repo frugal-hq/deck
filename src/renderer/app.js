@@ -5,7 +5,7 @@ import { groupChats, buildTree } from './chats.mjs';
 import { RULE_KEYS, effectiveSet, setActive, emptyDiff, hasRules, chainOf, rulesRoot } from './rules.mjs';
 import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
-import { trustPromptKey } from './trust.mjs';
+import { terminalTrustPromptKey } from './trust.mjs';
 import { loginNotices } from './notices.mjs';
 import { trimSilence, encodeWav, joinChunks, dictatedText, afterLeftover, promptRow } from './voice.mjs';
 import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage, ago } from './i18n.mjs';
@@ -5175,9 +5175,7 @@ function answerTrustPrompt(chat) {
   // Counted from the first output, so a slow start (UAC, a busy machine) still gets its answer.
   chat.trustUntil ??= Date.now() + TRUST_PROMPT_MS;
   if (Date.now() > chat.trustUntil) return;
-  const buffer = chat.term.buffer.active;
-  const lines = Array.from({ length: chat.term.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true).trim() ?? '');
-  const key = trustPromptKey(lines);
+  const key = terminalTrustPromptKey(chat.term);
   // A key sent before the TUI reads input is lost, so the same answer goes again while the screen still asks.
   if (!key || (chat.trustSent === key && Date.now() - chat.trustSentAt < TRUST_RETRY_MS)) return;
   chat.trustSent = key;
@@ -10642,7 +10640,7 @@ deck.onData((id, data) => {
   if (l?.id !== id) return;
   l.term.write(data, () => {
     // The trust screen's hints are dim, so it is read with them.
-    const key = trustPromptKey(screenRows(l.term, true).map((row) => row.trim()));
+    const key = terminalTrustPromptKey(l.term);
     if (!key || Date.now() - (l.trustAt ?? 0) < TRUST_RETRY_MS) return;
     l.trustAt = Date.now();
     deck.input(id, key);
