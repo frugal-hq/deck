@@ -240,7 +240,7 @@ fn share(creds: &mut [Value]) -> (Vec<bool>, serde_json::Map<String, Value>) {
     (changed, best)
 }
 
-// The Deck servers some account holds a live token for: a refresh token, or an access token not yet expired.
+// The Deck servers with a live token in the store or an account: a refresh token, or an access token not yet expired.
 // `claude mcp list` never sees Deck servers, so this is the only status the panel has. frugal: a revoked token still counts until a chat fails.
 fn signed_in(tokens: &serde_json::Map<String, Value>, servers: &Value, now: i64) -> Vec<String> {
     let url = |v: &Value| v.as_str().map(|u| u.trim_end_matches('/').to_owned());
@@ -250,7 +250,7 @@ fn signed_in(tokens: &serde_json::Map<String, Value>, servers: &Value, now: i64)
     })).map(|(name, _)| name.clone()).collect()
 }
 
-// The Deck servers some Claude account was asked to sign in to (configDir/mcp-needs-auth-cache.json, keyed by server name) with no token for them since.
+// The Deck servers the store or an account was asked to sign in to (configDir/mcp-needs-auth-cache.json, keyed by server name) with no token for them since.
 // Claude Code deletes an entry when the server connects; a token expiring before the entry means the refresh failed too.
 // frugal: a revoked token that has not expired yet shows only once its expiry passes.
 fn needs_auth(caches: &[Value], tokens: &serde_json::Map<String, Value>, servers: &Value) -> Vec<String> {
@@ -260,12 +260,13 @@ fn needs_auth(caches: &[Value], tokens: &serde_json::Map<String, Value>, servers
     })).cloned().collect()
 }
 
-// One MCP sign-in serves every signed-in Claude account, delegates included. Runs on each listing and chat start, so a refreshed token reaches the others.
+// The store and every signed-in Claude account share MCP tokens, delegates included. Runs on each listing and chat start, so a refreshed token reaches the others.
 // frugal: a server that rotates refresh tokens can sign out an account that refreshed with an older copy at the same time; one new sign-in fixes all.
 pub fn share_tokens(a: &Accounts) -> serde_json::Map<String, Value> {
     let (files, mut creds): (Vec<PathBuf>, Vec<Value>) = a.claude_accounts().iter()
         .map(|account| PathBuf::from(account["configDir"].as_str().unwrap_or_default()).join(".credentials.json"))
         .filter(|file| file.is_file())
+        .chain(std::iter::once(a.store_dir().join(".credentials.json")))
         .filter_map(|file| read_strict(&file, json!({})).ok().filter(Value::is_object).map(|c| (file, c)))
         .unzip();
     let (changed, best) = share(&mut creds);
@@ -360,7 +361,11 @@ pub fn list(accounts: &Mutex<Accounts>, scope: &Value) -> Value {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let deck = a.deck_servers();
         let tokens = share_tokens(&a);
-        let caches: Vec<Value> = a.claude_accounts().iter().map(|account| read_json(&PathBuf::from(account["configDir"].as_str().unwrap_or_default()).join("mcp-needs-auth-cache.json"), json!({}))).collect();
+        let caches: Vec<Value> = a.claude_accounts().iter()
+            .map(|account| PathBuf::from(account["configDir"].as_str().unwrap_or_default()))
+            .chain(std::iter::once(a.store_dir()))
+            .map(|dir| read_json(&dir.join("mcp-needs-auth-cache.json"), json!({})))
+            .collect();
         needs = needs_auth(&caches, &tokens, &deck);
         signed = signed_in(&tokens, &deck, now).into_iter().filter(|name| !needs.contains(name)).collect::<Vec<_>>();
         // Learn the server command from the same frugal copy each chat loads.
@@ -490,6 +495,36 @@ mod tests {
         assert!(creds[2]["mcpOAuth"].get("old|b").is_none());
         assert_eq!(creds[0]["claudeAiOauth"], json!({}));
         assert_eq!(share(&mut creds).0, [false, false, false]);
+    }
+
+    #[test]
+    fn share_tokens_copies_between_the_store_and_accounts() {
+        let temp = crate::accounts::tests::TempDir::new();
+        let accounts = Accounts::new(temp.0.clone(), temp.0.join(".codex"));
+        let store = accounts.store_dir().join(".credentials.json");
+        let main = temp.0.join(".claude/.credentials.json");
+        let claude_oauth = json!({ "accessToken": "claude" });
+        let token = |at: i64| json!({ "accessToken": format!("mcp{at}"), "expiresAt": at });
+
+        write_json(&main, &json!({ "claudeAiOauth": claude_oauth })).unwrap();
+        assert!(share_tokens(&accounts).is_empty());
+        assert!(!store.exists());
+
+        write_json(&main, &json!({ "claudeAiOauth": claude_oauth, "mcpOAuth": { "pylon|a": token(5) } })).unwrap();
+        assert_eq!(share_tokens(&accounts)["pylon|a"], token(5));
+        assert_eq!(read_strict(&store, Value::Null).unwrap(), json!({ "mcpOAuth": { "pylon|a": token(5) } }));
+
+        let store_oauth = json!({ "accessToken": "store-claude" });
+        let empty_token = json!({ "accessToken": "", "expiresAt": 99 });
+        write_json(&store, &json!({ "claudeAiOauth": store_oauth, "mcpOAuth": { "pylon|a": token(9), "old|b": empty_token } })).unwrap();
+        let tokens = share_tokens(&accounts);
+        assert_eq!(tokens["pylon|a"], token(9));
+        assert!(!tokens.contains_key("old|b"));
+        assert_eq!(read_strict(&main, Value::Null).unwrap(), json!({ "claudeAiOauth": claude_oauth, "mcpOAuth": { "pylon|a": token(9) } }));
+
+        write_json(&main, &json!({ "claudeAiOauth": claude_oauth, "mcpOAuth": { "pylon|a": token(10) } })).unwrap();
+        share_tokens(&accounts);
+        assert_eq!(read_strict(&store, Value::Null).unwrap(), json!({ "claudeAiOauth": store_oauth, "mcpOAuth": { "pylon|a": token(10), "old|b": empty_token } }));
     }
 
     // mcp.check.js:5-18: 1 assertion ported.

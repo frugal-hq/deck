@@ -8574,7 +8574,7 @@ function refreshMcp() {
   if (scope && mcpOpen()) saving.then(() => fetchMcp(scope, 0)).then((result) => { if (mcpScope === scope && mcpSaving === saving && mcpOpen()) drawMcp(result); });
 }
 
-// An MCP sign-in in a window over the Deck: Claude Code on the chosen account opens /mcp, and closing the window ends it.
+// A Deck server signs in through the store by default. Account servers use the account that provides them.
 let mcpLogin = null;
 
 function openMcpLogin(row, folder = null, done = null) {
@@ -8582,7 +8582,8 @@ function openMcpLogin(row, folder = null, done = null) {
   const fallback = accounts.find((account) => account.id === chats.get(activeId)?.account) ?? accounts[0];
   const select = $('mcp-login-account');
   select.replaceChildren(...accounts.map((account) => new Option(account.name, account.id)));
-  select.value = (accounts.find((account) => row.signInOn.includes(account.name)) ?? fallback)?.id ?? '';
+  if (row.deck) select.prepend(new Option(t('mcp-login.all-accounts'), ':store'));
+  select.value = row.deck ? ':store' : (accounts.find((account) => row.signInOn.includes(account.name)) ?? fallback)?.id ?? '';
   $('mcp-login-title').textContent = t('account.sign-in.folder', { name: row.name });
   $('mcp-login').showModal();
   mcpLogin = { row, folder, done };
@@ -8602,11 +8603,12 @@ async function startMcpLogin() {
   mcpLogin = { id, row, term, folder: chatFolder, done };
   term.onData((data) => deck.input(id, data));
   term.focus();
-  const accountId = $('mcp-login-account').value;
-  if (!accountId) return term.write(t('mcp-login.no-account'));
+  const account = $('mcp-login-account').value;
+  if (!account) return term.write(t('mcp-login.no-account'));
   // The home folder asks for trust on every run, so a global sign-in runs in the default chat folder.
   const folder = chatFolder ?? (mcpScope?.global ? await deck.defaultFolder().catch(() => null) : mcpScope?.folder ?? null);
-  const result = await deck.mcpLogin({ id, cols: term.cols, rows: term.rows, accountId, folder, deckServer: row.deck ? row.name : null })
+  if (mcpLogin?.id !== id) return;
+  const result = await deck.mcpLogin({ id, cols: term.cols, rows: term.rows, accountId: account === ':store' ? 'store' : account, useAccount: account === 'store', folder, deckServer: row.deck ? row.name : null })
     .catch((error) => ({ error: String(error) }));
   if (result?.error && mcpLogin?.id === id) term.write(result.error);
 }
@@ -8694,14 +8696,14 @@ function mcpGroup(title, rows, empty = '') {
 }
 
 // `claude mcp list` never sees Deck servers: they reach chats through --mcp-config, so only /mcp checks or signs them in.
-// Signed in: an account holds a live token for it, and every account shares it. Needs sign-in: a chat was asked to sign in and no token came since.
+// Signed in: the store or an account holds a live token. Needs sign-in: /mcp or a chat was asked to sign in and no token came since.
 function deckRow(name, config, checked, signedIn, needsAuth) {
   const remote = config.type !== 'stdio';
   const badge = { stdio: 'stdio', sse: 'SSE' }[config.type] ?? 'HTTP';
   const path = config.url ?? [config.command, ...(config.args ?? [])].filter(Boolean).join(' ');
   const tone = remote && needsAuth ? 'warn' : remote && signedIn ? 'ok' : null;
   return { name, deck: true, checked, badge, path, tone, status: remote ? (needsAuth ? t('mcp.status.needs-sign-in') : signedIn ? t('mcp.status.signed-in') : t('mcp.status.checked')) : t('mcp.status.local'), title: remote ? config.url : undefined,
-    signIn: remote && !signedIn ? t('account.steps.sign-in') : null, signInAccent: true, signInOn: [], removable: true, access: !name.startsWith('plugin:frugal:'), delegable: true };
+    signIn: remote && !signedIn ? t('mcp.sign-in.once') : null, signInAccent: true, signInOn: [], removable: true, access: !name.startsWith('plugin:frugal:'), delegable: true };
 }
 
 function drawMcp(result) {
@@ -9520,7 +9522,7 @@ function rulesRow(item, active) {
   if (chain.on.includes(item.id)) ctl.append(node('span', 'badge', t('rules.badge.added')));
   else if (chain.off.includes(item.id)) ctl.append(node('span', 'badge badge--muted', t('extensions.badge.off')));
   if (active && state.row) {
-    const signIn = extAction('sign-in', 'account.steps.sign-in', item, () => openMcpLogin(state.row, rulesView.chat.cwd, () => { if (rulesIsOpen()) loadRules(true); }));
+    const signIn = extAction('sign-in', state.row.deck ? 'mcp.sign-in.once' : 'account.steps.sign-in', item, () => openMcpLogin(state.row, rulesView.chat.cwd, () => { if (rulesIsOpen()) loadRules(true); }));
     ctl.append(signIn);
   }
   const toggle = node('input', 'switch');

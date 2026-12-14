@@ -1,3 +1,5 @@
 {
+  "mcp-login.all-accounts": "Todas las cuentas",
+  "mcp.sign-in.once": "Iniciar sesión una vez para todas las cuentas…",
   "usage.config-until": "Archivo de configuración ilegible hasta {time}"
 }

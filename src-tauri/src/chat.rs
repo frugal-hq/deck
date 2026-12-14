@@ -771,14 +771,16 @@ pub fn accounts_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex
 pub struct McpLoginOptions {
     id: String,
     account_id: String,
+    #[serde(default)]
+    use_account: bool,
     folder: Option<String>,
     deck_server: Option<String>,
     cols: u16,
     rows: u16,
 }
 
-// An MCP server's sign-in window: Claude Code on the account, opening /mcp. A Deck server is the only server loaded, the way chats load it,
-// so its token is the one chats use. frugal: if /mcp alone leaves a session in the account's history, pass --session-id and delete it on exit.
+// An MCP server's sign-in window: Claude Code in the Deck store or on an account, opening /mcp. A Deck server is the only server loaded,
+// the way chats load it, so its token is the one chats use. frugal: if /mcp leaves a session, pass --session-id and delete it on exit.
 #[tauri::command]
 pub fn mcp_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex<Accounts>>, options: McpLoginOptions, output: Channel<Value>) -> Value {
     let o = options;
@@ -789,15 +791,20 @@ pub fn mcp_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex<Acco
         return json!({ "error": no_claude() });
     };
     let a = accounts.lock().unwrap();
-    let Some(account) = a.claude_accounts().into_iter().find(|account| account["id"] == o.account_id.as_str()) else {
-        return invalid();
+    let env = if o.account_id == "store" && !o.use_account {
+        claude_env(&a, Some(&a.store_dir()))
+    } else {
+        let Some(account) = a.claude_accounts().into_iter().find(|account| account["id"] == o.account_id.as_str()) else {
+            return invalid();
+        };
+        account_env(&a, &account)
     };
     let folder = match &o.folder {
         Some(folder) if accounts::mcp_scope(&json!({ "folder": folder })).is_some() => PathBuf::from(folder),
         Some(_) => return invalid(),
         None => a.home.clone(),
     };
-    let mut command = command(claude, account_env(&a, &account), &folder);
+    let mut command = command(claude, env, &folder);
     if let Some(name) = &o.deck_server {
         let config = a.deck_servers()[name.as_str()].clone();
         if !config.is_object() {
@@ -807,7 +814,7 @@ pub fn mcp_login(app: AppHandle, chats: State<Chats>, accounts: State<Mutex<Acco
     }
     drop(a);
     command.arg("/mcp");
-    // Whichever account signed in, its new token goes to every Claude account at once, not on the next listing or chat start.
+    // Share the new token with the store and every Claude account as soon as Claude exits.
     spawn(&app, &o.id, command, (o.cols, o.rows), None, output, false, |app, _| { crate::mcp::share_tokens(&app.state::<Mutex<Accounts>>().lock().unwrap()); })
         .map_or_else(|error| error, |()| json!({ "ok": true }))
 }

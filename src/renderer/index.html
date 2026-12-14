@@ -920,13 +920,13 @@
     <button id="clean-apply" class="btn btn--accent" type="button" data-i18n="common.apply">Apply</button>
   </div>
 </dialog>
-<dialog id="mcp-login" class="mdl mcp-login" closedby="none" aria-labelledby="mcp-login-title">
+<dialog id="mcp-login" class="mdl mcp-login" closedby="none" aria-labelledby="mcp-login-title" aria-describedby="mcp-login-hint">
   <div class="mdl__head mcp-login__head">
     <div><h2 id="mcp-login-title" class="dialog__title"></h2></div>
     <label class="organize__field" data-i18n="mcp-login.account.label">Account <select id="mcp-login-account"></select></label>
     <button id="mcp-login-close" class="btn btn--icon btn--ghost" type="button" aria-label="Close" data-tip="Close and end this sign-in" data-i18n-aria-label="common.close" data-i18n-tip="mcp-login.close.tip"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
-  <p class="mcp__folder" data-i18n="mcp-login.hint">Pick the server, then Authenticate: the browser opens to sign in. Close this window once it shows connected. Every Claude account, delegates included, gets this sign-in.</p>
+  <p id="mcp-login-hint" class="mcp__folder" data-i18n="mcp-login.hint">Pick the server, then Authenticate: the browser opens to sign in. Close this window once it shows connected. Every Claude account, delegates included, gets this sign-in.</p>
   <div id="mcp-login-term" class="mcp-login__term"></div>
 </dialog>
 <dialog id="confirm-dialog" class="mdl" closedby="any" aria-labelledby="confirm-title" aria-describedby="confirm-message">
