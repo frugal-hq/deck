@@ -209,6 +209,11 @@ impl Default for Run {
 }
 
 pub(crate) fn ask_claude(options: &Options, schema: &Value, system: &str, input: &str, run: &mut Run, timeout_ms: u64) -> Result<Value> {
+    // A model on Ollama or LM Studio (ai_models.rs) gets the same prompt from its server instead of from the claude CLI.
+    if let Some(local) = crate::local_models::parse_ref(&options.model) {
+        run.spawned += 1;
+        return Ok(crate::local_models::ask(&local, schema, system, input, &run.stopped, timeout_ms)?);
+    }
     let args = vec![
         "-p", "--model", &options.model, "--effort", &options.effort, "--tools", "", "--strict-mcp-config", "--no-session-persistence",
         "--setting-sources", "", "--disable-slash-commands", "--output-format", "json", "--json-schema", &serde_json::to_string(schema)?,
@@ -787,7 +792,7 @@ pub async fn search_ai(app: AppHandle, options: Value, query: String) -> Value {
     let found = Arc::new(Mutex::new(Vec::new()));
     let out = found.clone();
     let mut options = options;
-    if let Some(options) = options.as_object_mut() { options.insert("model".into(), json!(pick.alias)); }
+    if let Some(options) = options.as_object_mut() { options.insert("model".into(), json!(pick.claude_alias())); }
     let mut reply = in_background(app, options, move |app, claude, env, options, run| {
         let stopped = run.stopped.clone();
         let sessions = app.state::<Index>().get("sessions");
@@ -821,7 +826,7 @@ pub async fn mcp_from_prompt(app: AppHandle, prompt: String) -> Value {
     let Some(pick) = crate::ai_models::pick(&app, crate::ai_models::Feature::Mcp) else { return json!({ "error": crate::i18n::t("error.invalid-request", &[]) }); };
     let found = Arc::new(Mutex::new(Value::Null));
     let out = found.clone();
-    let mut reply = in_background(app, json!({ "model": pick.alias, "effort": "low", "rename": false }), move |_, claude, env, _, run| {
+    let mut reply = in_background(app, json!({ "model": pick.claude_alias(), "effort": "low", "rename": false }), move |_, claude, env, _, run| {
         let stopped = run.stopped.clone();
         *out.lock().unwrap() = pick.run(|_| !stopped.load(Ordering::Relaxed), |alias| {
             let request = Options { claude: claude.to_owned(), env: env.clone(), model: alias.into(), effort: "low".into() };

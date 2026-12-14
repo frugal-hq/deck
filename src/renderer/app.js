@@ -2540,7 +2540,7 @@ function aiOption(value) {
   return option;
 }
 function drawAiModels() {
-  for (const feature of Object.keys(AI_CHOICES)) $(`settings-ai-${feature}`).value = aiChoices[feature];
+  drawAiLocal();
   $('settings-ai-fallback').checked = aiFallback;
 }
 for (const [feature, values] of Object.entries(AI_CHOICES)) {
@@ -2550,7 +2550,7 @@ for (const [feature, values] of Object.entries(AI_CHOICES)) {
     const before = aiChoices[feature];
     const value = select.value;
     // Summarizing the open chats spends tokens, so the first AI choice for summaries asks, as the old switch did.
-    if (feature === 'summaries' && before === 'local' && chats.size) {
+    if (feature === 'summaries' && before === 'local' && !value.includes('@') && chats.size) {
       select.disabled = true;
       // A failed count still asks, with what the tabs alone would cost.
       const count = await openChatTexts().then((pairs) => summaries.pending(pairs)).catch(() => chats.size);
@@ -2581,6 +2581,342 @@ $('settings-ai-fallback').onchange = (event) => {
     showStatus('settings-ai-status', t('settings.ai.error', { error }), true);
   });
 };
+// Settings > Providers > Local models: Ollama and LM Studio on this PC and on machines the person added (local_models.rs). The
+// models they list are offered in the Deck AI features' selects above, as "<server> <host>" and the model's name.
+const SERVER_NAMES = { ollama: 'Ollama', lmstudio: 'LM Studio' };
+const LOCAL_PORTS = { ollama: 11434, lmstudio: 1234 };
+const localState = { loaded: false, loading: false, error: '', pc: [], machines: [], exposed: null };
+let localRun = 0;
+let localFound = null;
+const localGroup = (id) => $(id).closest('.group__rows');
+const localServers = () => [...localState.pc, ...localState.machines];
+const localCount = (server) => tp('settings.local.count', server.models.length);
+const localError = (code) => t(`settings.local.err.${['invalid', 'timeout', 'refused', 'dns', 'none', 'exists'].includes(code) ? code : code === 'http' ? 'none' : 'failed'}`);
+// The address as the person reads it: no port when it is the server's own.
+const localHost = (server) => {
+  const [host, port] = server.addr.startsWith('[') ? [server.addr.slice(0, server.addr.indexOf(']') + 1), server.addr.slice(server.addr.indexOf(']') + 2)] : server.addr.split(':');
+  return Number(port) === LOCAL_PORTS[server.kind] ? host : server.addr;
+};
+const localDetail = (model) => {
+  const gigabytes = model.size ? `${new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 1 }).format(model.size / 1e9)} GB` : '';
+  return [gigabytes, model.quant, model.params].filter(Boolean).join(' · ');
+};
+
+function localDot(className, text) { return node('span', `dot ${className}`, text); }
+function localHint(text) { return node('p', 'row__hint', text); }
+function localWarn(text, bad = false) {
+  const warn = node('p', bad ? 'row__warn row__warn--bad' : 'row__warn');
+  const mark = icon('warn');
+  mark.classList.add('icon--sm');
+  warn.append(mark, node('span', '', text));
+  return warn;
+}
+function localSwitch(checked, disabled, onchange) {
+  const input = node('input', 'switch');
+  input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
+  input.checked = checked;
+  input.disabled = disabled;
+  input.onchange = () => onchange(input);
+  return input;
+}
+function localToggle(name, checked, disabled, id) {
+  const input = localSwitch(checked, disabled, (box) => localUse(id, box));
+  input.setAttribute('aria-label', t('settings.local.use-named', { name }));
+  const label = node('label', 'sw');
+  label.append(node('span', '', t('settings.local.use')), input);
+  return label;
+}
+function localRow(name, status, sub, controls, ...rest) {
+  const row = node('div', 'ent ent--plain');
+  const text = node('div', 'ent__text');
+  const title = node('span', 'ent__name');
+  title.append(node('span', '', name), ...status);
+  const line = node('span', 'ent__sub');
+  line.append(...sub);
+  text.append(title, line);
+  const ctl = node('div', 'ent__ctl');
+  ctl.append(...controls);
+  row.append(text, ctl, ...rest);
+  return row;
+}
+
+async function localUse(id, input) {
+  const on = input.checked;
+  input.disabled = true;
+  try {
+    await deck.localUseSet(id, on);
+  } catch (error) {
+    input.checked = !on;
+    input.disabled = false;
+    return showStatus('pv-status', t('settings.ai.error', { error }), true);
+  }
+  for (const server of localServers()) {
+    if (server.id === id) server.off = !on;
+    for (const model of server.models) if (model.ref === id) model.off = !on;
+  }
+  drawLocal();
+  refreshAiChoices();
+}
+
+function pcRow(server) {
+  const name = SERVER_NAMES[server.kind];
+  const exposed = server.kind === 'ollama' && server.running && localState.exposed;
+  const address = exposed ? (/:\d+$/.test(exposed.replace(/^[a-z]+:\/\//i, '')) ? exposed.replace(/^[a-z]+:\/\//i, '') : `${exposed.replace(/^[a-z]+:\/\//i, '')}:${LOCAL_PORTS.ollama}`) : server.addr;
+  const sub = [node('span', 'path', address)];
+  if (server.running && server.version) sub.push(node('span', 'ver', `v${server.version}`));
+  if (server.running) sub.push(node('span', '', localCount(server)));
+  const status = [server.running ? (exposed ? localDot('dot--warn', t('settings.local.warned')) : localDot('dot--ok', t('settings.local.running'))) : localDot('dot--off', t('settings.local.stopped'))];
+  const hint = server.running ? t(`settings.local.${server.kind}.hint`) : t(`settings.local.${server.kind}.off`);
+  const rest = [localHint(hint)];
+  if (exposed) rest.push(localWarn(t('settings.local.warn-net', { host: exposed })));
+  return localRow(name, status, sub, [localToggle(name, !server.off, !server.running, server.id)], ...rest);
+}
+
+function machineRow(server) {
+  const name = SERVER_NAMES[server.kind];
+  const sub = [node('span', 'path', server.addr)];
+  if (server.running && server.version) sub.push(node('span', 'ver', `v${server.version}`));
+  if (server.running) sub.push(node('span', '', localCount(server)));
+  const controls = [];
+  if (!server.running) {
+    const retry = node('button', 'btn btn--xs', t('common.retry'));
+    retry.type = 'button';
+    retry.onclick = () => retryMachine(server, retry);
+    controls.push(retry);
+  }
+  const remove = node('button', 'btn btn--xs btn--ghost', t('settings.local.remove'));
+  remove.type = 'button';
+  remove.onclick = () => removeMachine(server);
+  controls.push(remove, localToggle(server.addr, !server.off, !server.running, server.id));
+  const date = server.added ? new Intl.DateTimeFormat(currentLanguage(), { dateStyle: 'medium' }).format(server.added * 1000) : '';
+  const rest = server.running ? [localHint(t('settings.local.responded', { ms: server.ms, date }))] : [localWarn(localError(server.error), true)];
+  return localRow(name, [server.running ? localDot('dot--ok', t('settings.local.verified')) : localDot('dot--bad', t('settings.local.offline'))], sub, controls, ...rest);
+}
+
+function modelRow(server, model) {
+  const sub = [node('span', '', `${SERVER_NAMES[server.kind]} ${localHost(server)}`)];
+  const detail = localDetail(model);
+  if (detail) sub.push(node('span', 'path', detail));
+  const input = localSwitch(!model.off, server.off, (box) => localUse(model.ref, box));
+  input.setAttribute('aria-label', t('settings.local.use-named', { name: model.name }));
+  input.dataset.tip = t('settings.local.use');
+  return localRow(model.name, [], sub, [input]);
+}
+
+// One state per group: normal, loading, empty or error, shown as the preview does with data-st.
+function localSt(rows, state) {
+  for (const part of rows.querySelectorAll(':scope > [data-st]')) part.hidden = !part.dataset.st.split(' ').includes(state);
+}
+
+function drawLocal() {
+  const failed = Boolean(localState.error);
+  const loading = localState.loading && !localState.loaded;
+  const running = localServers().filter((server) => server.running);
+  const models = running.flatMap((server) => server.models.map((model) => [server, model]));
+  const pcState = loading ? 'loading' : failed ? 'error' : localState.pc.some((server) => server.running) ? 'normal' : 'empty';
+  $('pv-pc').replaceChildren(...localState.pc.map(pcRow));
+  localSt(localGroup('pv-pc'), pcState);
+  $('pv-pc-error').textContent = t('settings.local.error', { error: localState.error });
+  $('pv-nrows').replaceChildren(...localState.machines.map(machineRow));
+  localSt(localGroup('pv-nrows'), loading ? 'loading' : failed || !localState.machines.length ? 'empty' : 'normal');
+  $('pv-models').replaceChildren(...models.map(([server, model]) => modelRow(server, model)));
+  localSt(localGroup('pv-models'), loading ? 'loading' : models.length ? 'normal' : 'empty');
+  $('pv-rescan').disabled = localState.loading;
+  for (const button of document.querySelectorAll('[data-pv-rescan]')) button.disabled = localState.loading;
+  const count = settingsTab('accounts', 'local')?.querySelector('.n');
+  if (count) {
+    count.textContent = models.length;
+    count.hidden = !localState.loaded;
+  }
+  drawAiLocal();
+  applySettingsFilter();
+}
+
+async function loadLocalModels() {
+  if (!settingsDialog.open) return;
+  const run = ++localRun;
+  localState.loading = true;
+  $('pv-scanning').textContent = t('settings.local.scanning', { ollama: LOCAL_PORTS.ollama, lmstudio: LOCAL_PORTS.lmstudio });
+  drawLocal();
+  let reply = null;
+  let error = '';
+  try {
+    reply = await deck.localScan();
+    if (reply?.error) error = reply.detail || localError(reply.error);
+  } catch (failure) {
+    error = String(failure);
+  }
+  if (run !== localRun) return;
+  localState.loading = false;
+  localState.error = error;
+  if (!error) Object.assign(localState, { pc: reply.pc, machines: reply.machines, exposed: reply.exposed, loaded: true });
+  drawLocal();
+  refreshAiChoices();
+}
+
+async function retryMachine(server, button) {
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    const reply = await deck.localModels(server.kind, server.addr);
+    if (reply.server) localState.machines = localState.machines.map((machine) => (machine.id === server.id ? { ...reply.server, added: machine.added } : machine));
+  } catch (error) {
+    deck.debugLog('ui', `local models retry failed: ${error}`);
+  }
+  drawLocal();
+  refreshAiChoices();
+}
+
+async function removeMachine(server) {
+  try {
+    await deck.localMachineRemove(server.kind, server.addr);
+  } catch (error) {
+    return showStatus('pv-status', t('settings.ai.error', { error }), true);
+  }
+  localState.machines = localState.machines.filter((machine) => machine.id !== server.id);
+  drawLocal();
+  refreshAiChoices();
+  showUndo(t('settings.local.removed', { addr: server.addr }), async () => {
+    try {
+      await deck.localMachineRestore(server.kind, server.addr, server.added ?? 0);
+    } catch (error) {
+      showStatus('pv-status', t('settings.ai.error', { error }), true);
+    }
+    loadLocalModels();
+  });
+}
+
+// The add form: verify finds out what answers and lists its models; Add saves it.
+const localForm = { addr: $('pv-naddr'), type: $('pv-ntype'), verify: $('pv-nverify'), add: $('pv-nadd'), res: $('pv-nres'), hint: $('pv-nhint'), panel: $('pv-npanel'), open: $('pv-nopen') };
+function localFormReset() {
+  localForm.res.replaceChildren();
+  localForm.add.disabled = true;
+  localFound = null;
+  localForm.hint.hidden = false;
+}
+function localFormClose() {
+  localForm.panel.hidden = true;
+  localForm.open.setAttribute('aria-expanded', 'false');
+  localForm.open.focus();
+}
+function localFormError(code, detail) {
+  localForm.res.replaceChildren(localWarn(code === 'failed' && detail ? detail : localError(code), true));
+}
+localForm.open.onclick = () => {
+  const opening = localForm.panel.hidden;
+  localForm.panel.hidden = !opening;
+  localForm.open.setAttribute('aria-expanded', opening);
+  if (opening) {
+    localFormReset();
+    localForm.addr.focus();
+  } else {
+    localForm.open.focus();
+  }
+};
+$('pv-ncancel').onclick = localFormClose;
+localForm.addr.oninput = () => {
+  localForm.verify.disabled = !localForm.addr.value.trim();
+  localFormReset();
+};
+localForm.addr.onkeydown = (event) => {
+  if (event.key === 'Enter' && !localForm.verify.disabled) localForm.verify.click();
+};
+localForm.type.onchange = localFormReset;
+localForm.verify.onclick = async () => {
+  const host = localForm.addr.value.trim();
+  localFormReset();
+  localForm.verify.disabled = true;
+  localForm.verify.setAttribute('aria-busy', 'true');
+  localForm.hint.hidden = true;
+  localForm.res.replaceChildren(node('p', 'status', t('settings.local.connecting', { addr: host })));
+  let reply;
+  try {
+    reply = await deck.localMachineVerify(host, localForm.type.value);
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  localForm.verify.removeAttribute('aria-busy');
+  localForm.verify.disabled = false;
+  if (reply.error) return localFormError(reply.error, reply.detail);
+  const { server } = reply;
+  localFound = { host, kind: server.kind };
+  const shown = server.models.slice(0, 8);
+  const list = node('ul', 'found');
+  for (const model of shown) {
+    const item = node('li');
+    item.append(node('span', '', model.name), node('span', 'path', localDetail(model)));
+    list.append(item);
+  }
+  localForm.res.replaceChildren(node('p', 'dot dot--ok', t('settings.local.found', { server: SERVER_NAMES[server.kind], addr: server.addr, models: localCount(server) })), list);
+  localForm.add.disabled = false;
+};
+localForm.add.onclick = async () => {
+  localForm.add.disabled = true;
+  localForm.add.setAttribute('aria-busy', 'true');
+  let reply;
+  try {
+    reply = await deck.localMachineAdd(localFound.host, localFound.kind);
+  } catch (error) {
+    reply = { error: 'failed', detail: String(error) };
+  }
+  localForm.add.removeAttribute('aria-busy');
+  if (reply.error) {
+    localForm.add.disabled = false;
+    return localFormError(reply.error, reply.detail);
+  }
+  localState.machines.push(reply.server);
+  localForm.addr.value = '';
+  localForm.verify.disabled = true;
+  localFormClose();
+  drawLocal();
+  refreshAiChoices();
+};
+document.addEventListener('click', (event) => {
+  if (event.target.closest('[data-pv-rescan], #pv-rescan')) loadLocalModels();
+});
+
+// The Deck AI features' selects offer each model of the servers that are on, after the Claude ones. A stored choice that no scan
+// has listed yet shows by its name until one does.
+function drawAiLocal() {
+  const offered = localServers().filter((server) => server.running && !server.off)
+    .flatMap((server) => server.models.filter((model) => !model.off).map((model) => [server, model]));
+  for (const feature of Object.keys(AI_CHOICES)) {
+    const select = $(`settings-ai-${feature}`);
+    for (const option of select.querySelectorAll('option[data-local]')) option.remove();
+    const stored = aiChoices[feature];
+    const options = offered.map(([server, model]) => aiLocalOption(model.ref, model.name, t('settings.ai.local-model.hint', { server: SERVER_NAMES[server.kind], host: localHost(server) })));
+    if (stored.includes('@') && !offered.some(([, model]) => model.ref === stored)) {
+      const name = stored.slice(stored.indexOf('/') + 1);
+      options.push(aiLocalOption(stored, name, SERVER_NAMES[stored.slice(0, stored.indexOf('@'))] ?? ''));
+    }
+    select.append(...options);
+    select.value = stored;
+  }
+}
+function aiLocalOption(value, name, hint) {
+  const option = new Option('', value);
+  option.dataset.local = '';
+  const label = node('span', 'opt', name);
+  label.append(node('small', '', hint));
+  option.append(label, node('span', 'opt__meta', t('settings.ai.meta.local')));
+  return option;
+}
+// The backend drops a choice whose model a scan no longer lists, so the selects follow what it answers.
+async function refreshAiChoices() {
+  try {
+    const before = aiChoices.summaries;
+    Object.assign(aiChoices, (await deck.aiModels()).models);
+    if ((before === 'local') !== (aiChoices.summaries === 'local')) {
+      syncSummarySettings();
+      summaries.reset();
+    }
+  } catch (error) {
+    deck.debugLog('ui', `ai models not refreshed: ${error}`);
+  }
+  drawAiLocal();
+}
+
 // Summaries had their own AI switch: a person who turned it on keeps Haiku.
 async function loadAiModels() {
   try {
@@ -8012,6 +8348,7 @@ settingsBody.addEventListener('scroll', () => {
 
 function loadSection(name) {
   if (name === 'accounts' && settingsDialog.open) {
+    loadLocalModels();
     loadAccounts(true);
     loadOrder();
     loadTraining();

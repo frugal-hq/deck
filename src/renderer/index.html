@@ -571,6 +571,7 @@
         <div class="nav__subs" id="sub-providers" hidden>
           <button class="tab tab--sub" type="button" data-section="accounts" data-sub="accounts"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-user"/></svg><span class="tab__t" data-i18n="settings.accounts.title">Accounts</span><span class="n" hidden></span></button>
           <button class="tab tab--sub" type="button" data-section="accounts" data-sub="keys"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-key"/></svg><span class="tab__t" data-i18n="settings.providers.keys">API keys</span><span class="n" hidden></span></button>
+          <button class="tab tab--sub" type="button" data-section="accounts" data-sub="local"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-laptop"/></svg><span class="tab__t" data-i18n="settings.local.title">Local models</span><span class="n" hidden></span></button>
           <button class="tab tab--sub" type="button" data-section="accounts" data-sub="use"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chart"/></svg><span class="tab__t" data-i18n="settings.providers.use">Usage</span></button>
         </div>
         <button class="tab" type="button" data-section="extensions" aria-expanded="false" aria-controls="sub-extensions"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><span class="tab__t" data-i18n="extensions.title">Extensions</span><svg class="icon icon--sm tab__chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
@@ -738,6 +739,67 @@
             <div id="settings-training-list" hidden></div>
             <p id="settings-training-error" class="sort__status" data-failed="true" role="alert"></p>
           </div>
+        </div>
+        </div>
+        <div class="pv-panel" data-subp="local" hidden>
+        <div class="group" data-group="local-pc">
+          <h3 class="group__title group__title--act"><span data-i18n="settings.local.pc">On this PC</span><button class="btn btn--ghost" type="button" id="pv-rescan" data-i18n="settings.local.rescan">Search again</button></h3>
+          <div class="group__rows">
+            <div data-st="normal" id="pv-pc" hidden></div>
+            <div data-st="loading" role="status" aria-label="Searching for servers" data-i18n-aria-label="settings.local.scanning-aria">
+              <div class="skrow"><span class="sk" style="width:9rem"></span><span class="sk" style="width:16rem;height:0.75rem"></span></div>
+              <div class="skrow"><span class="sk" style="width:7rem"></span><span class="sk" style="width:14rem;height:0.75rem"></span></div>
+              <p class="scan"><span class="spin" aria-hidden="true"></span><span id="pv-scanning"></span></p>
+            </div>
+            <div data-st="empty" class="wstate" hidden>
+              <p data-i18n="settings.local.empty">No servers found. Install Ollama or LM Studio, or add a machine from the network.</p>
+              <button class="btn" type="button" data-pv-rescan data-i18n="settings.local.rescan">Search again</button>
+            </div>
+            <div data-st="error" class="wstate" hidden>
+              <p class="row__warn row__warn--bad"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-warn"/></svg><span id="pv-pc-error"></span></p>
+              <button class="btn" type="button" data-pv-rescan data-i18n="common.retry">Retry</button>
+            </div>
+          </div>
+        </div>
+        <div class="group" data-group="local-net">
+          <h3 class="group__title group__title--act"><span data-i18n="settings.local.network">Network machines</span><button class="btn btn--ghost" type="button" id="pv-nopen" aria-expanded="false" aria-controls="pv-npanel"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="settings.local.add">Add machine…</span></button></h3>
+          <div class="group__rows">
+            <p class="netnote"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="settings.local.netnote">Ollama has no authentication. Add only machines on a network you trust.</span></p>
+            <div class="area" id="pv-npanel" hidden>
+              <div class="form2">
+                <input class="line line--mono" id="pv-naddr" placeholder="192.168.1.40:11434" aria-label="Address: host or IP, with an optional port" data-i18n-aria-label="settings.local.addr" autocomplete="off" spellcheck="false" maxlength="260">
+                <select id="pv-ntype" aria-label="Server type" data-i18n-aria-label="settings.local.type"><button><selectedcontent></selectedcontent></button>
+                  <option value="auto" selected data-i18n="settings.local.type-auto">Detect automatically</option>
+                  <option value="ollama"><span>Ollama</span><span class="opt__meta">:11434</span></option>
+                  <option value="lmstudio"><span>LM Studio</span><span class="opt__meta">:1234</span></option>
+                </select>
+              </div>
+              <div id="pv-nres" role="status" aria-live="polite"></div>
+              <div class="area__foot">
+                <span class="row__hint" id="pv-nhint" data-i18n="settings.local.verify-first">Verify the address before adding it.</span>
+                <button class="btn btn--ghost" type="button" id="pv-ncancel" data-i18n="common.cancel">Cancel</button>
+                <button class="btn" type="button" id="pv-nverify" disabled data-i18n="settings.local.verify">Verify</button>
+                <button class="btn btn--accent" type="button" id="pv-nadd" disabled data-i18n="settings.local.add-action">Add machine</button>
+              </div>
+            </div>
+            <div data-st="normal" id="pv-nrows" hidden></div>
+            <div data-st="loading" role="status" aria-label="Checking machines" data-i18n-aria-label="settings.local.checking-aria">
+              <div class="skrow"><span class="sk" style="width:8rem"></span><span class="sk" style="width:15rem;height:0.75rem"></span></div>
+            </div>
+            <p class="row__hint pv-pad" data-st="empty error" hidden data-i18n="settings.local.no-machines">No machines added yet.</p>
+          </div>
+        </div>
+        <div class="group" data-group="local-models">
+          <h3 class="group__title" data-i18n="settings.local.models">Models</h3>
+          <div class="group__rows">
+            <div data-st="normal" id="pv-models" hidden></div>
+            <div data-st="loading" role="status" aria-label="Reading models" data-i18n-aria-label="settings.local.reading-aria">
+              <div class="skrow"><span class="sk" style="width:10rem"></span><span class="sk" style="width:17rem;height:0.75rem"></span></div>
+              <div class="skrow"><span class="sk" style="width:8rem"></span><span class="sk" style="width:15rem;height:0.75rem"></span></div>
+            </div>
+            <p class="row__hint pv-pad" data-st="empty error" hidden data-i18n="settings.local.no-models">No models yet. Start a server or add a network machine.</p>
+          </div>
+          <p id="pv-status" class="sort__status" role="status" hidden></p>
         </div>
         </div>
         <div class="pv-panel" data-subp="use" hidden>

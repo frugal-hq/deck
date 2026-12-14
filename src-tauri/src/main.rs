@@ -14,6 +14,7 @@ mod elevated;
 mod handoff;
 mod i18n;
 mod index;
+mod local_models;
 mod mcp;
 mod organizer;
 mod plugins;
@@ -401,6 +402,13 @@ fn main() {
             ai_models::ai_models_get,
             ai_models::ai_models_set,
             ai_models::ai_fallback_set,
+            local_models::local_scan,
+            local_models::local_machine_verify,
+            local_models::local_machine_add,
+            local_models::local_machine_remove,
+            local_models::local_machine_restore,
+            local_models::local_models_list,
+            local_models::local_use_set,
             organizer::search_ai,
             organizer::mcp_from_prompt,
             mcp::mcp_lookup,
