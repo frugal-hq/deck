@@ -1,7 +1,7 @@
 import { Terminal } from '../../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { matchSessions } from './palette.mjs';
-import { groupChats, buildTree } from './chats.mjs';
+import { groupChats, buildTree, indexedHistory } from './chats.mjs';
 import { RULE_KEYS, effectiveSet, setActive, emptyDiff, hasRules, chainOf, rulesRoot } from './rules.mjs';
 import { parseMarkdown } from './markdown.mjs';
 import { catalog, shortModel, sortByScore, unavailableModels } from './opencode-models.mjs';
@@ -3265,6 +3265,37 @@ function showEarlier(chat) {
   loadEarlier(chat);
 }
 
+function updateHistory(chat, chain) {
+  if (chain.length === (chat.chain?.length ?? 0) && chain.every((id, i) => id === chat.chain[i])) return;
+  chat.chain = chain;
+  saveOpenChats();
+  if (!chat.showHistory) return;
+  if (!chat.shell) {
+    const focused = chat.el.contains(document.activeElement);
+    const shell = node('div', 'chat-scroll');
+    shell.hidden = chat.el.hidden;
+    chat.el.before(shell);
+    shell.append(chat.el);
+    chat.el.hidden = false;
+    chat.root = chat.shell = shell;
+    showEarlier(chat);
+    if (focused) chat.term.focus();
+    return;
+  }
+  const { earlier } = chat;
+  earlier.observer.unobserve(earlier.sentinel);
+  for (const section of earlier.panel.querySelectorAll(':scope > .earlier__session')) section.remove();
+  earlier.panel.hidden = !chain.length;
+  earlier.next = chain.length - 1;
+  earlier.loading = false;
+  if (chain.length) loadEarlier(chat);
+  else {
+    chat.fromBottom = 0;
+    backToTerminal(chat);
+  }
+  syncTerminalButton();
+}
+
 // How far a history chat's shell is scrolled up from showing its terminal in full.
 const fromEnd = (shell) => shell.scrollHeight - shell.scrollTop - shell.clientHeight;
 
@@ -3441,32 +3472,34 @@ function earlierStatus(earlier, text, retry) {
 }
 
 async function loadEarlier(chat) {
-  const { earlier, shell } = chat;
+  const { earlier, shell, chain } = chat;
   if (earlier.loading || earlier.next < 0) return;
   earlier.loading = true;
   earlier.observer.unobserve(earlier.sentinel);
   const at = earlier.next;
   earlierStatus(earlier, t('common.loading'));
   try {
-    const following = at + 1 < chat.chain.length ? chat.chain[at + 1] : chat.id;
+    const following = chain[at + 1] ?? chat.id;
     // The prompt the next session opened with is what the handoff passed on; the open tab knows its own.
     const [session, opening] = await Promise.all([
-      deck.sessionTranscript(chat.chain[at]),
+      deck.sessionTranscript(chain[at]),
       following === chat.id && chat.handoffPrompt ? chat.handoffPrompt : deck.sessionTranscript(following, 1).then((next) => next.messages[0]?.text ?? '', () => ''),
     ]);
+    if (chain !== chat.chain || chats.get(chat.id) !== chat) return;
     const before = shell.scrollHeight;
-    earlier.top.after(earlierSession(chat.chain[at], session, opening));
+    earlier.top.after(earlierSession(chain[at], session, opening));
     earlier.next = at - 1;
     // The first load shows the terminal in full; later ones add above what is on screen, which stays where it is.
-    if (at === chat.chain.length - 1 && !chat.root.hidden) shell.scrollTop = shell.scrollHeight;
+    if (at === chain.length - 1 && !chat.root.hidden) shell.scrollTop = shell.scrollHeight;
     else if (!chat.root.hidden) shell.scrollTop += shell.scrollHeight - before;
     earlierStatus(earlier, '');
     if (earlier.next >= 0) earlier.observer.observe(earlier.sentinel);
   } catch (error) {
-    deck.debugLog('history', `${chat.chain[at]}: could not load: ${error}`);
+    if (chain !== chat.chain || chats.get(chat.id) !== chat) return;
+    deck.debugLog('history', `${chain[at]}: could not load: ${error}`);
     earlierStatus(earlier, t('earlier.error'), () => loadEarlier(chat));
   } finally {
-    earlier.loading = false;
+    if (chain === chat.chain) earlier.loading = false;
   }
 }
 
@@ -4014,16 +4047,62 @@ function startChat(cwd, group, space) {
   if (cwd) openChat({ id: crypto.randomUUID(), cwd, name: t('bar.new.label'), resume: false, group, space });
 }
 
-function resumeSession(session, chain) {
-  if (chats.has(session.id)) activate(session.id);
-  else openChat({ id: session.id, cwd: session.cwd, name: session.title, resume: true, chain });
+const sessionsById = (sessions) => new Map(sessions?.map((session) => [session.id, session]));
+
+function resumeSession(session, saved = []) {
+  const { id, cwd, title } = session;
+  if (chats.has(id)) return activate(id);
+  const sessions = sessionsById(currentIndex?.sessions);
+  if (!sessions.has(id)) sessions.set(id, session);
+  const history = indexedHistory(sessions, id);
+  const chain = [...new Set(saved.filter((earlier) => earlier !== id))];
+  openChat({ id, cwd, name: title, resume: true, chain: history?.length >= chain.length ? history : chain });
+  if (history) return;
+
+  const chat = chats.get(id);
+  const savedChain = chat.chain;
+  deck.getAllSessions().then((all) => {
+    if (chats.get(id) !== chat || chat.chain !== savedChain) return;
+    const chain = indexedHistory(sessionsById(all), id);
+    if (chain?.length > (savedChain?.length ?? 0)) updateHistory(chat, chain);
+  }).catch((error) => deck.debugLog('history', `${id}: could not read chain: ${error}`));
 }
 
-function sessionHistory(id) {
-  return deck.sessionChain(id).catch((error) => {
-    deck.debugLog('history', `${id}: no chain: ${error}`);
-    return [];
-  });
+function reconcileHistory(chat, sessions) {
+  const session = sessions.get(chat.id);
+  if (session && chat.detach) {
+    rulesRoots.add(chat.id);
+    deck.chainRulesRoot(chat.id).then(loadExtChains);
+    delete chat.detach;
+  }
+  if (chat.linkFrom && session && !chat.linking && (sessions.has(chat.linkFrom) || session.parentId === chat.linkFrom)) {
+    chat.linking = true;
+    Promise.resolve(deck.link(chat.id, chat.linkFrom)).catch((error) => {
+      delete chat.linking;
+      deck.debugLog('chat', `Could not link ${chat.id} to ${chat.linkFrom}: ${error}`);
+    });
+  }
+  if (chat.linking && session?.parentId === chat.linkFrom) {
+    delete chat.linkFrom;
+    delete chat.linking;
+  }
+  const parent = chat.linkFrom;
+  const chain = indexedHistory(sessions, parent ?? chat.id);
+  if (!chain) return false;
+  if (parent) chain.push(parent);
+  if (!parent || chain.length >= (chat.chain?.length ?? 0)) updateHistory(chat, chain.filter((id) => id !== chat.id));
+  return true;
+}
+
+function refreshHistories(index, open = [...chats.values()]) {
+  const sessions = sessionsById(index?.sessions);
+  const missing = open.filter((chat) => (chat.linkFrom || sessions.has(chat.id)) && !reconcileHistory(chat, sessions));
+  if (!missing.length) return;
+  deck.getAllSessions().then((all) => {
+    if (currentIndex !== index) return;
+    const sessions = sessionsById(all);
+    for (const chat of missing) if (chats.get(chat.id) === chat) reconcileHistory(chat, sessions);
+  }).catch((error) => deck.debugLog('history', `Could not refresh chats: ${error}`));
 }
 
 const accountDialog = $('account-dialog');
@@ -4850,13 +4929,13 @@ const termOptions = () => ({
 });
 
 // chain: the sessions this chat went through before, oldest first. It shows them above its terminal, in a scrolling shell the terminal keeps its full height in.
-// linkFrom: the session a handoff in the same tab came from, linked as its parent once the new session is indexed.
+// linkFrom: a handoff's parent, saved once the new session is indexed.
 // detach: a handoff that leaves the chain's own rules behind, recorded as a rules root once indexed so its rules chain starts fresh; its parent link stays.
 // tab: the tab element a handoff reuses, so no second tab appears.
-async function openChat({ id, cwd, name, resume, group, space, handoff, chain, linkFrom, detach, tab }) {
+async function openChat({ id, cwd, name, resume, group, space, handoff, chain, linkFrom, detach, showHistory = true, tab }) {
   const el = document.createElement('div');
   el.className = 'term';
-  const shell = chain?.length ? node('div', 'chat-scroll') : null;
+  const shell = showHistory && chain?.length ? node('div', 'chat-scroll') : null;
   shell?.append(el);
   $('term-area').append(shell ?? el);
   const options = termOptions();
@@ -4866,7 +4945,7 @@ async function openChat({ id, cwd, name, resume, group, space, handoff, chain, l
   term.loadAddon(fit);
   term.open(el);
 
-  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, detach, handoffPrompt: handoff?.prompt, term, fit, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, group, tab, pinned: tab?.classList.contains('is-pinned') };
+  const chat = { id, cwd, name, el, root: shell ?? el, shell, chain: chain?.length ? chain : null, linkFrom, detach, showHistory, handoffPrompt: handoff?.prompt, term, fit, state: 'starting', trustUntil: null, status: null, busy: false, inputAt: 0, pendingSpace: space, group, tab, pinned: tab?.classList.contains('is-pinned') };
   chats.set(id, chat);
   if (tab) {
     tab.chat = chat;
@@ -4995,7 +5074,7 @@ function drawHandoff() {
 async function loadHandoffRules(chat, handoff) {
   try {
     const place = chatPlace(chat);
-    const data = await deck.chatRules({ id: chat.linkFrom ?? chat.id, folder: chat.cwd, group: place.group, space: place.space });
+    const data = await deck.chatRules({ id: rulesSession(chat), folder: chat.cwd, group: place.group, space: place.space });
     if (chat.handoff !== handoff || !hasRules(data.diff)) return;
     handoff.rules = { carry: true, diff: data.diff, source: rulesSource(place) };
     drawHandoff();
@@ -5049,19 +5128,19 @@ async function continueHandoff(chat) {
   const prompt = extra ? t('handoff.prompt-note', { prompt: chat.handoff.prompt.trimEnd(), note: extra }) : chat.handoff.prompt;
   const mode = handoffMode();
   const id = crypto.randomUUID();
-  // The new chat leaves the chain's own rules behind when the box says so: it starts a chain of its own.
   const leave = chat.handoff.rules?.carry === false;
-  // A tab that is not a history tab yet starts its history with the sessions the index knows before this one.
-  const chain = mode === 'same' ? [...(chat.chain ?? await sessionHistory(chat.id)), chat.id] : undefined;
+  const chain = [...(chat.chain ?? []), chat.id];
   // Except in mode new, the new chat runs in this chat's tab element: no second tab is added.
   const tab = mode === 'new' ? undefined : chat.tab;
-  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt, rules: !leave }, chain, linkFrom: !leave && chain ? chat.id : undefined, detach: leave, tab });
+  const result = await openChat({ id, cwd: chat.cwd, name: t('bar.new.label'), handoff: { from: chat.id, accountId: chat.account, prompt, rules: !leave }, chain, linkFrom: chat.id, detach: leave, showHistory: mode === 'same', tab });
   deck.debugLog('handoff', `${chat.id}: new session ${result.error ? `failed: ${result.error}` : 'started'}, mode ${mode}`);
   // A failed start keeps the prompt, so nothing typed into it is lost.
   if (!result.error) {
     chat.handoff = null;
     savePendingHandoff(chat.id, null);
     if (tab) await closeChat(chat.id, true); // The handoff came from this chat: no close confirmation.
+    const next = chats.get(id);
+    if (next) refreshHistories(currentIndex, [next]);
   }
   else {
     if (chat.handoff) chat.handoff.starting = false;
@@ -6854,19 +6933,7 @@ function renderSessions(index) {
       Object.values(icons).filter((icon) => icon.type === 'image').map((icon) => icon.value)));
     for (const file of sidebarImages.keys()) if (!files.has(file)) sidebarImages.delete(file);
   }
-  for (const chat of chats.values()) {
-    const session = (chat.linkFrom || chat.detach) && index.sessions.find((s) => s.id === chat.id);
-    if (!session) continue;
-    if (chat.detach) {
-      rulesRoots.add(chat.id);
-      deck.chainRulesRoot(chat.id).then(loadExtChains);
-      delete chat.detach;
-      continue;
-    }
-    // The handoff text usually joins the two sessions by itself; one edited past recognition would not, and the tab would lose its history.
-    if (session.parentId !== chat.linkFrom) deck.link(chat.id, chat.linkFrom);
-    delete chat.linkFrom;
-  }
+  refreshHistories(index);
   for (const chat of chats.values()) {
     const session = chat.pendingSpace && index.sessions.find((s) => s.id === chat.id);
     if (!session) continue;
@@ -9729,7 +9796,8 @@ const chatMcpScope = (chat, { group, space }) => (group ? { group, folder: chat.
 // Sessions that start a fresh rules chain though they stay linked to their parent.
 const rulesRoots = new Set();
 deck.chainRulesRoots().then((ids) => ids.forEach((id) => rulesRoots.add(id)), () => {});
-const chainRoot = (chat) => rulesRoot((id) => currentIndex?.sessions.find((s) => s.id === id)?.parentId, rulesRoots, chat.linkFrom ?? chat.id);
+const rulesSession = (chat) => chat.detach || rulesRoots.has(chat.id) ? chat.id : chat.linkFrom ?? chat.id;
+const chainRoot = (chat) => rulesRoot((id) => currentIndex?.sessions.find((s) => s.id === id)?.parentId, rulesRoots, rulesSession(chat));
 const chatsOfChain = (root) => [...chats.values()].filter((chat) => chainRoot(chat) === root);
 
 function mcpHealth(result) {
@@ -9757,7 +9825,7 @@ async function loadRules(fresh = false) {
   try {
     const place = chatPlace(chat);
     await rulesSaving; // A listing reads the rules saved so far.
-    const data = await deck.chatRules({ id: chat.linkFrom ?? chat.id, folder: chat.cwd, group: place.group, space: place.space });
+    const data = await deck.chatRules({ id: rulesSession(chat), folder: chat.cwd, group: place.group, space: place.space });
     const ready = (fields) => {
       if (visit !== rulesVisit) return;
       Object.assign(view, { status: 'ready', root: data.root, diff: view.diff ?? data.diff, ...fields });

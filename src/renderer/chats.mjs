@@ -23,6 +23,21 @@ export function groupChats(sessions) {
   });
 }
 
+// Sidebar snapshots can omit archived sessions. An incomplete path needs the full index.
+export function indexedHistory(sessions, id) {
+  const seen = new Set([id]);
+  const chain = [];
+  for (let at = id; ;) {
+    const session = sessions.get(at);
+    if (!session || session.parentId === undefined) return;
+    const parent = session.parentId;
+    if (!parent || seen.has(parent)) return chain.reverse();
+    chain.push(parent);
+    seen.add(parent);
+    at = parent;
+  }
+}
+
 // parents maps a workspace to the workspace that holds it; names match in any case, and a loop leaves its workspaces on top.
 export function buildTree(chats, keyOf, workspaces = {}, parents = {}, names = []) {
   const byName = new Map();

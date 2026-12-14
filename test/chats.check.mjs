@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { groupChats, buildTree } from '../src/renderer/chats.mjs';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { groupChats, buildTree, indexedHistory } from '../src/renderer/chats.mjs';
 
 const sessions = [
   { id: 's1', chatId: 'c1', title: 'First', lastAt: '2026-01-03', pinned: false, space: 'Work', tags: ['a'], topic: 'T', parentId: null },
@@ -56,5 +58,91 @@ assert.deepEqual(nested.workspaces.map((w) => [w.name, w.spaces.map((c) => c.nam
 const looped = buildTree(treeChats, (chat) => chat.id, {}, { 'Client A': 'X', X: 'Client A' });
 assert.deepEqual(looped.workspaces.map((w) => [w.name, w.spaces.length]), [['Client A', 0]]);
 assert.deepEqual(plain.groups, [['b', [treeChats[1]]], ['c', [treeChats[2]]], ['d', [treeChats[3]]]]);
+
+const renderer = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
+const rendererFunction = (name) => renderer.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
+const historyFunctions = [
+  renderer.match(/^const sessionsById = .*$/m)[0],
+  ...['resumeSession', 'continueHandoff', 'updateHistory', 'reconcileHistory', 'refreshHistories'].map(rendererFunction),
+].join('\n');
+assert.match(rendererFunction('renderSessions'), /refreshHistories\(index\)/);
+
+const root = { id: 'root', parentId: null };
+const parent = { id: 'parent', parentId: 'root' };
+const child = { id: 'child', parentId: 'parent' };
+const sibling = { id: 'sibling', parentId: 'parent' };
+const index = { sessions: [sibling, child, parent, root] };
+
+for (const saved of [undefined, ['parent', 'child']]) {
+  const opened = [];
+  const resumeSession = runInNewContext(`${historyFunctions}\nresumeSession`, {
+    currentIndex: index, chats: new Map(), indexedHistory, openChat: (options) => opened.push(options),
+  });
+  resumeSession(child, saved);
+  assert.equal(opened[0].resume, true);
+  assert.deepEqual([...opened[0].chain], ['root', 'parent']);
+}
+
+for (const carry of [true, false]) {
+  const original = { id: 'parent', chain: [], handoff: { rules: { carry }, prompt: 'Continue', note: '', files: [] } };
+  const chats = new Map([[original.id, original]]);
+  const links = [];
+  const roots = [];
+  const loads = [];
+  let removed = 0;
+  const earlier = {
+    observer: { unobserve() {} },
+    panel: { querySelectorAll: () => [{ remove: () => removed++ }] },
+  };
+  const context = {
+    currentIndex: { sessions: [parent, root] }, chats, indexedHistory,
+    crypto: { randomUUID: () => 'child' },
+    handoffMode: () => 'same',
+    mentionOf: (path) => path,
+    stopCountdown() {},
+    savePendingHandoff() {},
+    saveOpenChats() {},
+    render() {},
+    syncTerminalButton() {},
+    closeChat: (id) => chats.delete(id),
+    loadEarlier: (chat) => loads.push([...chat.chain]),
+    t: (key) => key,
+    rulesRoots: new Set(),
+    loadExtChains() {},
+    deck: {
+      debugLog() {},
+      link: (...args) => links.push(args),
+      chainRulesRoot: async (id) => roots.push(id),
+    },
+    openChat: async (options) => {
+      assert.equal(options.handoff.rules, carry);
+      assert.deepEqual([...options.chain], ['parent']);
+      chats.set(options.id, { ...options, shell: {}, earlier });
+      return { ok: true };
+    },
+  };
+  const { continueHandoff, refreshHistories } = runInNewContext(
+    `${historyFunctions}\n({ continueHandoff, refreshHistories })`, context,
+  );
+
+  await continueHandoff(original);
+  assert.deepEqual(loads, [['root', 'parent']]);
+  assert.deepEqual(links, []);
+
+  const older = { id: 'older', parentId: null };
+  context.currentIndex = { sessions: [{ ...child, parentId: null }, parent, { ...root, parentId: 'older' }, older] };
+  refreshHistories(context.currentIndex);
+  assert.deepEqual(links, [['child', 'parent']]);
+  assert.deepEqual(roots, carry ? [] : ['child']);
+  assert.deepEqual(loads, [['root', 'parent'], ['older', 'root', 'parent']]);
+  assert.equal(removed, 2);
+  assert.equal(earlier.next, 2);
+
+  context.currentIndex = { sessions: [child, ...context.currentIndex.sessions.slice(1)] };
+  refreshHistories(context.currentIndex);
+  assert.equal(chats.get('child').linkFrom, undefined);
+  assert.equal(links.length, 1);
+  assert.equal(loads.length, 2);
+}
 
 console.log('chats check ok');
