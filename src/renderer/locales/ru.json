@@ -968,6 +968,8 @@
   "settings.accounts.order.recommended-hint": "Упорядочивает аккаунты по успешности за последние 30 дней. Работа по-прежнему распределяется между аккаунтами; верхние получают больше.",
   "settings.accounts.order.stats": "Выполнено {ok}/{tries} · {rate}%",
   "settings.accounts.order.title": "Порядок делегирования",
+  "settings.accounts.api-keys-backup.label": "Ключи API только про запас",
+  "settings.accounts.api-keys-backup.hint": "Использование ключей API оплачивается по факту. Deck использует их, только если ни один аккаунт и ни одна локальная модель не могут выполнить задачу.",
   "settings.accounts.roles.hint": "Действует в чатах, запущенных после изменения.",
   "settings.accounts.roles.label": "Не делегировать аккаунту, в котором работает чат",
   "settings.accounts.roles.tip": "Тогда делегированная работа расходует лимиты другого аккаунта, а не уже используемого",

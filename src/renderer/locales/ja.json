@@ -902,6 +902,8 @@
   "settings.accounts.order.recommended-hint": "過去 30 日間の成功率でアカウントを並べます。作業は引き続き複数のアカウントに分散され、上位ほど多く受け持ちます。",
   "settings.accounts.order.stats": "{ok}/{tries} 件完了 · {rate}%",
   "settings.accounts.order.title": "委任の順序",
+  "settings.accounts.api-keys-backup.label": "API キーは予備としてのみ使用",
+  "settings.accounts.api-keys-backup.hint": "API キーは従量課金です。Deck は、タスクを処理できるアカウントやローカルモデルがない場合にのみ使用します。",
   "settings.accounts.roles.hint": "変更後に開始したチャットに適用されます。",
   "settings.accounts.roles.label": "チャットが実行されているアカウントには決して委任しない",
   "settings.accounts.roles.tip": "委任された作業は、すでに使用中のアカウントではなく、別のアカウントの制限を消費します",

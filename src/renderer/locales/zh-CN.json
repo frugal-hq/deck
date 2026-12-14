@@ -902,6 +902,8 @@
   "settings.accounts.order.recommended-hint": "按过去 30 天的成功率为账户排序。任务仍会分散到各个账户，排在前面的承担更多。",
   "settings.accounts.order.stats": "已完成 {ok}/{tries} · {rate}%",
   "settings.accounts.order.title": "委派顺序",
+  "settings.accounts.api-keys-backup.label": "API 密钥仅作备用",
+  "settings.accounts.api-keys-backup.hint": "API 密钥按使用量计费。只有在没有任何账号或本地模型能处理任务时，Deck 才会使用 API 密钥。",
   "settings.accounts.roles.hint": "适用于更改后开始的聊天。",
   "settings.accounts.roles.label": "绝不委派给聊天运行所在的账户",
   "settings.accounts.roles.tip": "委派工作随后消耗另一个账户的限额，而非已在使用的那个",

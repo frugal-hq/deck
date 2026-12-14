@@ -925,6 +925,8 @@
   "settings.accounts.order.recommended-hint": "Classe les comptes selon leur réussite sur les 30 derniers jours. Le travail reste réparti entre les comptes ; ceux du haut en reçoivent plus.",
   "settings.accounts.order.stats": "{ok}/{tries} terminées · {rate} %",
   "settings.accounts.order.title": "Ordre de délégation",
+  "settings.accounts.api-keys-backup.label": "Clés API en dernier recours",
+  "settings.accounts.api-keys-backup.hint": "Les clés API sont facturées à l’usage. Deck les utilise uniquement si aucun compte ni modèle local ne peut prendre en charge la tâche.",
   "settings.accounts.roles.hint": "S'applique aux chats démarrés après le changement.",
   "settings.accounts.roles.label": "Ne jamais déléguer au compte sur lequel un chat tourne",
   "settings.accounts.roles.tip": "Le travail délégué dépense alors les limites d'un autre compte, pas celui déjà utilisé",

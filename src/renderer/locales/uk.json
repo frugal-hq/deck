@@ -968,6 +968,8 @@
   "settings.accounts.order.recommended-hint": "Упорядковує облікові записи за успішністю за останні 30 днів. Робота й далі розподіляється між обліковими записами; верхні отримують більше.",
   "settings.accounts.order.stats": "Виконано {ok}/{tries} · {rate}%",
   "settings.accounts.order.title": "Порядок делегування",
+  "settings.accounts.api-keys-backup.label": "Ключі API лише як резерв",
+  "settings.accounts.api-keys-backup.hint": "Використання ключів API оплачується за фактом. Deck використовує їх, лише якщо жоден обліковий запис і жодна локальна модель не можуть виконати завдання.",
   "settings.accounts.roles.hint": "Діє для чатів, відкритих після зміни.",
   "settings.accounts.roles.label": "Ніколи не делегувати завдання обліковому запису, в якому працює чат",
   "settings.accounts.roles.tip": "Делеговані завдання використовують ліміти іншого облікового запису, а не того, що вже використовується",

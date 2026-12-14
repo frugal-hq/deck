@@ -925,6 +925,8 @@
   "settings.accounts.order.recommended-hint": "Ordena as contas pelo sucesso nos últimos 30 dias. O trabalho continua repartido pelas contas; as de cima recebem mais.",
   "settings.accounts.order.stats": "{ok}/{tries} concluídas · {rate}%",
   "settings.accounts.order.title": "Ordem de delegação",
+  "settings.accounts.api-keys-backup.label": "Chaves de API apenas como reserva",
+  "settings.accounts.api-keys-backup.hint": "A utilização de chaves de API é paga. O Deck só as utiliza quando nenhuma conta nem nenhum modelo local pode executar a tarefa.",
   "settings.accounts.roles.hint": "Aplica-se a chats iniciados após a alteração.",
   "settings.accounts.roles.label": "Nunca delegar na conta em que um chat é executado",
   "settings.accounts.roles.tip": "O trabalho delegado gasta então os limites de outra conta, não da que já está em uso",

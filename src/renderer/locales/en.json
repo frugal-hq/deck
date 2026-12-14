@@ -924,6 +924,8 @@
   "settings.accounts.order.recommended-hint": "Ranks accounts by their success over the last 30 days. Work still spreads across accounts; higher ones take more.",
   "settings.accounts.order.stats": "{ok}/{tries} done · {rate}%",
   "settings.accounts.order.title": "Delegation order",
+  "settings.accounts.api-keys-backup.label": "API keys only as backup",
+  "settings.accounts.api-keys-backup.hint": "API keys charge per use. Deck uses them only when no account or local model can take the task.",
   "settings.accounts.roles.hint": "Applies to chats started after the change.",
   "settings.accounts.roles.label": "Never delegate to the account a chat runs on",
   "settings.accounts.roles.tip": "Delegated work then spends another account's limits, not the one already in use",

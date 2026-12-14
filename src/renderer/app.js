@@ -8644,7 +8644,6 @@ function loadSection(name) {
     loadOrder();
     loadTraining();
   }
-  if (name === 'frugal' && settingsDialog.open) loadFrugalSettings();
   if (settingsDialog.open) loadSettingsPanel(name);
   if (name === 'debug') debugConsole.scrollTop = debugConsole.scrollHeight;
   if (name === 'system' && !updatesBusy) {
@@ -8733,8 +8732,9 @@ $('settings-search-clear').onclick = () => {
   clearSettingsSearch();
   settingsSearch.focus();
 };
-// Extensions and Delegate tasks load when their section shows in the open dialog.
 function loadSettingsPanel(name) {
+  if (name === 'accounts' && !$('settings-api-keys-backup').closest('[data-subp]').hidden) loadFrugalSettings();
+  if (name === 'frugal') loadFrugalSettings();
   if (name === 'extensions') loadExtensions(settingsSubs.extensions);
   if (name === 'debug') openTasks();
 }
@@ -9470,10 +9470,49 @@ $('settings-sidebar-days').onchange = (event) => {
 };
 $('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
 
+const API_KEYS_BACKUP = 'api_keys_backup';
 let frugalSettingsData = null;
 let frugalSettingsLoading = false;
+let frugalSettingsRevision = 0;
 let frugalSettingsError = '';
+let apiKeysBackupSaving = false;
 const frugalRowErrors = new Map();
+
+function apiKeysBackupItem() {
+  if (frugalSettingsData?.supported === false) return;
+  return frugalSettingsData?.items?.find((item) =>
+    item?.key === API_KEYS_BACKUP && item.type === 'bool' && typeof item.value === 'boolean');
+}
+
+function drawApiKeysBackup() {
+  const input = $('settings-api-keys-backup');
+  const item = apiKeysBackupItem();
+  const state = $('settings-api-keys-backup-state');
+  const error = frugalRowErrors.get(API_KEYS_BACKUP) || frugalSettingsError;
+  if (!apiKeysBackupSaving) input.checked = item?.value ?? false;
+  input.disabled = !item || frugalSettingsLoading || apiKeysBackupSaving || Boolean(frugalSettingsError);
+
+  let message = error;
+  if (!message && frugalSettingsLoading) message = t('settings.frugal.loading');
+  if (!message && !item) {
+    message = t(frugalSettingsData?.reason === 'not-installed'
+      ? 'settings.frugal.not-installed'
+      : 'settings.frugal.update-required');
+  }
+  state.classList.toggle('row__warn--bad', Boolean(error));
+  $('settings-api-keys-backup-message').classList.toggle('row__hint', !error);
+  drawState(state, message, Boolean(frugalSettingsError));
+}
+
+function saveApiKeysBackup(event) {
+  return saveFrugalSetting(API_KEYS_BACKUP, API_KEYS_BACKUP, event.target.checked ? 'on' : 'off');
+}
+
+$('settings-api-keys-backup').onchange = saveApiKeysBackup;
+$('settings-api-keys-backup-state').querySelector('button').onclick = () => {
+  frugalRowErrors.delete(API_KEYS_BACKUP);
+  loadFrugalSettings();
+};
 
 function makeSelect(options, value) {
   const select = node('select');
@@ -9509,7 +9548,12 @@ function frugalSettingRow(item) {
     input.type = 'checkbox';
     input.role = 'switch';
     input.checked = Boolean(item.value);
-    input.onchange = () => saveFrugalSetting(item.key, item.key, serializeFrugalValue('bool', input.checked));
+    if (item.key === API_KEYS_BACKUP) {
+      input.disabled = frugalSettingsLoading || apiKeysBackupSaving;
+      input.onchange = saveApiKeysBackup;
+    } else {
+      input.onchange = () => saveFrugalSetting(item.key, item.key, serializeFrugalValue('bool', input.checked));
+    }
     ctl.append(input);
   } else if (item.type === 'choice') {
     const options = (item.options ?? []).map((opt) => optionEntry(opt, lang));
@@ -9626,25 +9670,43 @@ function drawFrugalSettings() {
 }
 
 async function loadFrugalSettings() {
+  const revision = ++frugalSettingsRevision;
   frugalSettingsLoading = true;
   frugalSettingsError = '';
+  drawApiKeysBackup();
   drawFrugalSettings();
   try {
-    frugalSettingsData = await deck.frugalSettingsList();
+    const data = await deck.frugalSettingsList();
+    if (revision !== frugalSettingsRevision) return;
+    frugalSettingsData = data;
   } catch (error) {
+    if (revision !== frugalSettingsRevision) return;
     frugalSettingsError = String(error);
   }
   frugalSettingsLoading = false;
+  drawApiKeysBackup();
   drawFrugalSettings();
 }
 
 async function saveFrugalSetting(itemKey, setKey, value) {
+  const backup = itemKey === API_KEYS_BACKUP;
+  if (backup && apiKeysBackupSaving) return;
   frugalRowErrors.delete(itemKey);
+  if (backup) {
+    apiKeysBackupSaving = true;
+    drawApiKeysBackup();
+    drawFrugalSettings();
+  }
   try {
     await deck.frugalSettingsSet(setKey, value);
+    if (backup) {
+      const item = apiKeysBackupItem();
+      if (item) item.value = value === 'on';
+    }
   } catch (error) {
     frugalRowErrors.set(itemKey, String(error));
   }
+  if (backup) apiKeysBackupSaving = false;
   await loadFrugalSettings();
 }
 

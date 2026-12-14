@@ -902,6 +902,8 @@
   "settings.accounts.order.recommended-hint": "지난 30일 동안의 성공률로 계정 순위를 정합니다. 작업은 계속 여러 계정에 분산되며, 위에 있는 계정이 더 많이 맡습니다.",
   "settings.accounts.order.stats": "{ok}/{tries}개 완료 · {rate}%",
   "settings.accounts.order.title": "위임 순서",
+  "settings.accounts.api-keys-backup.label": "API 키는 예비 수단으로만 사용",
+  "settings.accounts.api-keys-backup.hint": "API 키는 사용량에 따라 요금이 부과됩니다. Deck은 작업을 처리할 수 있는 계정이나 로컬 모델이 없을 때만 API 키를 사용합니다.",
   "settings.accounts.roles.hint": "변경 후 시작하는 채팅에 적용됩니다.",
   "settings.accounts.roles.label": "채팅이 실행 중인 계정에는 위임하지 않기",
   "settings.accounts.roles.tip": "위임 작업이 이미 사용 중인 계정 대신 다른 계정의 한도를 사용합니다",

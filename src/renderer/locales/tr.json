@@ -924,6 +924,8 @@
   "settings.accounts.order.recommended-hint": "Hesapları son 30 gündeki başarılarına göre sıralar. İş yine hesaplara dağıtılır; üsttekiler daha fazlasını alır.",
   "settings.accounts.order.stats": "{ok}/{tries} tamamlandı · %{rate}",
   "settings.accounts.order.title": "Devretme sırası",
+  "settings.accounts.api-keys-backup.label": "API anahtarları yalnızca yedek olarak",
+  "settings.accounts.api-keys-backup.hint": "API anahtarları kullanım başına ücretlendirilir. Deck bunları yalnızca görevi üstlenebilecek bir hesap veya yerel model olmadığında kullanır.",
   "settings.accounts.roles.hint": "Değişiklikten sonra başlatılan sohbetlere uygulanır.",
   "settings.accounts.roles.label": "Bir sohbetin çalıştığı hesaba delege etme",
   "settings.accounts.roles.tip": "Delege edilen iş başka bir hesabın limitlerini harcar, zaten kullanımda olanı değil",

@@ -968,6 +968,8 @@
   "settings.accounts.order.recommended-hint": "Ustawia konta według ich skuteczności z ostatnich 30 dni. Praca nadal rozkłada się na konta; wyższe dostają więcej.",
   "settings.accounts.order.stats": "{ok}/{tries} gotowe · {rate}%",
   "settings.accounts.order.title": "Kolejność delegowania",
+  "settings.accounts.api-keys-backup.label": "Klucze API tylko w rezerwie",
+  "settings.accounts.api-keys-backup.hint": "Opłaty za klucze API zależą od użycia. Deck korzysta z nich tylko wtedy, gdy żadne konto ani żaden model lokalny nie może wykonać zadania.",
   "settings.accounts.roles.hint": "Dotyczy czatów uruchomionych po zmianie.",
   "settings.accounts.roles.label": "Nigdy nie zlecaj zadań kontu, na którym działa czat",
   "settings.accounts.roles.tip": "Zlecone zadania wykorzystują wtedy limity innego konta. Limity konta używanego przez czat nie są wtedy wykorzystywane",

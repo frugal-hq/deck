@@ -925,6 +925,8 @@
   "settings.accounts.order.recommended-hint": "Ordina gli account in base al loro successo negli ultimi 30 giorni. Il lavoro resta distribuito tra gli account; quelli più in alto ne ricevono di più.",
   "settings.accounts.order.stats": "{ok}/{tries} completate · {rate}%",
   "settings.accounts.order.title": "Ordine di delega",
+  "settings.accounts.api-keys-backup.label": "Chiavi API solo come riserva",
+  "settings.accounts.api-keys-backup.hint": "Le chiavi API vengono fatturate in base all’utilizzo. Deck le usa solo quando nessun account o modello locale può svolgere l’attività.",
   "settings.accounts.roles.hint": "Vale per le chat avviate dopo la modifica.",
   "settings.accounts.roles.label": "Non delegare mai all’account usato dalla chat",
   "settings.accounts.roles.tip": "Le attività delegate consumano la quota di un altro account, senza intaccare quella dell’account già in uso",

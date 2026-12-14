@@ -924,6 +924,8 @@
   "settings.accounts.order.recommended-hint": "Rangschikt accounts op hun succes in de afgelopen 30 dagen. Werk blijft verdeeld over de accounts; hogere krijgen meer.",
   "settings.accounts.order.stats": "{ok}/{tries} klaar · {rate}%",
   "settings.accounts.order.title": "Delegatievolgorde",
+  "settings.accounts.api-keys-backup.label": "API-sleutels alleen als reserve",
+  "settings.accounts.api-keys-backup.hint": "API-sleutels worden per gebruik afgerekend. Deck gebruikt ze alleen als geen enkel account of lokaal model de taak kan uitvoeren.",
   "settings.accounts.roles.hint": "Geldt voor chats die na de wijziging worden gestart.",
   "settings.accounts.roles.label": "Nooit delegeren naar het account waarop een chat draait",
   "settings.accounts.roles.tip": "Gedelegeerd werk verbruikt dan de limieten van een ander account, niet van het account dat al in gebruik is",

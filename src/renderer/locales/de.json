@@ -924,6 +924,8 @@
   "settings.accounts.order.recommended-hint": "Ordnet Konten nach ihrem Erfolg in den letzten 30 Tagen. Die Arbeit verteilt sich weiter auf alle Konten; höhere bekommen mehr.",
   "settings.accounts.order.stats": "{ok}/{tries} erledigt · {rate}%",
   "settings.accounts.order.title": "Delegationsreihenfolge",
+  "settings.accounts.api-keys-backup.label": "API-Schlüssel nur als Reserve",
+  "settings.accounts.api-keys-backup.hint": "API-Schlüssel werden nach Nutzung abgerechnet. Deck verwendet sie nur, wenn kein Konto oder lokales Modell die Aufgabe übernehmen kann.",
   "settings.accounts.roles.hint": "Gilt für Chats, die nach der Änderung gestartet werden.",
   "settings.accounts.roles.label": "Nie an das Konto delegieren, auf dem ein Chat läuft",
   "settings.accounts.roles.tip": "Delegierte Arbeit verbraucht dann die Limits eines anderen Kontos, nicht des genutzten",
