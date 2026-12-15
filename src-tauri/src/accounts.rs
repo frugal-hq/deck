@@ -809,6 +809,21 @@ pub fn share_transcript(file: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Claude Code asks whose session it is when one resumes on another account (--allow-account-switch only works with --print).
+// The Deck switches accounts on purpose, so the account it resumes on is recorded as the session's owner first.
+pub fn claim_transcript(file: &Path, claude_json: &Path) -> Result<()> {
+    let oauth = read_json(claude_json, json!({}))["oauthAccount"].clone();
+    let (Some(account), Some(organization)) = (oauth["accountUuid"].as_str(), oauth["organizationUuid"].as_str()) else { return Ok(()) };
+    let text = fs::read_to_string(file)?;
+    let owner = text.lines().rev().filter(|line| line.contains("\"session-owner\"")).filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|row| row["type"] == "session-owner");
+    if owner.as_ref().map_or(true, |row| row["accountUuid"] == account) { return Ok(()); }
+    let session = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let row = json!({ "type": "session-owner", "accountUuid": account, "organizationUuid": organization, "via": "login", "sessionId": session });
+    let mut out = fs::OpenOptions::new().append(true).open(file)?;
+    write!(out, "{}{row}\n", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })?;
+    Ok(())
+}
+
 fn names(dir: &Path) -> Vec<String> {
     let mut entries: Vec<String> = fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     entries.sort(); entries.reverse(); entries

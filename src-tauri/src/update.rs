@@ -26,7 +26,6 @@ type ClaudeBinary = (PathBuf, u64, SystemTime);
 const CLAUDE_VERSION_TTL: Duration = Duration::from_secs(30);
 static CLAUDE_VERSION: Mutex<Option<(ClaudeBinary, Instant, String)>> = Mutex::new(None);
 static CLAUDE_UPDATING: Mutex<()> = Mutex::new(());
-static ACCOUNT_SWITCH: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
 fn parse_claude_version(output: &str) -> Option<&str> {
     let version = output.split_whitespace().next()?;
@@ -75,16 +74,6 @@ pub(crate) fn claude_version(path: &Path, refresh: bool) -> Result<String, Strin
         *cache = Some((key, Instant::now(), version.clone()));
     }
     Ok(version)
-}
-
-// Claude Code that ties a session to the account it began on asks again on every resume under another one; older ones reject the flag.
-pub(crate) fn allows_account_switch(path: &Path) -> bool {
-    let Ok(version) = claude_version(path, false) else { return false };
-    let mut cache = ACCOUNT_SWITCH.lock().unwrap();
-    if let Some((_, allows)) = cache.as_ref().filter(|(checked, _)| *checked == version) { return *allows; }
-    let allows = run_claude(path, "--help", Duration::from_secs(10)).is_ok_and(|help| help.contains("--allow-account-switch"));
-    *cache = Some((version, allows));
-    allows
 }
 
 #[tauri::command]
