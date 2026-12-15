@@ -1340,6 +1340,7 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 #settings-dialog [data-section="accounts"] :is(.pv-panel, .group) > .empty { padding: 0 0 0 var(--space-md); border-radius: 0; background: none; font-size: var(--text-xs); }
 #settings-dialog [data-section="accounts"] .row .empty { padding: 0; }
 #settings-dialog .group--multi { gap: 0; }
+#settings-frugal-groups { display: grid; gap: var(--space-lg); }
 #settings-dialog .group--multi > .group + .group { margin-block-start: var(--space-lg); }
 #settings-dialog .row__warn .btn { margin-inline-start: auto; min-height: var(--size-control-xs); font-size: var(--text-xs); }
 #settings-training-state { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-xs); }
