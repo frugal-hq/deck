@@ -1021,7 +1021,7 @@
   "settings.general.volume.hint": "Bıraktığınızda bildirim sesini çalar.",
   "settings.general.volume.label": "Bildirim sesi",
   "settings.general.volume.tip": "Zil başka yerlere bakarken bir sohbetin bittiğini veya sizi beklediğini söyler",
-  "settings.handoff.auto.hint": "150K belirteçlik bağlamdan itibaren el değiştirme gecikmeden sonra yeni bir sohbet açar. Kapalıysa Devam et, yeni sohbette bekler.",
+  "settings.handoff.auto.hint": "{tokens} belirteçlik bağlamdan itibaren el değiştirme gecikmeden sonra yeni bir sohbet açar. Kapalıysa Devam et, yeni sohbette bekler.",
   "settings.handoff.auto.label": "El değiştirmeleri kendi başlarına başlat",
   "settings.handoff.auto.tip": "Tam bağlamı olan bir sohbette her turdan daha ucuz",
   "settings.handoff.delay.hint": "0 el değiştirme hazır olur olmaz geri sayım olmadan yeni sohbeti başlatır.",

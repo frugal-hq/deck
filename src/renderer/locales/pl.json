@@ -1069,7 +1069,7 @@
   "settings.general.volume.hint": "Odtwarza dźwięk powiadomienia, gdy puścisz suwak.",
   "settings.general.volume.label": "Głośność powiadomień",
   "settings.general.volume.tip": "Dźwięk informuje, że czat skończył pracę lub potrzebuje twojej uwagi, gdy zajmujesz się czymś innym",
-  "settings.handoff.auto.hint": "Od 150K tokenów w kontekście przekazanie otwiera nowy czat po upływie ustawionego czasu. Gdy opcja jest wyłączona, przekazanie czeka, aż wybierzesz „Kontynuuj w nowym czacie”.",
+  "settings.handoff.auto.hint": "Od {tokens} tokenów w kontekście przekazanie otwiera nowy czat po upływie ustawionego czasu. Gdy opcja jest wyłączona, przekazanie czeka, aż wybierzesz „Kontynuuj w nowym czacie”.",
   "settings.handoff.auto.label": "Rozpoczynaj przekazania automatycznie",
   "settings.handoff.auto.tip": "Tura w nowym czacie kosztuje mniej niż tura w czacie z pełnym kontekstem",
   "settings.handoff.delay.hint": "Wartość 0 uruchamia nowy czat natychmiast po przygotowaniu przekazania, bez odliczania.",

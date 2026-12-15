@@ -1021,7 +1021,7 @@
   "settings.general.volume.hint": "Plays the notification sound when you let go.",
   "settings.general.volume.label": "Notification volume",
   "settings.general.volume.tip": "The chime tells you a chat finished or needs you while you look elsewhere",
-  "settings.handoff.auto.hint": "From 150K tokens of context, a handoff opens a new chat after the delay. Off, it waits for Continue in new chat.",
+  "settings.handoff.auto.hint": "From {tokens} tokens of context, a handoff opens a new chat after the delay. Off, it waits for Continue in new chat.",
   "settings.handoff.auto.label": "Start handoffs on their own",
   "settings.handoff.auto.tip": "A fresh chat costs less per turn than one with a full context",
   "settings.handoff.delay.hint": "0 starts the new chat as soon as the handoff is ready, with no countdown.",

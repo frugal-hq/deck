@@ -1022,7 +1022,7 @@
   "settings.general.volume.hint": "Riproduce il suono di notifica quando rilasci il cursore.",
   "settings.general.volume.label": "Volume delle notifiche",
   "settings.general.volume.tip": "Il suono ti avvisa quando una chat ha finito o richiede la tua attenzione mentre fai altro",
-  "settings.handoff.auto.hint": "A partire da 150K token di contesto, il passaggio apre una nuova chat dopo il ritardo impostato. Se disattivi l’opzione, attende che selezioni Continua in una nuova chat.",
+  "settings.handoff.auto.hint": "A partire da {tokens} token di contesto, il passaggio apre una nuova chat dopo il ritardo impostato. Se disattivi l’opzione, attende che selezioni Continua in una nuova chat.",
   "settings.handoff.auto.label": "Avvia automaticamente i passaggi",
   "settings.handoff.auto.tip": "Una nuova chat costa meno per turno di una con il contesto pieno",
   "settings.handoff.delay.hint": "Con 0 la nuova chat si avvia appena il passaggio è pronto, senza conto alla rovescia.",

@@ -5,7 +5,7 @@
   --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-tick: 1s; --ease-linear: linear;
-  --dur-pulse: 900ms; --dur-loop: 1400ms; --dur-sway: 3200ms; --dur-once: 420ms; --dur-sweep: 700ms;
+  --dur-spin: 700ms; --dur-pulse: 900ms; --dur-loop: 1400ms; --dur-sway: 3200ms; --dur-once: 420ms; --dur-sweep: 700ms;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
   --color-paper: oklch(17% 0.008 250); --color-paper-2: oklch(21% 0.009 250); --color-paper-3: oklch(13.5% 0.007 250);
   --sidebar-tile-bg: 33% 0.06; --sidebar-tile-ink: 85% 0.1; --sidebar-swatch: 72% 0.13;

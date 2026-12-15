@@ -1021,7 +1021,7 @@
   "settings.general.volume.hint": "Speelt het meldingsgeluid af wanneer je loslaat.",
   "settings.general.volume.label": "Meldingsvolume",
   "settings.general.volume.tip": "Het geluid laat weten dat een chat klaar is of je nodig heeft terwijl je ergens anders kijkt",
-  "settings.handoff.auto.hint": "Vanaf 150K tokens aan context opent een overdracht na de vertraging een nieuwe chat. Als dit uit staat, wacht de overdracht op Doorgaan in nieuwe chat.",
+  "settings.handoff.auto.hint": "Vanaf {tokens} tokens aan context opent een overdracht na de vertraging een nieuwe chat. Als dit uit staat, wacht de overdracht op Doorgaan in nieuwe chat.",
   "settings.handoff.auto.label": "Overdrachten automatisch starten",
   "settings.handoff.auto.tip": "Een nieuwe chat kost per beurt minder dan een chat met een volle context",
   "settings.handoff.delay.hint": "Bij 0 start de nieuwe chat zodra de overdracht klaar is, zonder aftellen.",

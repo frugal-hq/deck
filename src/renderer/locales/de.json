@@ -1021,7 +1021,7 @@
   "settings.general.volume.hint": "Spielt beim Loslassen den Benachrichtigungston ab.",
   "settings.general.volume.label": "Benachrichtigungslautstärke",
   "settings.general.volume.tip": "Der Ton meldet, dass ein Chat fertig ist oder dich braucht, während du woanders bist",
-  "settings.handoff.auto.hint": "Ab 150K Kontext-Token öffnet eine Übergabe nach der Verzögerung einen neuen Chat. Ausgeschaltet wartet sie auf „In neuem Chat fortfahren“.",
+  "settings.handoff.auto.hint": "Ab {tokens} Kontext-Token öffnet eine Übergabe nach der Verzögerung einen neuen Chat. Ausgeschaltet wartet sie auf „In neuem Chat fortfahren“.",
   "settings.handoff.auto.label": "Übergaben automatisch starten",
   "settings.handoff.auto.tip": "Ein frischer Chat kostet pro Durchgang weniger als einer mit vollem Kontext",
   "settings.handoff.delay.hint": "0 startet den neuen Chat ohne Countdown, sobald die Übergabe bereit ist.",

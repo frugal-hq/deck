@@ -107,7 +107,7 @@ body { background: var(--color-paper-3); overflow-y: hidden; }
 .btn--ghost:disabled { background: none; }
 
 .btn[aria-busy="true"]:disabled { position: relative; background: transparent; color: transparent; cursor: progress; }
-.btn[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 2px solid var(--color-accent-soft); border-top-color: var(--color-accent); border-radius: 50%; animation: spin 700ms linear infinite var(--status-motion, paused); }
+.btn[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 2px solid var(--color-accent-soft); border-top-color: var(--color-accent); border-radius: 50%; animation: spin var(--dur-spin) var(--ease-linear) infinite var(--status-motion, paused); }
 @keyframes spin { to { rotate: 360deg; } }
 
 /* Sidebar */
@@ -1347,6 +1347,9 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .ftag:hover { background: var(--color-highlight); color: var(--color-ink); filter: brightness(1.14); }
 .ftag:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 #settings-dialog .main__title .ftag { margin-inline-start: 0; }
+/* While the plugin list loads, the tag's logo turns into a spinner. */
+#settings-dialog .row[aria-busy="true"] .ftag .icon { display: none; }
+#settings-dialog .row[aria-busy="true"] .ftag::before { content: ""; width: 10px; height: 10px; border: 1.5px solid var(--color-accent); border-inline-end-color: transparent; border-radius: 50%; animation: spin var(--dur-loop) linear infinite; }
 #settings-dialog .row__ctl .path { max-width: 15rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-inline: var(--space-sm); line-height: var(--size-control-sm); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); background: var(--color-paper-3); box-shadow: var(--shadow-inset); color: var(--color-ink-2); }
 #settings-dialog .section .field.field--wide { width: 12rem; }
 #settings-dialog .section .row__ctl select.sel-proj { width: 10rem; }
@@ -1425,6 +1428,8 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 #settings-dialog .console:empty::before { content: attr(data-empty); color: var(--color-muted); }
 #settings-dialog #settings-updates .group__rows > div + div { border-block-start: var(--rule-hair) solid var(--color-rule); }
 #settings-dialog #settings-updates p[role="status"]:not(:empty) { padding-block-end: var(--space-sm); }
+#settings-dialog #settings-updates .group__rows > div:not(:has(.row, .empty, p:not(:empty))) { display: none; }
+#settings-dialog #settings-updates .empty { padding: var(--space-sm) 0; border-radius: 0; background: none; }
 #settings-dialog #perf-status, #settings-dialog #update-plugin-status { font-size: var(--text-xs); }
 #settings-dialog #perf-suggest-row:not(:has(> :not([hidden]))), #perf-state:empty { display: none; }
 @media (max-width: 46rem) {
@@ -1482,7 +1487,9 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .pv-pad { padding-block: var(--space-sm); }
 .sk { display: block; height: 0.875rem; border-radius: var(--radius-pill); background: linear-gradient(90deg, var(--color-control-2), var(--color-control), var(--color-control-2)) 0 0 / 200% 100%; animation: sheen var(--dur-loop) linear infinite; }
 @keyframes sheen { to { background-position: -200% 0; } }
-.spin { width: var(--icon-sm); height: var(--icon-sm); border: 1.5px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: spin var(--dur-loop) linear infinite; }
+.spin, .is-loading::before { flex: none; width: var(--icon-sm); height: var(--icon-sm); border: 1.5px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: spin var(--dur-loop) linear infinite; }
+.is-loading { display: flex; align-items: center; gap: var(--space-xs); }
+.is-loading::before { content: ""; }
 .line--mono { font-family: var(--font-outlier); font-size: var(--text-xs); }
 .sw { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--color-ink-2); font-size: var(--text-xs); cursor: pointer; }
 .sw:has(:disabled) { cursor: not-allowed; }
@@ -1734,6 +1741,7 @@ button.row--interactive:is(:disabled, :disabled:hover, :disabled:active) { backg
 .pop-row__text .dot span { overflow: hidden; text-overflow: ellipsis; }
 .pop-row__ctl { display: flex; align-items: center; gap: var(--space-xs); }
 .pop-state .dot { white-space: normal; }
+.pop-state.is-loading { display: flex; align-items: center; }
 .menu .inline { display: inline-flex; justify-content: center; width: auto; min-height: var(--size-control-xs); padding-inline: var(--space-xs); font-size: var(--text-xs); }
 .pop-foot { display: flex; flex-wrap: wrap; gap: var(--space-2xs); padding: var(--space-2xs) var(--space-xs); }
 .pop-foot #chat-manage { margin-inline-start: auto; }

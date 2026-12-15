@@ -642,6 +642,14 @@ function emptyState(text, retry, retryLabel = t('common.retry')) {
   return box;
 }
 
+// The loading state of a list or panel: the same box as an empty one, with a spinner.
+function loadingState(text = t('common.loading')) {
+  const box = emptyState(text);
+  box.setAttribute('role', 'status');
+  box.firstChild.classList.add('is-loading');
+  return box;
+}
+
 function usageMeter(label, limit) {
   const meter = Object.assign(node('meter'), { min: 0, max: 100, low: 60, high: 80, optimum: 0, value: limit.pct });
   meter.setAttribute('aria-label', t('usage.meter.used', { label }));
@@ -1166,7 +1174,7 @@ function modelPicker(root) {
   function draw() {
     refresh.disabled = loading || disabled;
     refresh.toggleAttribute('aria-busy', loading);
-    if (loading) return list.replaceChildren(emptyState(t('common.loading')));
+    if (loading) return list.replaceChildren(loadingState());
     if (error) return list.replaceChildren(emptyState(error, () => load(false)));
     const query = filter.value.trim().toLowerCase();
     const shown = [...new Set([...(opencodeListed ?? []), ...picked])].filter((model) => model.toLowerCase().includes(query));
@@ -1514,21 +1522,33 @@ const listedKind = (entry) => accountState?.others.find((other) => other.id === 
 const kindName = (kind) => ACCOUNT_KINDS.get(kind) ?? kind;
 const kindIcon = (kind) => icon(ACCOUNT_KINDS.has(kind) ? `kind-${kind}` : 'puzzle');
 
-function drawState(panel, status, failed) {
-  panel.querySelector('[role="status"]').textContent = status;
+function drawState(panel, status, failed, loading = false) {
+  const message = panel.querySelector('[role="status"]');
+  message.textContent = status;
+  message.classList.toggle('is-loading', loading);
   panel.hidden = !status;
   panel.querySelector('button').hidden = !failed;
 }
 
+// A refresh keeps the readings on screen: the loading line is for a first read only, so the lists do not move down and back.
 function drawAccountStatus(panel, empty) {
-  drawState(panel, accountsLoading ? t('account.loading') : accountsError || empty, Boolean(accountsError));
+  const shown = accountState.accounts.length > 0 || accountState.others.length > 0;
+  const loading = Boolean(accountsLoading) && !shown;
+  drawState(panel, loading ? t('account.loading') : accountsError || empty, Boolean(accountsError), loading);
 }
 
-function drawAccounts() {
+// Every chat meter update asks for the account lists too: a quiet call redraws only when what they show changed, or a minute passed
+// (reading ages and reset times), so open menus, focus, hover and scroll in the lists stay put.
+let accountsDrawn = '';
+function drawAccounts(quiet = false) {
   const { accounts, primary, others } = accountState;
   const main = accounts.find((account) => account.id === primary);
   const currentId = chats.get(activeId)?.account;
   const current = accounts.find((account) => account.id === currentId) ?? main;
+  const shown = settingsDialog.open && !$('settings-accounts').closest('[data-section]').hidden;
+  const drawn = JSON.stringify([accountState, current?.id, shown, Boolean(accountsLoading), accountsError, opencodeListed, Math.floor(Date.now() / 60_000)]);
+  if (quiet && drawn === accountsDrawn) return;
+  accountsDrawn = drawn;
   drawAccountStatus($('accounts-state'), current ? '' : t('account.empty-chat'));
   $('accounts').replaceChildren(...(current ? [accountBlock(current, true)] : []));
   $('usage-delegates').hidden = !others.length;
@@ -2053,7 +2073,7 @@ function drawMeters() {
     bar.append(fill);
     button.replaceChildren(t('usage.context.label'), bar, t('common.percent', { percent: Math.round(context) }));
   }
-  drawAccounts();
+  drawAccounts(true);
 }
 
 function markActiveSession() {
@@ -3851,7 +3871,7 @@ async function refreshProcs(chat, generation) {
   }
   if (procsFailed) return;
   const list = $('info-procs-list');
-  if (!list.childElementCount) list.replaceChildren(listItem(emptyState(t('common.loading'))));
+  if (!list.childElementCount) list.replaceChildren(listItem(loadingState()));
   if (chat.state === 'starting') return;
   procsPolling = generation;
   try {
@@ -8812,23 +8832,25 @@ function showPerf() {
 async function loadPerf() {
   if (perfLoading) return;
   perfLoading = true;
-  $('perf-body').hidden = true;
-  $('perf-machine').hidden = true;
-  $('perf-suggest').hidden = true;
-  $('perf-scope').hidden = true;
-  $('perf-idle-row').hidden = true;
-  $('perf-state').replaceChildren(emptyState(t('common.loading')));
+  const parts = ['perf-body', 'perf-machine', 'perf-suggest', 'perf-scope', 'perf-idle-row'].map($);
+  // Coming back to the section refreshes the readings in place: only the first read hides the controls behind the loading state.
+  const first = !perf || !perfMachine;
+  if (first) {
+    for (const part of parts) part.hidden = true;
+    $('perf-state').replaceChildren(loadingState());
+  }
   try {
     [perf, perfMachine] = await Promise.all([deck.perfGet(), deck.perfMachine()]);
     showPerf();
-    $('perf-state').replaceChildren();
-    $('perf-body').hidden = false;
-    $('perf-machine').hidden = false;
-    $('perf-suggest').hidden = false;
-    $('perf-scope').hidden = false;
-    $('perf-idle-row').hidden = false;
+    if (first) {
+      $('perf-state').replaceChildren();
+      for (const part of parts) {
+        part.hidden = false;
+        part.classList.add('fade-in');
+      }
+    }
   } catch (error) {
-    $('perf-state').replaceChildren(emptyState(t('settings.performance.error', { error }), loadPerf));
+    if (first) $('perf-state').replaceChildren(emptyState(t('settings.performance.error', { error }), loadPerf));
   } finally {
     perfLoading = false;
   }
@@ -8929,7 +8951,7 @@ function busyPerf(button, busy) {
 const perfSuggestButton = $('perf-suggest');
 const perfSuggestion = $('perf-suggestion');
 async function askPerf(profile) {
-  perfSuggestion.replaceChildren(emptyState(t('common.loading')));
+  perfSuggestion.replaceChildren(loadingState());
   perfSuggestion.hidden = false;
   busyPerf(perfSuggestButton, true);
   const reply = await deck.perfSuggest(profile).catch((error) => ({ error: String(error) }));
@@ -8985,7 +9007,7 @@ async function askPerf(profile) {
 async function suggestPerf() {
   busyPerf(perfSuggestButton, true);
   perfSuggestion.hidden = false;
-  perfSuggestion.replaceChildren(emptyState(t('common.loading')));
+  perfSuggestion.replaceChildren(loadingState());
   showStatus('perf-suggest-status', '');
   let profile;
   try {
@@ -9535,18 +9557,34 @@ function frugalTag(tip) {
 function frugalState(key, item) {
   const error = frugalRowErrors.get(key) || frugalSettingsError;
   let message = error;
-  if (!message && !item) {
-    message = frugalSettingsLoading ? t('settings.frugal.loading') : t(frugalSettingsData?.reason === 'not-installed'
+  // Reading the list adds no line: the rows keep their size and show as busy, so nothing moves when the values arrive.
+  const loading = !message && !item && frugalSettingsLoading;
+  if (!message && !item && !loading) {
+    message = t(frugalSettingsData?.reason === 'not-installed'
       ? 'settings.frugal.not-installed'
       : 'settings.frugal.update-required');
   }
-  return { message, bad: Boolean(error), retry: Boolean(frugalSettingsError), disabled: !item || frugalSaving.has(key) || Boolean(frugalSettingsError) };
+  return { message, loading, bad: Boolean(error), retry: Boolean(frugalSettingsError), disabled: !item || frugalSaving.has(key) || Boolean(frugalSettingsError) };
 }
 
 function paintFrugalState(panel, state) {
   panel.classList.toggle('row__warn--bad', state.bad);
   panel.querySelector('[role="status"]').classList.toggle('row__hint', !state.bad);
   drawState(panel, state.message, state.retry);
+  const row = panel.closest('.row');
+  if (!row) return;
+  // A row with a tip of its own keeps it.
+  if (state.loading) {
+    row.setAttribute('aria-busy', 'true');
+    if (!row.dataset.tip) {
+      row.dataset.tip = t('settings.frugal.loading');
+      row.dataset.loadingTip = '';
+    }
+  } else if (row.hasAttribute('aria-busy')) {
+    row.removeAttribute('aria-busy');
+    if ('loadingTip' in row.dataset) delete row.dataset.tip;
+    delete row.dataset.loadingTip;
+  }
 }
 
 function retryFrugalSettings() {
@@ -9581,6 +9619,15 @@ function frugalView(key, type, state, draw) {
 
 function drawFrugalRows() {
   for (const [key, { type, draw }] of frugalViews) draw(frugalItem(frugalSettingsData, key, type));
+  drawHandoffAutoHint();
+}
+
+// The plugin's own threshold, or its default while the list is missing or not read yet.
+function drawHandoffAutoHint() {
+  const tokens = frugalItem(frugalSettingsData, 'handoff.tokens', 'number')?.value ?? HANDOFF_AUTO_TOKENS;
+  const hint = $('settings-handoff-auto-hint');
+  const text = t('settings.handoff.auto.hint', { tokens: compact.format(tokens) });
+  if (hint.textContent !== text) hint.textContent = text;
 }
 
 function frugalSwitch(id, hintId) {
@@ -9770,7 +9817,7 @@ function buildProtectRow() {
     if (!frugalSaving.has(PROTECT_TESTS)) input.checked = known && frugalProtect.value;
     if (item && !current.message) {
       if (!folders.length) current.message = t('settings.frugal.project.none');
-      else if (!known) current.message = t('settings.frugal.loading');
+      else if (!known) current.loading = true;
     }
     select.disabled = !item || Boolean(frugalSettingsError) || !folders.length;
     input.disabled = current.disabled || !folders.length || !known;
@@ -9855,6 +9902,7 @@ async function saveFrugalSetting(key, value, folder = null) {
 }
 
 for (const spec of FRUGAL_ROWS) buildFrugalRow(spec);
+drawHandoffAutoHint();
 buildProtectRow();
 adoptApiKeysBackup();
 adoptSignInNotices();
@@ -10419,7 +10467,7 @@ function drawMcp(result) {
   const list = $('mcp-list');
   if (result?.error) {
     list.replaceChildren(emptyState(result.error, () => {
-      list.replaceChildren(emptyState(t('common.loading')));
+      list.replaceChildren(loadingState());
       refreshMcp();
     }));
     return;
@@ -10553,7 +10601,7 @@ async function openMcpDialog(scope) {
     for (const id of ['mcp-failing', 'mcp-removed']) $(id).replaceChildren();
     $('mcp-tab-failing').hidden = $('mcp-tab-removed').hidden = true;
     mcpEmpty.failing = mcpEmpty.removed = true;
-    $('mcp-list').replaceChildren(emptyState(t('common.loading')));
+    $('mcp-list').replaceChildren(loadingState());
   }
   if (!scope.global) $('mcp-dialog').showModal();
   const saving = mcpSaving;
@@ -10844,7 +10892,7 @@ async function openPlugins() {
 }
 
 async function loadPlugins(visit = ++pluginsVisit) {
-  $('plugins-list').replaceChildren(emptyState(t('common.loading')));
+  $('plugins-list').replaceChildren(loadingState());
   try {
     const result = await deck.pluginsList();
     if (visit === pluginsVisit) drawPlugins(result);
@@ -11255,7 +11303,7 @@ function drawRules() {
   rulesBack.textContent = t(`rules.back.${source.type}`);
   rulesAdd.disabled = !ready;
   rulesContent.setAttribute('aria-busy', String(view.status === 'loading'));
-  if (view.status === 'loading') rulesContent.replaceChildren(node('p', 'pop-state', t('rules.loading')));
+  if (view.status === 'loading') rulesContent.replaceChildren(Object.assign(node('p', 'pop-state is-loading', t('rules.loading')), { role: 'status' }));
   else if (view.status === 'error') {
     const box = node('div', 'pop-state');
     const message = node('span', 'dot dot--bad');
@@ -11520,7 +11568,7 @@ async function loadScoped() {
     extData = data;
     drawScoped();
   };
-  if (extKind === 'plugins' || !mcpKnown(extMcpScope(scope))) extState(emptyState(t('common.loading')));
+  if (extKind === 'plugins' || !mcpKnown(extMcpScope(scope))) extState(loadingState());
   try {
     if (extKind === 'plugins') return show(await extPluginData(scope));
     const param = extMcpScope(scope);
@@ -11531,7 +11579,7 @@ async function loadScoped() {
     if (result?.error) throw new Error(result.error);
     if (!extData?.pending && (!cached || JSON.stringify(result) !== JSON.stringify(cached))) show(extMcpData(scope, result));
   } catch (error) {
-    if (visit === extVisit && !extData) extState(emptyState(String(error?.message ?? error), () => { extState(emptyState(t('common.loading'))); loadScoped(); }));
+    if (visit === extVisit && !extData) extState(emptyState(String(error?.message ?? error), () => { extState(loadingState()); loadScoped(); }));
     else if (visit === extVisit) showStatus('ext-status', String(error?.message ?? error), true);
   }
 }
@@ -12405,9 +12453,11 @@ async function openTasks() {
   $('tasks-list').replaceChildren();
   $('tasks-retry').hidden = true;
   summary.classList.remove('empty');
+  summary.classList.add('is-loading');
   summary.textContent = t('tasks.loading');
   const tasks = await deck.allTasks().catch(() => null);
   if (load !== tasksLoad || !settingsDialog.open) return;
+  summary.classList.remove('is-loading');
   if (!tasks) {
     summary.classList.add('empty');
     summary.textContent = t('tasks.error');
@@ -12549,6 +12599,7 @@ function recordClaudeVersion(version, beforeUpdate) {
   claudeVersion = version;
   const hint = $('update-claude-hint');
   delete hint.dataset.i18n;
+  hint.classList.remove('is-loading');
   hint.textContent = t('update.claude.hint', { version });
   $('update-claude-retry').hidden = true;
   drawClaudeRestarts();
@@ -12580,6 +12631,7 @@ function checkClaudeVersion() {
   return claudeCheck = deck.claudeVersion().then(recordClaudeVersion, (error) => {
     const hint = $('update-claude-hint');
     delete hint.dataset.i18n;
+    hint.classList.remove('is-loading');
     hint.textContent = t('update.claude.check-error', { error: error || t('notify.failed.no-reason') });
     $('update-claude-retry').hidden = false;
   }).finally(() => { claudeCheck = null; });
@@ -12665,7 +12717,7 @@ function updateRetry(text, error) {
   message.setAttribute('role', 'status');
   state.append(message);
   if (error) state.append(node('p', 'settings__hint row__meta', error));
-  state.append(updateButton(t('common.retry'), () => loadUpdates(true)));
+  state.append(updateButton(t('common.retry'), (button) => loadUpdates(true, button)));
   return state;
 }
 
@@ -12684,14 +12736,34 @@ function updateMenu(label, items) {
   return button;
 }
 
+// A row with the shape of the loaded one, so the card keeps its size while the check runs.
+function updateLoading(label) {
+  const { row } = updateRow(label, null, t('update.checking'));
+  row.classList.add('row--loading');
+  row.querySelector('.row__hint').classList.add('is-loading');
+  row.querySelector('.row__text').setAttribute('role', 'status');
+  return row;
+}
+
+// Rows from an earlier check stay while the next one runs; a loading or error state is replaced with a fade.
+function showUpdateRow(list, row) {
+  const settling = Boolean(list.querySelector('.row--loading, .empty'));
+  list.replaceChildren(row);
+  if (settling) row.classList.add('fade-in');
+}
+
 // The Deck checks GitHub releases and this exe's build folder. Frugal checks the source Claude Code records.
-async function loadUpdates(force = false) {
+let updatesRevision = 0;
+async function loadUpdates(force = false, button = null) {
   const deckList = $('update-deck-list');
   const pluginList = $('update-plugin-list');
-  const status = $('update-status');
-  deckList.replaceChildren();
-  pluginList.replaceChildren();
-  status.textContent = t('update.checking');
+  const revision = ++updatesRevision;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  if (!deckList.querySelector('.row')) deckList.replaceChildren(updateLoading(t('update.deck.label')));
+  if (!pluginList.querySelector('.row')) pluginList.replaceChildren(updateLoading(t('update.plugin.label')));
   let found, failure;
   try {
     // An update can finish while a background check still holds the previous version.
@@ -12700,9 +12772,10 @@ async function loadUpdates(force = false) {
   } catch (error) {
     failure = error?.message ?? error;
   }
-  status.textContent = '';
+  if (revision !== updatesRevision) return;
   if (!found?.version) {
     deckList.replaceChildren(updateRetry(t('update.check-error'), failure));
+    pluginList.replaceChildren();
     return;
   }
   const { version, local, remote, error, buildFolder, frugal, frugalSource, frugalLatest, folder, frugalFolder, checkedAge } = found;
@@ -12718,7 +12791,7 @@ async function loadUpdates(force = false) {
   if (sourceToInstall) {
     deckRow.controls.append(updateButton(t('update.restart-and-update'), (button) => installUpdate(sourceToInstall, button), { tip: t('update.install-tip'), style: 'btn--accent' }));
   } else {
-    deckRow.controls.append(updateButton(failed ? t('common.retry') : t('update.check-now'), () => loadUpdates(true)));
+    deckRow.controls.append(updateButton(failed ? t('common.retry') : t('update.check-now'), (button) => loadUpdates(true, button)));
   }
   deckRow.controls.append(updateMenu(t('update.deck.label'), (button) => [
     ...(buildFolder ? [{ label: t('recordings.reveal'), tip: buildFolder, run: () => deck.openLink(buildFolder) }] : folder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(folder) }] : []),
@@ -12731,7 +12804,7 @@ async function loadUpdates(force = false) {
     { separator: true },
     { label: t('update.file.label'), tip: t('update.file.tip'), run: () => installUpdate(null, button) },
   ]));
-  deckList.replaceChildren(deckRow.row);
+  showUpdateRow(deckList, deckRow.row);
 
   const { version: latest, newer, dirty } = frugalLatest ?? {};
   const pluginHint = !frugal ? t('update.plugin.not-installed')
@@ -12747,14 +12820,14 @@ async function loadUpdates(force = false) {
   const source = fromFolder ? frugalSource.path : frugalSource?.repo ?? frugalSource?.url;
   const kind = fromFolder ? t('update.source.folder') : frugalSource?.repo ? 'GitHub' : source ? t('update.source.other-kind') : t('update.source.unknown');
   const sourceTip = [fromFolder ? t('update.source.plugin-github-tip') : t('update.source.folder-tip'), t('update.source.label', { kind }), source].filter(Boolean).join('\n');
-  plugin.controls.append(updateButton(t('update.check-now'), () => loadUpdates(true)), updateMenu(t('update.plugin.label'), (button) => [
+  plugin.controls.append(updateButton(t('update.check-now'), (button) => loadUpdates(true, button)), updateMenu(t('update.plugin.label'), (button) => [
     ...(frugalFolder ? [{ label: t('recordings.reveal'), run: () => deck.openLink(frugalFolder) }] : []),
     { label: t('settings.updates.menu.github'), run: () => deck.openLink(`https://github.com/${frugalSource?.repo ?? 'frugal-hq/frugal'}`) },
     ...(frugal ? [{ label: t('setup.reinstall.action'), run: () => reinstallFrugal(button) }] : []),
     { separator: true },
     { label: fromFolder ? t('update.source.use-github') : t('update.source.use-folder'), tip: sourceTip, run: () => setFrugalSource(fromFolder, button) },
   ]));
-  pluginList.replaceChildren(plugin.row);
+  showUpdateRow(pluginList, plugin.row);
 }
 
 async function setFrugalSource(github, button) {

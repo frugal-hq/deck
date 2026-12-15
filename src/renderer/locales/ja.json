@@ -997,7 +997,7 @@
   "settings.general.volume.hint": "離したときに通知音を再生します。",
   "settings.general.volume.label": "通知の音量",
   "settings.general.volume.tip": "別の場所を見ている間に、チャットが完了したことや対応が必要なことをチャイムで知らせます",
-  "settings.handoff.auto.hint": "コンテキストが 150K トークンになると、遅延後にハンドオフが新しいチャットを開きます。オフの場合は「新しいチャットで続行」を待ちます。",
+  "settings.handoff.auto.hint": "コンテキストが {tokens} トークンになると、遅延後にハンドオフが新しいチャットを開きます。オフの場合は「新しいチャットで続行」を待ちます。",
   "settings.handoff.auto.label": "ハンドオフを自動で開始",
   "settings.handoff.auto.tip": "新しいチャットは、コンテキストが満杯のチャットよりターンあたりのコストが低くなります",
   "settings.handoff.delay.hint": "0 にすると、ハンドオフの準備ができ次第、カウントダウンなしで新しいチャットが開始されます。",

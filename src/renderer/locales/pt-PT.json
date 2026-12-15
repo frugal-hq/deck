@@ -1022,7 +1022,7 @@
   "settings.general.volume.hint": "Toca o som de notificação ao soltar.",
   "settings.general.volume.label": "Volume das notificações",
   "settings.general.volume.tip": "O toque avisa que um chat terminou ou precisa de atenção enquanto olha para outro lado",
-  "settings.handoff.auto.hint": "A partir de 150K tokens de contexto, um handoff abre um chat novo após o atraso. Desativado, aguarda por Continuar num chat novo.",
+  "settings.handoff.auto.hint": "A partir de {tokens} tokens de contexto, um handoff abre um chat novo após o atraso. Desativado, aguarda por Continuar num chat novo.",
   "settings.handoff.auto.label": "Iniciar handoffs automaticamente",
   "settings.handoff.auto.tip": "Um chat novo custa menos por turno do que um com o contexto cheio",
   "settings.handoff.delay.hint": "0 inicia o chat novo assim que o handoff está pronto, sem contagem decrescente.",

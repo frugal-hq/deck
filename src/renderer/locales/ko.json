@@ -997,7 +997,7 @@
   "settings.general.volume.hint": "손을 떼면 알림음이 재생됩니다.",
   "settings.general.volume.label": "알림 음량",
   "settings.general.volume.tip": "다른 곳을 보는 동안 채팅이 끝났거나 확인이 필요할 때 알림음으로 알려 줍니다",
-  "settings.handoff.auto.hint": "컨텍스트가 150K 토큰 이상이면 지연 시간 후에 인계가 새 채팅을 엽니다. 끄면 '새 채팅에서 계속'을 선택할 때까지 기다립니다.",
+  "settings.handoff.auto.hint": "컨텍스트가 {tokens} 토큰 이상이면 지연 시간 후에 인계가 새 채팅을 엽니다. 끄면 '새 채팅에서 계속'을 선택할 때까지 기다립니다.",
   "settings.handoff.auto.label": "인계 자동 시작",
   "settings.handoff.auto.tip": "새 채팅은 컨텍스트가 가득 찬 채팅보다 턴당 비용이 적습니다",
   "settings.handoff.delay.hint": "0이면 인계가 준비되는 즉시 카운트다운 없이 새 채팅이 시작됩니다.",

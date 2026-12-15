@@ -1022,7 +1022,7 @@
   "settings.general.volume.hint": "Reproduce el sonido de notificación cuando sueltas.",
   "settings.general.volume.label": "Volumen de notificación",
   "settings.general.volume.tip": "El timbre te avisa que un chat terminó o te necesita mientras miras otra cosa",
-  "settings.handoff.auto.hint": "Desde 150K tokens de contexto, un handoff abre un chat nuevo después del retraso. Desactivado, espera a Continuar en chat nuevo.",
+  "settings.handoff.auto.hint": "Desde {tokens} tokens de contexto, un handoff abre un chat nuevo después del retraso. Desactivado, espera a Continuar en chat nuevo.",
   "settings.handoff.auto.label": "Iniciar handoffs por su cuenta",
   "settings.handoff.auto.tip": "Un chat nuevo cuesta menos por turno que uno con el contexto lleno",
   "settings.handoff.delay.hint": "0 inicia el chat nuevo en cuanto el handoff está listo, sin cuenta regresiva.",

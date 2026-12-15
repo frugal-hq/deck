@@ -997,7 +997,7 @@
   "settings.general.volume.hint": "松开时播放通知声音。",
   "settings.general.volume.label": "通知音量",
   "settings.general.volume.tip": "当你在别处查看时，铃声告诉你聊天已完成或需要你",
-  "settings.handoff.auto.hint": "从 150K 令牌的上下文开始，交接会在延迟后打开新聊天。关闭时，等待“在新聊天中继续”。",
+  "settings.handoff.auto.hint": "从 {tokens} 令牌的上下文开始，交接会在延迟后打开新聊天。关闭时，等待“在新聊天中继续”。",
   "settings.handoff.auto.label": "自动开始交接",
   "settings.handoff.auto.tip": "新聊天每回合的成本低于上下文已满的聊天",
   "settings.handoff.delay.hint": "0 会在交接就绪后立即开始新聊天，无倒计时。",

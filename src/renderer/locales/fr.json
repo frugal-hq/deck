@@ -1022,7 +1022,7 @@
   "settings.general.volume.hint": "Joue le son de notification quand vous relâchez.",
   "settings.general.volume.label": "Volume de notification",
   "settings.general.volume.tip": "La sonnerie vous dit qu'un chat est terminé ou a besoin de vous pendant que vous regardez ailleurs",
-  "settings.handoff.auto.hint": "À partir de 150 K jetons de contexte, un relais ouvre un nouveau chat après le délai. Désactivé, il attend Continuer dans un nouveau chat.",
+  "settings.handoff.auto.hint": "À partir de {tokens} jetons de contexte, un relais ouvre un nouveau chat après le délai. Désactivé, il attend Continuer dans un nouveau chat.",
   "settings.handoff.auto.label": "Démarrer les relais automatiquement",
   "settings.handoff.auto.tip": "Un chat neuf coûte moins par tour qu'un chat au contexte plein",
   "settings.handoff.delay.hint": "0 démarre le nouveau chat dès que le relais est prêt, sans compte à rebours.",
