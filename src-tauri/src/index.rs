@@ -972,6 +972,18 @@ pub fn archivable(db: &Connection) -> Result<Vec<String>> {
     Ok(files)
 }
 
+// Of the files, the ones archivable would list: what the Deck copies as soon as a transcript changes.
+pub fn archivable_among(db: &Connection, files: &[String]) -> Result<Vec<String>> {
+    let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
+    Ok(archivable(db)?.into_iter().filter(|file| wanted.contains(file.as_str())).collect())
+}
+
+// The rows of copies the retention pruned, whose live transcript is gone too.
+pub fn forget_copies(db: &Connection, copies: &[String]) -> Result<bool> {
+    for copy in copies { remove_session(db, copy, None)?; }
+    Ok(!copies.is_empty())
+}
+
 pub fn list_sessions(db: &Connection) -> Result<Vec<Value>> {
     Ok(list_index(db)?["sessions"].as_array().unwrap().clone())
 }
@@ -1643,8 +1655,10 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
             Err(RecvTimeoutError::Timeout) => {
                 due = None;
                 let mut handoffs = Vec::new();
+                let mut changed = Vec::new();
                 let swept = pending.drain().try_for_each(|path| {
                     let file = path.to_string_lossy();
+                    if path.exists() { changed.push(file.clone().into_owned()); }
                     if sync_file(&db, &file, Some(&mut handoffs)).is_err() && !path.exists() {
                         match archive::copy_path(&home, &path).filter(|copy| copy.exists()) {
                             Some(copy) => { sync_file(&db, &copy.to_string_lossy(), None)?; }
@@ -1654,6 +1668,13 @@ fn index_loop(app: &AppHandle, jobs: mpsc::Sender<Msg>, inbox: mpsc::Receiver<Ms
                     Ok(())
                 });
                 handoff::offer_handoffs(app, handoffs);
+                // The Deck's copy follows the transcript at once, not only when Claude Code would delete it.
+                if let Ok(files) = archivable_among(&db, &changed) {
+                    if !files.is_empty() {
+                        let (app, home) = (app.clone(), home.clone());
+                        thread::spawn(move || archive::copy_all(&app, &home, &files, archive::IDLE));
+                    }
+                }
                 report(app, swept.and_then(|()| listed(&db, false)));
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -1810,7 +1831,7 @@ pub fn sessions_set_archived(app: AppHandle, index: State<Index>, ids: Value, ar
             .filter(|s| s["id"].as_str().is_some_and(|id| wanted.contains(id))).filter_map(|s| s["file"].as_str().map(str::to_owned)).collect();
         if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
             let app = app.clone();
-            thread::spawn(move || archive::copy_all(&app, &home, &files, Duration::ZERO));
+            thread::spawn(move || archive::copy_all(&app, &home, &files, archive::IDLE));
         }
     }
     index.run(move |db, _| save_archived(db, &ids, archived));

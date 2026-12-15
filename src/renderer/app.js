@@ -9050,6 +9050,7 @@ async function openSettings(section = localStorage.getItem('settingsSection')) {
   $('settings-roles').checked = await deck.getRoles();
   $('settings-mouse').checked = await deck.getMouse();
   $('settings-keep-transcripts').checked = await deck.getKeepTranscripts();
+  loadRetention();
   $('settings-frugal').checked = startsWithFrugal();
   updateExternalCount();
   $('settings-ai-excerpts').checked = sendsExcerpts();
@@ -11797,6 +11798,75 @@ $('settings-accent').onchange = (event) => {
   applyAccent();
 };
 $('settings-keep-transcripts').onchange = (event) => deck.setKeepTranscripts(event.target.checked).catch((error) => showStatus('transcripts-status', t('settings.accounts.keep-transcripts.error', { error }), true));
+// Settings > System > Stored sessions: how long the Deck keeps its own copy of each session (archive.rs prunes), and what the copies weigh.
+const RETENTION_PRESETS = ['30', '90', '365'];
+let retention = 'forever';
+let retentionCustom = false;
+let archiveSizeRun = 0;
+function drawRetention() {
+  const select = $('settings-retention');
+  const preset = retention === 'forever' || RETENTION_PRESETS.includes(String(retention));
+  select.value = retentionCustom || !preset ? 'custom' : String(retention);
+  $('settings-retention-days-field').hidden = select.value !== 'custom';
+  if (select.value === 'custom') $('settings-retention-days').value = typeof retention === 'number' ? retention : $('settings-retention-days').value || 180;
+  const note = $('settings-retention-note');
+  note.querySelector('span').textContent = t(select.value === 'forever' ? 'settings.storage.retention.forever-note' : 'settings.storage.retention.warn');
+  note.hidden = false;
+}
+async function drawArchiveSize() {
+  const run = ++archiveSizeRun;
+  const size = $('settings-archive-size');
+  $('settings-archive-size-retry').hidden = true;
+  size.textContent = t('settings.storage.size.loading');
+  try {
+    const bytes = await deck.archiveSize();
+    if (run === archiveSizeRun) size.textContent = t('settings.storage.size.value', { size: sizeText(bytes) });
+  } catch {
+    if (run !== archiveSizeRun) return;
+    size.textContent = t('settings.storage.size.error');
+    $('settings-archive-size-retry').hidden = false;
+  }
+}
+async function loadRetention() {
+  const select = $('settings-retention');
+  select.disabled = true;
+  drawArchiveSize();
+  try {
+    retention = await deck.getSessionRetention();
+  } catch (error) {
+    showStatus('retention-status', t('settings.storage.retention.error', { error }), true);
+  }
+  retentionCustom = false;
+  drawRetention();
+  select.disabled = false;
+}
+async function saveRetention(value) {
+  try {
+    await deck.setSessionRetention(value);
+    retention = value;
+    showStatus('retention-status', '');
+  } catch (error) {
+    showStatus('retention-status', t('settings.storage.retention.error', { error }), true);
+  }
+  drawRetention();
+}
+$('settings-retention').onchange = (event) => {
+  const value = event.target.value;
+  retentionCustom = value === 'custom';
+  // Custom waits for a number: nothing is saved, and so nothing is deleted, until then.
+  if (retentionCustom) {
+    drawRetention();
+    $('settings-retention-days').focus();
+    return;
+  }
+  saveRetention(value === 'forever' ? value : Number(value));
+};
+$('settings-retention-days').onchange = (event) => {
+  const days = Number(event.target.value);
+  if (!Number.isInteger(days) || days < 1 || days > 36500) return drawRetention();
+  saveRetention(days);
+};
+$('settings-archive-size-retry').onclick = drawArchiveSize;
 $('settings-mouse').onchange = async (event) => {
   if (event.target.checked) {
     event.target.checked = false; // Stays off until the warning is accepted.
