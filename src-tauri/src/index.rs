@@ -468,6 +468,29 @@ fn modified(metadata: &fs::Metadata) -> std::io::Result<i64> {
     Ok(i64::try_from(nanos).map_err(std::io::Error::other)?)
 }
 
+// Accounts share transcripts through junctions and hard links, so one file can have several paths.
+fn same_transcript(a: &str, b: &str) -> bool {
+    a == b || matches!((file_id(a), file_id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(windows)]
+fn file_id(file: &str) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION}};
+    let file = fs::File::open(file)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle stays open for the call and `info` is a valid out pointer.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.map_err(std::io::Error::other)?;
+    Ok((info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+#[cfg(not(windows))]
+fn file_id(file: &str) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(file)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
 pub fn sync_file(db: &Connection, file: &str, handoffs: Option<&mut Vec<Value>>) -> Result<bool> {
     let metadata = fs::metadata(file)?;
     sync_transcript(db, file, metadata.len(), modified(&metadata)?, handoffs, None)
@@ -477,7 +500,10 @@ fn sync_transcript(db: &Connection, file: &str, size: u64, mtime: i64, mut hando
     let id = session_id(file);
     let mut row = all(db, "SELECT * FROM sessions WHERE id = ?", [&id])?.pop().unwrap_or(Value::Null);
     let had_row = !row.is_null();
-    let same_file = row["file"].as_str() == Some(file);
+    let stored = row["file"].as_str().map(str::to_owned);
+    let same_file = stored.as_deref().is_some_and(|stored| same_transcript(stored, file));
+    // The stored path stays while it names this file, so it does not flip between links.
+    let path = stored.filter(|_| same_file).unwrap_or_else(|| file.to_owned());
     let old_size = row["size"].as_u64().unwrap_or_default();
     if same_file && old_size == size && row["mtime"].as_i64() == Some(mtime) { return Ok(false); }
     // An archive copy is gzipped. A restored live file shares its decoded bytes and offset.
@@ -493,7 +519,7 @@ fn sync_transcript(db: &Connection, file: &str, size: u64, mtime: i64, mut hando
             "ai_title": null, "first_prompt": null, "turns": 0, "last_at": null, "started_at": null,
             "handoff_hash": null, "handoff_goal": null, "handoff_quote": null, "summary": null, "code_title": null});
     }
-    row["file"] = json!(file);
+    row["file"] = json!(path);
     row["size"] = json!(size);
     let mut emissions = Vec::new();
     let mut texts = Vec::new();
@@ -603,6 +629,8 @@ pub fn scan(db: &Connection, roots: &[String], mut on_batch: impl FnMut(usize, u
                 path == &file && u64::try_from(*old_size).ok() == Some(size) && *old_mtime == Some(mtime)
             });
             if !same {
+                // The directory entry of a hard link can lag behind the file, so ask the file itself.
+                let (size, mtime) = fs::metadata(&file).and_then(|metadata| Ok((metadata.len(), modified(&metadata)?))).unwrap_or((size, mtime));
                 match sync_transcript(&tx, &file, size, mtime, None, text_rows_of(&id)) {
                     Ok(updated) => changed |= updated,
                     Err(error) if is_busy(&*error) => return Err(error),
@@ -2464,6 +2492,35 @@ mod tests {
     }
 
     // indexer.check.js:338-352: 1 assertions ported.
+    #[test]
+    fn linked_transcript_stays_incremental() {
+        let f = Fixture::new();
+        f.write(1, &f.user("first", "2026-01-01T00:00:00Z"));
+        f.sync(1);
+        let other = f.dir.0.join("other/p");
+        fs::create_dir_all(&other).unwrap();
+        let link = other.join(format!("{}.jsonl", id(1))).to_string_lossy().into_owned();
+        fs::hard_link(f.file(1), &link).unwrap();
+        let block = "/frugal code\nGoal: Ship it\nNext step: Test";
+        f.append(1, &line(json!({"type": "assistant", "timestamp": "2026-01-02T00:00:00Z",
+            "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": format!("Next:\n```\n{block}\n```")}]}})));
+        let mut live = Vec::new();
+        assert!(sync_file(&f.db, &link, Some(&mut live)).unwrap());
+        assert!(live.iter().any(|h| h["prompt"] == block));
+        assert_eq!(f.row(1)["file"], f.file(1));
+        assert!(!f.sync(1));
+        scan(&f.db, &[f.dir.0.join("other").to_string_lossy().into_owned(), f.dir.0.join("projects").to_string_lossy().into_owned()], |_, _| {}).unwrap();
+        assert_eq!(f.row(1)["file"], f.file(1));
+
+        // A separate file with the same session id is rebuilt without replaying its handoffs.
+        fs::remove_file(&link).unwrap();
+        fs::copy(f.file(1), &link).unwrap();
+        live.clear();
+        sync_file(&f.db, &link, Some(&mut live)).unwrap();
+        assert!(live.is_empty());
+        assert_eq!(f.row(1)["file"], link);
+    }
+
     #[test]
     fn live_end_turn_reports_prompt_and_context() {
         let f = Fixture::new();
