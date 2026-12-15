@@ -469,7 +469,7 @@ fn modified(metadata: &fs::Metadata) -> std::io::Result<i64> {
 }
 
 // Accounts share transcripts through junctions and hard links, so one file can have several paths.
-fn same_transcript(a: &str, b: &str) -> bool {
+pub(crate) fn same_transcript(a: &str, b: &str) -> bool {
     a == b || matches!((file_id(a), file_id(b)), (Ok(a), Ok(b)) if a == b)
 }
 

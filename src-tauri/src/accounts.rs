@@ -137,6 +137,12 @@ impl Accounts {
     // Claude Code deletes transcripts idle cleanupPeriodDays (30 by default) whenever it starts, in or out of the Deck,
     // so the value goes in each account's own settings. Off removes only the Deck's value; one bad file does not stop the rest.
     pub fn apply_keep_transcripts(&self) -> Result<()> {
+        // Startup path: folds each side account's transcripts into the main account's, then links the folders.
+        let main = self.home.join(".claude");
+        for a in self.claude_accounts().iter().filter(|a| a["id"] != MAIN) {
+            let dir = Path::new(string(&a["configDir"]));
+            if let Err(error) = unify_account_dirs(dir, &main) { crate::debug_log!("accounts", "Failed to unify {}: {error}", dir.display()); }
+        }
         let on = self.keep_transcripts();
         let mut failed = None;
         for a in self.claude_accounts() {
@@ -516,7 +522,8 @@ impl Accounts {
         if !valid_id(&id) { return Err(crate::i18n::t("error.account-name-letters", &[]).into()); }
         if self.claude_accounts().iter().chain(self.frugal_accounts().iter()).any(|a| a["id"] == id) { return Err(crate::i18n::t("error.account-exists", &[("id", &id)]).into()); }
         let dir = self.home.join(format!(".claude-{id}"));
-        fs::create_dir_all(dir.join("projects"))?;
+        fs::create_dir_all(&dir)?;
+        link_shared_dirs(&dir, &self.home.join(".claude"))?;
         Ok(json!({"id": id, "name": clean, "configDir": dir}))
     }
     pub fn finish_account(&self, account: &Value) -> Result<bool> {
@@ -753,16 +760,19 @@ fn leave_frugal_pool(id: &str, file: &Path) -> Result<()> {
 }
 
 // Junctions are directory reparse points on Windows; never descend into them during moves or deletes.
+fn remove_link(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    #[cfg(windows)]
+    { use std::os::windows::fs::FileTypeExt; if meta.file_type().is_symlink_dir() { fs::remove_dir(path)?; } else { fs::remove_file(path)?; } }
+    #[cfg(not(windows))]
+    { let _ = meta; fs::remove_file(path)?; }
+    Ok(())
+}
 fn remove_tree(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = fs::symlink_metadata(entry.path())?;
-        if meta.is_symlink() {
-            #[cfg(windows)]
-            { use std::os::windows::fs::FileTypeExt; if meta.file_type().is_symlink_dir() { fs::remove_dir(entry.path())?; } else { fs::remove_file(entry.path())?; } }
-            #[cfg(not(windows))]
-            fs::remove_file(entry.path())?;
-        } else if meta.is_dir() { remove_tree(&entry.path())?; }
+        if meta.is_symlink() { remove_link(&entry.path(), &meta)?; }
+        else if meta.is_dir() { remove_tree(&entry.path())?; }
         else { fs::remove_file(entry.path())?; }
     }
     fs::remove_dir(dir)?;
@@ -781,28 +791,147 @@ fn move_missing(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn make_junction(link: &Path, source: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        // PowerShell's native Junction support needs no symlink privilege. Paths are data, never shell text.
+        let mut command = Command::new("powershell.exe");
+        let source = source.to_string_lossy();
+        let source = if let Some(unc) = source.strip_prefix("\\\\?\\UNC\\") { format!("\\\\{unc}") }
+            else { source.strip_prefix("\\\\?\\").unwrap_or(&source).to_owned() };
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:DECK_JUNCTION -Target $env:DECK_SOURCE | Out-Null"])
+            .env("DECK_JUNCTION", link).env("DECK_SOURCE", source);
+        run(&mut command, Duration::from_secs(60))?;
+    }
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(source, link)?;
+    Ok(())
+}
+
+const SHARED_DIRS: [&str; 2] = ["projects", "file-history"];
+
+// A new account folder shares the main account's transcripts and file history from the start.
+fn link_shared_dirs(account: &Path, main: &Path) -> Result<()> {
+    for name in SHARED_DIRS {
+        fs::create_dir_all(main.join(name))?;
+        let link = account.join(name);
+        if fs::symlink_metadata(&link).is_err() { make_junction(&link, &fs::canonicalize(main.join(name))?)?; }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+    // SAFETY: the handle is closed before returning and `code` is a valid out pointer.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false; };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(process, &mut code).map_or(true, |()| code == 259);
+        let _ = CloseHandle(process);
+        alive
+    }
+}
+#[cfg(not(windows))]
+fn pid_alive(pid: u32) -> bool { Path::new(&format!("/proc/{pid}")).exists() }
+
+fn has_live_session(account: &Path) -> bool {
+    fs::read_dir(account.join("sessions")).into_iter().flatten().flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+        .any(|s| s["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).is_some_and(pid_alive))
+}
+
+fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() { return Ok(false); }
+    let (mut a, mut b) = (BufReader::new(fs::File::open(a)?), BufReader::new(fs::File::open(b)?));
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 { return Ok(true); }
+        b.read_exact(&mut y[..n]).map_err(|_| "short read")?;
+        if x[..n] != y[..n] { return Ok(false); }
+    }
+}
+
+fn back_up(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() { fs::create_dir_all(parent)?; }
+    fs::rename(from, to)?;
+    Ok(())
+}
+
+// Folds `here` into `there` (the main account's folder). `backup` receives differing copies. Nothing is overwritten.
+fn unify_tree(here: &Path, there: &Path, backup: &Path) -> Result<()> {
+    for entry in fs::read_dir(here)? {
+        let entry = entry?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let meta = fs::symlink_metadata(&path)?;
+        let target = there.join(&name);
+        if meta.is_symlink() { remove_link(&path, &meta)?; continue; }
+        let existing = fs::symlink_metadata(&target).ok();
+        if existing.is_none() { fs::rename(&path, &target)?; continue; }
+        let existing = existing.unwrap();
+        if meta.is_dir() {
+            if existing.is_dir() && !existing.is_symlink() {
+                unify_tree(&path, &target, &backup.join(&name))?;
+                let _ = fs::remove_dir(&path);
+            } else { back_up(&path, &backup.join(&name))?; }
+        } else if existing.is_dir() { back_up(&path, &backup.join(&name))?; }
+        else if crate::index::same_transcript(&path.to_string_lossy(), &target.to_string_lossy()) || same_bytes(&path, &target)? { fs::remove_file(&path)?; }
+        else if name == "MEMORY.md" {
+            let (mine, main) = (fs::read_to_string(&path)?, fs::read_to_string(&target)?);
+            let known: HashSet<&str> = main.lines().map(str::trim_end).collect();
+            let extra: Vec<&str> = mine.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !known.contains(l)).collect();
+            if !extra.is_empty() {
+                let mut out = fs::OpenOptions::new().append(true).open(&target)?;
+                write!(out, "{}{}\n", if main.is_empty() || main.ends_with('\n') { "" } else { "\n" }, extra.join("\n"))?;
+            }
+            fs::remove_file(&path)?;
+        } else { back_up(&path, &backup.join(&name))?; }
+    }
+    Ok(())
+}
+
+// Moves a side account's projects and file-history into the main account's and leaves junctions in their place.
+// Skipped while any of its sessions has a live process; a failure leaves what is left in place for the next start.
+pub fn unify_account_dirs(account_dir: &Path, main_dir: &Path) -> Result<()> {
+    if !account_dir.is_dir() || fs::canonicalize(account_dir)? == fs::canonicalize(main_dir).unwrap_or_default() || has_live_session(account_dir) { return Ok(()); }
+    let home = main_dir.parent().ok_or("no home folder")?;
+    let backup = home.join(".frugal-deck/backups/unify").join(account_dir.file_name().ok_or("no account folder name")?);
+    for name in SHARED_DIRS {
+        let (here, there) = (account_dir.join(name), main_dir.join(name));
+        fs::create_dir_all(&there)?;
+        let meta = fs::symlink_metadata(&here);
+        if meta.as_ref().is_ok_and(|m| m.is_symlink()) { continue; }
+        if meta.is_ok() {
+            if !meta.is_ok_and(|m| m.is_dir()) { continue; }
+            unify_tree(&here, &there, &backup.join(name))?;
+            remove_empty_dirs(&here)?;
+            fs::remove_dir(&here)?;
+        }
+        if let Err(error) = make_junction(&here, &fs::canonicalize(&there)?) { let _ = fs::create_dir_all(&here); return Err(error); }
+    }
+    Ok(())
+}
+// Removes the empty folders below `dir`; the caller's remove_dir of `dir` itself fails while any file is left.
+fn remove_empty_dirs(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if fs::symlink_metadata(&path)?.is_dir() {
+            remove_empty_dirs(&path)?;
+            if path.read_dir()?.next().is_none() { fs::remove_dir(&path)?; }
+        }
+    }
+    Ok(())
+}
+
 pub fn share_transcript(file: &Path, dir: &Path) -> Result<()> {
     let parent = file.parent().ok_or_else(|| crate::i18n::t("error.no-project-folder", &[]))?;
     let source = fs::canonicalize(parent)?;
     let projects = dir.join("projects");
     let target = projects.join(parent.file_name().ok_or_else(|| crate::i18n::t("error.no-project-name", &[]))?);
     fs::create_dir_all(&projects)?;
-    if !target.exists() {
-        #[cfg(windows)]
-        {
-            // PowerShell's native Junction support needs no symlink privilege. Paths are data, never shell text.
-            let mut command = Command::new("powershell.exe");
-            let source = source.to_string_lossy();
-            let source = if let Some(unc) = source.strip_prefix("\\\\?\\UNC\\") { format!("\\\\{unc}") }
-                else { source.strip_prefix("\\\\?\\").unwrap_or(&source).to_owned() };
-            command.args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:DECK_JUNCTION -Target $env:DECK_SOURCE | Out-Null"])
-                .env("DECK_JUNCTION", &target).env("DECK_SOURCE", source);
-            run(&mut command, Duration::from_secs(60))?;
-        }
-        #[cfg(not(windows))]
-        std::os::unix::fs::symlink(&source, &target)?;
-        return Ok(());
-    }
+    if !target.exists() { return make_junction(&target, &source); }
     if fs::canonicalize(&target)?.to_string_lossy().to_lowercase() == source.to_string_lossy().to_lowercase() { return Ok(()); }
     let link = target.join(file.file_name().ok_or_else(|| crate::i18n::t("error.no-transcript-name", &[]))?);
     if !link.exists() { fs::hard_link(file, link)?; }
@@ -1913,6 +2042,70 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "xy", "junction target survives");
         remove_tree(&taken).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "xy", "hard-linked transcript survives");
+    }
+
+    fn unify_fixture(dir: &TempDir) -> (PathBuf, PathBuf) {
+        let (main, side) = (dir.0.join(".claude"), dir.0.join(".claude-side"));
+        fs::create_dir_all(main.join("projects/slug")).unwrap();
+        fs::create_dir_all(side.join("projects/slug")).unwrap();
+        (main, side)
+    }
+
+    #[test]
+    fn unify_moves_drops_merges_backs_up_and_links() {
+        let dir = TempDir::new();
+        let (main, side) = unify_fixture(&dir);
+        fs::write(main.join("projects/slug/shared.jsonl"), "x").unwrap();
+        fs::hard_link(main.join("projects/slug/shared.jsonl"), side.join("projects/slug/shared.jsonl")).unwrap();
+        fs::write(side.join("projects/slug/only.jsonl"), "mine").unwrap();
+        fs::create_dir_all(side.join("projects/new/sub")).unwrap();
+        fs::write(side.join("projects/new/sub/a.jsonl"), "a").unwrap();
+        fs::write(main.join("projects/slug/same.jsonl"), "same").unwrap();
+        fs::write(side.join("projects/slug/same.jsonl"), "same").unwrap();
+        fs::write(main.join("projects/slug/MEMORY.md"), "- one\n- two").unwrap();
+        fs::write(side.join("projects/slug/MEMORY.md"), "- two\n\n- three\n").unwrap();
+        fs::write(main.join("projects/slug/diff.jsonl"), "main").unwrap();
+        fs::write(side.join("projects/slug/diff.jsonl"), "side").unwrap();
+        fs::create_dir_all(side.join("file-history/sid")).unwrap();
+        fs::write(side.join("file-history/sid/v1"), "h").unwrap();
+        unify_account_dirs(&side, &main).unwrap();
+        assert_eq!(fs::read_to_string(main.join("projects/slug/only.jsonl")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(main.join("projects/new/sub/a.jsonl")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(main.join("projects/slug/shared.jsonl")).unwrap(), "x");
+        assert_eq!(fs::read_to_string(main.join("projects/slug/MEMORY.md")).unwrap(), "- one\n- two\n- three\n");
+        assert_eq!(fs::read_to_string(main.join("projects/slug/diff.jsonl")).unwrap(), "main");
+        assert_eq!(fs::read_to_string(dir.0.join(".frugal-deck/backups/unify/.claude-side/projects/slug/diff.jsonl")).unwrap(), "side");
+        assert_eq!(fs::read_to_string(main.join("file-history/sid/v1")).unwrap(), "h");
+        for name in ["projects", "file-history"] {
+            assert!(fs::symlink_metadata(side.join(name)).unwrap().is_symlink(), "{name} is a junction");
+        }
+        assert_eq!(fs::read_to_string(side.join("projects/slug/only.jsonl")).unwrap(), "mine", "reads through the junction");
+        unify_account_dirs(&side, &main).unwrap();
+        assert_eq!(fs::read_to_string(main.join("projects/slug/MEMORY.md")).unwrap(), "- one\n- two\n- three\n", "second run changes nothing");
+        assert_eq!(fs::read_to_string(main.join("projects/slug/only.jsonl")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn unify_skips_an_account_with_a_live_session() {
+        let dir = TempDir::new();
+        let (main, side) = unify_fixture(&dir);
+        fs::write(side.join("projects/slug/only.jsonl"), "mine").unwrap();
+        fs::create_dir_all(side.join("sessions")).unwrap();
+        fs::write(side.join("sessions/1.json"), json!({"pid": std::process::id()}).to_string()).unwrap();
+        unify_account_dirs(&side, &main).unwrap();
+        assert!(!fs::symlink_metadata(side.join("projects")).unwrap().is_symlink());
+        assert!(side.join("projects/slug/only.jsonl").exists() && !main.join("projects/slug/only.jsonl").exists());
+    }
+
+    #[test]
+    fn new_accounts_start_with_shared_folders() {
+        let dir = TempDir::new();
+        let account = dir.accounts().prepare_account(&json!("Fresh")).unwrap();
+        let config = Path::new(string(&account["configDir"]));
+        for name in ["projects", "file-history"] {
+            assert!(fs::symlink_metadata(config.join(name)).unwrap().is_symlink(), "{name} is a junction");
+            assert!(dir.0.join(".claude").join(name).is_dir());
+        }
     }
 
     // accounts.js:518-531: all 6 inline pool and lock assertions.
