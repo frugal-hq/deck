@@ -12,7 +12,7 @@ import { loadLocale, applyI18n, t, tp, languages, currentLanguage, pickLanguage,
 import { initTooltips, tooltipPlacement } from './tips.mjs';
 import { createSummaries, lineCapacity, lineChars, lineRoom, visualLines, LINE_MIN, NEEDED_LINES, SUMMARY_ITEMS, TOKENS_PER_TEXT, taskItem, commandItem } from './summaries.mjs';
 import { createNotifications, readSettings as readNotifySettings } from './notifications.mjs';
-import { ACCOUNT_PLANS, accountSetKey, groupFrugalSettings, isFrugalSettingsCommand, itemText, optionEntry, serializeFrugalValue } from './frugal-settings.mjs';
+import { deckFrugalItems, frugalItem, isFrugalSettingsCommand, itemText, optionEntry, parseFrugalValue, projectFolders, projectName, serializeFrugalValue } from './frugal-settings.mjs';
 
 await loadLocale();
 deck.setLanguage(currentLanguage()).catch((error) => console.warn('i18n:language', error));
@@ -8585,6 +8585,8 @@ function showSettingsNav(name, sub) {
   const selected = settingsTab(name, sub);
   $('settings-head-title').textContent = selected && settingsPaged(name)
     ? `${settingsLabel(top)} › ${settingsLabel(selected)}` : settingsLabel(top);
+  // Every Providers subsection is Frugal's: one tag by the title, not one per row.
+  $('settings-head-tag').hidden = name !== 'accounts';
 }
 
 settingsDialog.querySelector('.nav').onclick = (event) => {
@@ -8606,6 +8608,7 @@ const SETTINGS_MOVED = {
   handoff: ['chats', 'handoff'], recorder: ['tools', 'rec'], voice: ['tools', 'dictation'], keys: ['shortcuts'],
   providers: ['accounts'], plugins: ['extensions', 'plugins'], mcp: ['extensions', 'mcp'],
   privacy: ['system', 'privacy'], performance: ['system', 'performance'], updates: ['system', 'updates'], activity: ['debug', 'activity'],
+  frugal: ['chats', 'frugal'],
 };
 
 function jumpToSettingsSub(name, sub) {
@@ -8680,6 +8683,7 @@ function clearSettingsFilter() {
 function applySettingsFilter() {
   const query = settingsSearch.value.trim().toLowerCase();
   if (!query) return;
+  $('settings-head-tag').hidden = true;
   clearSettingsFilter();
   const matches = (element) => element.textContent.toLowerCase().includes(query);
   let any = false;
@@ -8733,8 +8737,8 @@ $('settings-search-clear').onclick = () => {
   settingsSearch.focus();
 };
 function loadSettingsPanel(name) {
-  if (name === 'accounts' && !$('settings-api-keys-backup').closest('[data-subp]').hidden) loadFrugalSettings();
-  if (name === 'frugal') loadFrugalSettings();
+  const frugal = ['chats', 'tools', 'system'].includes(name) || (name === 'accounts' && !$('settings-api-keys-backup').closest('[data-subp]').hidden);
+  if (frugal && !frugalSettingsLoading) loadFrugalSettings();
   if (name === 'extensions') loadExtensions(settingsSubs.extensions);
   if (name === 'debug') openTasks();
 }
@@ -9470,63 +9474,44 @@ $('settings-sidebar-days').onchange = (event) => {
 };
 $('settings-handoff-mode').onchange = (event) => localStorage.setItem('handoffMode', event.target.value);
 
+// Frugal plugin settings. Each one sits in its own Settings section with a Frugal tag, and one cached list feeds every row.
 const API_KEYS_BACKUP = 'api_keys_backup';
+const NOTICES_GLOBAL = 'notices.global';
+const PROTECT_TESTS = 'protect_tests';
+const FRUGAL_STYLES = ['ask', 'always', 'never'];
+// The rows the Deck draws itself, with what each expects. Without a list (plugin missing or too old) they stay, disabled, with a hint.
+const FRUGAL_ROWS = [
+  { key: 'projects.root', type: 'path', panel: 'new' },
+  { key: 'handoff.tokens', type: 'number', panel: 'handoff', min: 50000, step: 50000 },
+  { key: 'commits.style', type: 'choice', panel: 'frugal', options: FRUGAL_STYLES },
+  { key: 'humanizer', type: 'choice', panel: 'frugal', options: FRUGAL_STYLES },
+  { key: 'heads_up', type: 'bool', panel: 'frugal' },
+];
 let frugalSettingsData = null;
 let frugalSettingsLoading = false;
 let frugalSettingsRevision = 0;
 let frugalSettingsError = '';
-let apiKeysBackupSaving = false;
+// protect_tests is per project: its value is read in the selected project's folder.
+let frugalProject = '';
+let frugalProtect = { folder: '', value: undefined };
+let frugalProtectRevision = 0;
+const frugalSaving = new Set();
 const frugalRowErrors = new Map();
+const frugalViews = new Map();
 
-function apiKeysBackupItem() {
-  if (frugalSettingsData?.supported === false) return;
-  return frugalSettingsData?.items?.find((item) =>
-    item?.key === API_KEYS_BACKUP && item.type === 'bool' && typeof item.value === 'boolean');
-}
-
-function drawApiKeysBackup() {
-  const input = $('settings-api-keys-backup');
-  const item = apiKeysBackupItem();
-  const state = $('settings-api-keys-backup-state');
-  const error = frugalRowErrors.get(API_KEYS_BACKUP) || frugalSettingsError;
-  if (!apiKeysBackupSaving) input.checked = item?.value ?? false;
-  input.disabled = !item || frugalSettingsLoading || apiKeysBackupSaving || Boolean(frugalSettingsError);
-
-  let message = error;
-  if (!message && frugalSettingsLoading) message = t('settings.frugal.loading');
-  if (!message && !item) {
-    message = t(frugalSettingsData?.reason === 'not-installed'
-      ? 'settings.frugal.not-installed'
-      : 'settings.frugal.update-required');
-  }
-  state.classList.toggle('row__warn--bad', Boolean(error));
-  $('settings-api-keys-backup-message').classList.toggle('row__hint', !error);
-  drawState(state, message, Boolean(frugalSettingsError));
-}
-
-function saveApiKeysBackup(event) {
-  return saveFrugalSetting(API_KEYS_BACKUP, API_KEYS_BACKUP, event.target.checked ? 'on' : 'off');
-}
-
-$('settings-api-keys-backup').onchange = saveApiKeysBackup;
-$('settings-api-keys-backup-state').querySelector('button').onclick = () => {
-  frugalRowErrors.delete(API_KEYS_BACKUP);
-  loadFrugalSettings();
-};
-
-function makeSelect(options, value) {
-  const select = node('select');
+function fillSelect(select, options) {
   const button = node('button');
   button.type = 'button';
   button.append(node('selectedcontent'));
-  select.append(button);
-  for (const opt of options) {
-    const option = node('option', '', opt.label);
-    option.value = opt.value;
-    select.append(option);
-  }
-  select.value = value;
-  return select;
+  select.replaceChildren(button, ...options.map((opt) => {
+    const option = new Option('', opt.value);
+    if (opt.hint) {
+      const label = node('span', 'opt', opt.label);
+      label.append(node('small', '', opt.hint));
+      option.append(label);
+    } else option.textContent = opt.label;
+    return option;
+  }));
 }
 
 // A Deck locale key, or '' when the Deck has none, so the plugin's own text can take over.
@@ -9535,189 +9520,347 @@ const frugalKnown = (key) => {
   return text === key ? '' : text;
 };
 
-function frugalSettingRow(item) {
-  const lang = currentLanguage();
-  const { label, help } = itemText(item, lang, frugalKnown);
-  const row = node('div', 'row');
-  const text = node('div', 'row__text');
-  const controlId = `frugal-setting-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-  const usesLabel = item.type === 'bool' || item.type === 'choice' || item.type === 'number';
-  const title = node(usesLabel ? 'label' : 'span', 'row__label', label);
-  if (usesLabel) title.htmlFor = controlId;
-  text.append(title);
-  if (help) text.append(node('p', 'row__hint', help));
+function frugalTag(tip) {
+  const tag = node('span', 'ftag');
+  tag.tabIndex = 0;
+  tag.setAttribute('role', 'note');
+  tag.setAttribute('aria-label', t(tip));
+  tag.dataset.tip = t(tip);
+  const mark = icon('logo');
+  mark.classList.add('icon--sm');
+  tag.append(mark, t('settings.frugal.title'));
+  return tag;
+}
 
+function frugalState(key, item) {
+  const error = frugalRowErrors.get(key) || frugalSettingsError;
+  let message = error;
+  if (!message && !item) {
+    message = frugalSettingsLoading ? t('settings.frugal.loading') : t(frugalSettingsData?.reason === 'not-installed'
+      ? 'settings.frugal.not-installed'
+      : 'settings.frugal.update-required');
+  }
+  return { message, bad: Boolean(error), retry: Boolean(frugalSettingsError), disabled: !item || frugalSaving.has(key) || Boolean(frugalSettingsError) };
+}
+
+function paintFrugalState(panel, state) {
+  panel.classList.toggle('row__warn--bad', state.bad);
+  panel.querySelector('[role="status"]').classList.toggle('row__hint', !state.bad);
+  drawState(panel, state.message, state.retry);
+}
+
+function retryFrugalSettings() {
+  frugalRowErrors.clear();
+  loadFrugalSettings();
+}
+
+// The line under a row where a failure, loading or a missing plugin shows, as under the API keys row.
+function frugalStateLine() {
+  const state = node('div', 'row__warn');
+  const message = node('span');
+  message.setAttribute('role', 'status');
+  const retry = node('button', 'btn', t('common.retry'));
+  retry.type = 'button';
+  retry.hidden = true;
+  retry.onclick = retryFrugalSettings;
+  state.append(message, retry);
+  state.hidden = true;
+  return state;
+}
+
+function frugalView(key, type, state, draw) {
+  frugalViews.set(key, {
+    type,
+    draw(item) {
+      const current = frugalState(key, item);
+      draw(item, current);
+      paintFrugalState(state, current);
+    },
+  });
+}
+
+function drawFrugalRows() {
+  for (const [key, { type, draw }] of frugalViews) draw(frugalItem(frugalSettingsData, key, type));
+}
+
+function frugalSwitch(id, hintId) {
+  const input = node('input', 'switch');
+  input.id = id;
+  input.type = 'checkbox';
+  input.role = 'switch';
+  input.disabled = true;
+  if (hintId) input.setAttribute('aria-describedby', hintId);
+  return input;
+}
+
+// The label with its Frugal tag, the hint, the control area and the state line.
+function frugalRowShell(key, id, labelled) {
+  const { label, help } = itemText({ key }, currentLanguage(), frugalKnown);
+  const row = node('div', 'row');
+  row.dataset.frugal = key;
+  const text = node('div', 'row__text');
+  const title = node(labelled ? 'label' : 'span', 'row__label', label);
+  if (labelled) title.htmlFor = id;
+  title.append(frugalTag('settings.frugal.tip.item'));
+  const hint = node('p', 'row__hint', help);
+  hint.id = `${id}-hint`;
+  text.append(title, hint);
   const ctl = node('div', 'row__ctl');
-  if (item.type === 'bool') {
-    const input = node('input', 'switch');
-    input.id = controlId;
-    input.type = 'checkbox';
-    input.role = 'switch';
-    input.checked = Boolean(item.value);
-    if (item.key === API_KEYS_BACKUP) {
-      input.disabled = frugalSettingsLoading || apiKeysBackupSaving;
-      input.onchange = saveApiKeysBackup;
-    } else {
-      input.onchange = () => saveFrugalSetting(item.key, item.key, serializeFrugalValue('bool', input.checked));
-    }
+  const state = frugalStateLine();
+  row.append(text, ctl, state);
+  return { row, ctl, state, hintId: hint.id };
+}
+
+const frugalPanelRows = (panel) => settingsBody.querySelector(`[data-subp="${panel}"] .group__rows`);
+
+function buildFrugalRow(spec) {
+  const { key, type } = spec;
+  const id = `frugal-setting-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const { row, ctl, state, hintId } = frugalRowShell(key, id, type !== 'path');
+  const lang = currentLanguage();
+  const busy = () => frugalSaving.has(key);
+  let draw;
+  if (type === 'bool') {
+    const input = frugalSwitch(id, hintId);
+    input.onchange = () => saveFrugalSetting(key, serializeFrugalValue('bool', input.checked));
     ctl.append(input);
-  } else if (item.type === 'choice') {
-    const options = (item.options ?? []).map((opt) => optionEntry(opt, lang, frugalKnown, item.key));
-    const select = makeSelect(options, String(item.value ?? ''));
-    select.id = controlId;
-    select.onchange = () => saveFrugalSetting(item.key, item.key, select.value);
+    draw = (item, current) => {
+      if (!busy()) input.checked = Boolean(item?.value);
+      input.disabled = current.disabled;
+    };
+  } else if (type === 'choice') {
+    const select = node('select');
+    select.id = id;
+    select.setAttribute('aria-describedby', hintId);
+    select.disabled = true;
+    select.onchange = () => saveFrugalSetting(key, select.value);
     ctl.append(select);
-  } else if (item.type === 'number') {
-    const field = node('label', 'field');
+    let signature;
+    draw = (item, current) => {
+      const options = (item?.options ?? spec.options).map((option) => optionEntry(option, lang, frugalKnown, key));
+      const next = JSON.stringify(options);
+      if (next !== signature) {
+        signature = next;
+        fillSelect(select, options);
+      }
+      if (!busy()) select.value = String(item?.value ?? options[0]?.value ?? '');
+      select.disabled = current.disabled;
+    };
+  } else if (type === 'number') {
+    const field = node('label', 'field field--wide');
     const input = node('input');
-    input.id = controlId;
+    input.id = id;
     input.type = 'number';
-    if (item.min != null) input.min = String(item.min);
-    if (item.max != null) input.max = String(item.max);
-    if (item.step != null) input.step = String(item.step);
-    input.value = item.value ?? '';
-    input.onchange = () => saveFrugalSetting(item.key, item.key, input.value);
+    input.min = String(spec.min);
+    input.step = String(spec.step);
+    input.disabled = true;
+    input.setAttribute('aria-describedby', hintId);
+    input.onchange = () => {
+      const value = Number(input.value);
+      // Anything the plugin would refuse goes back to the saved value.
+      if (!input.value || !Number.isInteger(value) || value < Number(input.min)) drawFrugalRows();
+      else saveFrugalSetting(key, serializeFrugalValue('number', value));
+    };
     const step = node('span', 'step');
-    for (const [delta, iconName, i18nKey] of [['-1', 'minus', 'settings.field.decrease'], ['1', 'plus', 'settings.field.increase']]) {
+    const buttons = [['-1', 'minus', 'settings.field.decrease'], ['1', 'plus', 'settings.field.increase']].map(([delta, iconName, i18nKey]) => {
       const btn = node('button');
       btn.type = 'button';
       btn.tabIndex = -1;
       btn.dataset.step = delta;
+      btn.disabled = true;
       btn.setAttribute('aria-label', t(i18nKey));
-      btn.append(icon(iconName, 'icon icon--sm'));
+      btn.append(icon(iconName));
+      btn.firstChild.classList.add('icon--sm');
       btn.onclick = () => {
         if (input.disabled) return;
         if (delta === '1') input.stepUp();
         else input.stepDown();
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      step.append(btn);
-    }
+      return btn;
+    });
+    step.append(...buttons);
     field.append(input, step);
     ctl.append(field);
-  } else if (item.type === 'path') {
-    const pathEl = node('span', 'path', String(item.value ?? ''));
-    const btn = node('button', 'btn', t('settings.frugal.change'));
-    btn.type = 'button';
-    btn.onclick = async () => {
-      const picked = await deck.pickFolder();
-      if (picked) await saveFrugalSetting(item.key, item.key, picked);
+    draw = (item, current) => {
+      input.min = String(item?.min ?? spec.min);
+      input.step = String(item?.step ?? spec.step);
+      if (!busy()) input.value = item?.value ?? spec.min;
+      input.disabled = current.disabled;
+      for (const btn of buttons) btn.disabled = current.disabled;
     };
-    ctl.append(pathEl, btn);
-  } else if (item.type === 'account') {
-    const val = item.value && typeof item.value === 'object' ? item.value : {};
-    const plans = (item.options ?? ACCOUNT_PLANS).map((opt) => {
-      if (typeof opt === 'string' && ACCOUNT_PLANS.includes(opt)) return { value: opt, label: t(`settings.frugal.plan.${opt}`) };
-      return optionEntry(opt, lang, frugalKnown, item.key);
-    });
-    const select = makeSelect(plans, String(val.plan ?? 'auto'));
-    select.setAttribute('aria-label', t('settings.frugal.account.plan', { name: label }));
-    select.onchange = () => saveFrugalSetting(item.key, accountSetKey(item.key, 'plan'), select.value);
-    const sw = node('input', 'switch');
-    sw.type = 'checkbox';
-    sw.role = 'switch';
-    sw.checked = Boolean(val.enabled);
-    sw.setAttribute('aria-label', t('settings.frugal.account.enabled', { name: label }));
-    sw.onchange = () => saveFrugalSetting(item.key, accountSetKey(item.key, 'enabled'), serializeFrugalValue('bool', sw.checked));
-    ctl.append(select, sw);
+  } else {
+    const status = node('span', 'status');
+    status.setAttribute('aria-live', 'polite');
+    const path = node('span', 'path');
+    const change = node('button', 'btn', t('settings.frugal.change'));
+    change.type = 'button';
+    change.disabled = true;
+    change.onclick = async () => {
+      const picked = await deck.pickFolder();
+      if (!picked || !await saveFrugalSetting(key, picked)) return;
+      status.textContent = t('common.saved');
+      setTimeout(() => { status.textContent = ''; }, 2000);
+    };
+    ctl.append(status, path, change);
+    draw = (item, current) => {
+      path.textContent = item?.value ?? '';
+      if (item?.value) path.dataset.tip = item.value;
+      else delete path.dataset.tip;
+      change.disabled = current.disabled;
+    };
   }
-
-  const err = frugalRowErrors.get(item.key) || '';
-  const warn = node('p', 'row__warn');
-  warn.setAttribute('role', 'alert');
-  warn.hidden = !err;
-  warn.append(icon('alert', 'icon icon--sm'), node('span', '', err));
-  row.append(text, ctl, warn);
-  return row;
+  frugalView(key, type, state, draw);
+  frugalPanelRows(spec.panel).append(row);
 }
 
-function drawFrugalSettings() {
-  const panel = $('settings-frugal-state');
-  const groupsEl = $('settings-frugal-groups');
-  if (!settingsDialog.open || groupsEl.closest('[data-section]').hidden) return;
-  if (frugalSettingsLoading && !frugalSettingsData) {
-    drawState(panel, t('settings.frugal.loading'), false);
-    groupsEl.replaceChildren();
-    return;
+// Project folders the Deck knows: the chats open now (the active one first), then the chats it has indexed.
+function frugalFolders() {
+  const open = [...chats.values()].sort((a, b) => (b.id === activeId) - (a.id === activeId)).map((chat) => chat.cwd);
+  return projectFolders([...open, ...(currentIndex?.sessions ?? []).map((session) => session.cwd)]);
+}
+
+function ensureFrugalProject(folders) {
+  if (!folders.includes(frugalProject)) frugalProject = folders[0] ?? '';
+}
+
+async function loadFrugalProtect() {
+  const folder = frugalProject;
+  const revision = ++frugalProtectRevision;
+  if (frugalProtect.folder !== folder) frugalProtect = { folder, value: undefined };
+  if (!folder || frugalSettingsData?.supported === false) return drawFrugalRows();
+  try {
+    const item = frugalItem(await deck.frugalSettingsList(folder), PROTECT_TESTS, 'bool');
+    if (revision !== frugalProtectRevision) return;
+    frugalProtect.value = item?.value;
+    frugalRowErrors.delete(PROTECT_TESTS);
+  } catch (error) {
+    if (revision !== frugalProtectRevision) return;
+    frugalProtect.value = undefined;
+    frugalRowErrors.set(PROTECT_TESTS, String(error));
   }
-  if (frugalSettingsError) {
-    drawState(panel, frugalSettingsError, true);
-    groupsEl.replaceChildren();
-    return;
-  }
-  if (frugalSettingsData?.supported === false) {
-    const msg = frugalSettingsData.reason === 'not-installed'
-      ? t('settings.frugal.not-installed')
-      : t('settings.frugal.update-required');
-    drawState(panel, msg, false);
-    groupsEl.replaceChildren();
-    return;
-  }
-  const groups = groupFrugalSettings(frugalSettingsData);
-  if (!groups.length) {
-    drawState(panel, t('settings.frugal.empty'), false);
-    groupsEl.replaceChildren();
-    return;
-  }
-  drawState(panel, '', false);
-  const nodes = groups.map(({ group, items }) => {
-    const groupEl = node('div', 'group');
-    groupEl.dataset.group = `frugal-${group}`;
-    groupEl.append(node('h3', 'group__title', frugalKnown(`settings.frugal.group.${group}`) || group));
-    const rowsEl = node('div', 'group__rows');
-    rowsEl.append(...items.map(frugalSettingRow));
-    groupEl.append(rowsEl);
-    return groupEl;
+  drawFrugalRows();
+}
+
+function buildProtectRow() {
+  const id = `frugal-setting-${PROTECT_TESTS}`;
+  const { row, ctl, state, hintId } = frugalRowShell(PROTECT_TESTS, id, true);
+  const select = node('select', 'sel-proj');
+  select.setAttribute('aria-label', t('settings.frugal.project'));
+  select.disabled = true;
+  select.onchange = () => {
+    frugalProject = select.value;
+    loadFrugalProtect();
+  };
+  const input = frugalSwitch(id, hintId);
+  input.onchange = () => saveFrugalSetting(PROTECT_TESTS, serializeFrugalValue('bool', input.checked), frugalProject);
+  ctl.append(select, input);
+  let signature;
+  frugalView(PROTECT_TESTS, 'bool', state, (item, current) => {
+    const folders = frugalFolders();
+    ensureFrugalProject(folders);
+    const next = folders.join('\n');
+    if (next !== signature) {
+      signature = next;
+      fillSelect(select, folders.map((folder) => ({ value: folder, label: projectName(folder), hint: folder })));
+    }
+    select.value = frugalProject;
+    const known = frugalProtect.folder === frugalProject && typeof frugalProtect.value === 'boolean';
+    if (item && frugalProject && !frugalRowErrors.has(PROTECT_TESTS) && frugalProtect.folder !== frugalProject) queueMicrotask(loadFrugalProtect);
+    if (!frugalSaving.has(PROTECT_TESTS)) input.checked = known && frugalProtect.value;
+    if (item && !current.message) {
+      if (!folders.length) current.message = t('settings.frugal.project.none');
+      else if (!known) current.message = t('settings.frugal.loading');
+    }
+    select.disabled = !item || Boolean(frugalSettingsError) || !folders.length;
+    input.disabled = current.disabled || !folders.length || !known;
   });
-  groupsEl.replaceChildren(...nodes);
-  applySettingsFilter();
+  frugalPanelRows('frugal').append(row);
+}
+
+// Providers > Usage already has the API keys row; the Deck's own Sign-in notices row reads and writes notices.global.
+function adoptApiKeysBackup() {
+  const input = $('settings-api-keys-backup');
+  const state = $('settings-api-keys-backup-state');
+  input.onchange = () => saveFrugalSetting(API_KEYS_BACKUP, serializeFrugalValue('bool', input.checked));
+  state.querySelector('button').onclick = retryFrugalSettings;
+  frugalView(API_KEYS_BACKUP, 'bool', state, (item, current) => {
+    if (!frugalSaving.has(API_KEYS_BACKUP)) input.checked = item?.value ?? false;
+    input.disabled = current.disabled;
+  });
+}
+
+function adoptSignInNotices() {
+  const input = $('settings-topbar-notices');
+  const state = frugalStateLine();
+  input.labels[0].append(frugalTag('settings.frugal.tip.item'));
+  input.closest('.row').append(state);
+  input.onchange = () => saveFrugalSetting(NOTICES_GLOBAL, serializeFrugalValue('bool', input.checked));
+  frugalView(NOTICES_GLOBAL, 'bool', state, (item, current) => {
+    if (!frugalSaving.has(NOTICES_GLOBAL)) input.checked = item ? item.value : topBarOn('notices');
+    input.disabled = current.disabled;
+  });
+}
+
+// The top bar's sign-in button follows the plugin's value, kept where the Deck reads it before the list loads.
+function syncNoticesMirror() {
+  const item = frugalItem(frugalSettingsData, NOTICES_GLOBAL, 'bool');
+  if (!item || localStorage.getItem('topBar.notices') === String(item.value)) return;
+  localStorage.setItem('topBar.notices', item.value);
+  drawTopBar();
 }
 
 async function loadFrugalSettings() {
   const revision = ++frugalSettingsRevision;
   frugalSettingsLoading = true;
   frugalSettingsError = '';
-  drawApiKeysBackup();
-  drawFrugalSettings();
+  drawFrugalRows();
   try {
     const data = await deck.frugalSettingsList();
     if (revision !== frugalSettingsRevision) return;
     frugalSettingsData = data;
+    syncNoticesMirror();
   } catch (error) {
     if (revision !== frugalSettingsRevision) return;
     frugalSettingsError = String(error);
   }
   frugalSettingsLoading = false;
-  drawApiKeysBackup();
-  drawFrugalSettings();
+  drawFrugalRows();
+  if (!frugalSettingsError) loadFrugalProtect();
 }
 
-async function saveFrugalSetting(itemKey, setKey, value) {
-  const backup = itemKey === API_KEYS_BACKUP;
-  if (backup && apiKeysBackupSaving) return;
-  frugalRowErrors.delete(itemKey);
-  if (backup) {
-    apiKeysBackupSaving = true;
-    drawApiKeysBackup();
-    drawFrugalSettings();
-  }
+// Saves one setting (protect_tests in its project's folder). A failure leaves the cached value, so the control goes back, and shows under the row.
+async function saveFrugalSetting(key, value, folder = null) {
+  if (frugalSaving.has(key)) return false;
+  frugalRowErrors.delete(key);
+  frugalSaving.add(key);
+  drawFrugalRows();
+  let saved = false;
   try {
-    await deck.frugalSettingsSet(setKey, value);
-    if (backup) {
-      const item = apiKeysBackupItem();
-      if (item) item.value = value === 'on';
+    await deck.frugalSettingsSet(key, value, folder);
+    saved = true;
+    if (key === PROTECT_TESTS) {
+      if (folder === frugalProtect.folder) frugalProtect.value = value === 'true';
+    } else {
+      const item = deckFrugalItems(frugalSettingsData).find((each) => each.key === key);
+      if (item) item.value = parseFrugalValue(item.type, value);
     }
   } catch (error) {
-    frugalRowErrors.set(itemKey, String(error));
+    frugalRowErrors.set(key, String(error));
   }
-  if (backup) apiKeysBackupSaving = false;
+  frugalSaving.delete(key);
+  syncNoticesMirror();
   await loadFrugalSettings();
+  return saved;
 }
 
-$('settings-frugal-state').querySelector('button').onclick = () => {
-  frugalRowErrors.clear();
-  loadFrugalSettings();
-};
+for (const spec of FRUGAL_ROWS) buildFrugalRow(spec);
+buildProtectRow();
+adoptApiKeysBackup();
+adoptSignInNotices();
+$('perf-mode-label').append(t('settings.frugal.item.performance.mode.label'), frugalTag('settings.frugal.tip.item'));
+$('settings-head-tag').append(frugalTag('settings.frugal.tip.group'));
+
 function syncHandoffDelay() {
   for (const control of $('settings-handoff-delay').closest('.field').querySelectorAll('input, button')) {
     control.disabled = !handoffAuto();
@@ -12348,7 +12491,8 @@ function drawTopBar() {
 function drawTopBarSettings() {
   for (const name of ['new', 'notices', 'update']) $(`settings-topbar-${name}`).checked = topBarOn(name);
 }
-for (const name of ['new', 'notices', 'update']) {
+// Sign-in notices is the plugin's notices.global setting, saved with the other Frugal rows.
+for (const name of ['new', 'update']) {
   $(`settings-topbar-${name}`).onchange = (event) => {
     localStorage.setItem(`topBar.${name}`, event.target.checked);
     drawTopBar();

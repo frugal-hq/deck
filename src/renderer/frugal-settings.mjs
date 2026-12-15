@@ -1,7 +1,4 @@
-// Helpers for the Frugal settings tab and `/frugal:settings` composer interception.
-
-export const FRUGAL_GROUPS = ['general', 'delegation', 'accounts', 'performance', 'projects', 'safety'];
-export const ACCOUNT_PLANS = ['auto', 'free', 'basic', 'paid'];
+// Helpers for the Frugal plugin settings rows (each in its own Settings section) and the `/frugal:settings` composer interception.
 
 /** Return true when a composer prompt is exactly `/frugal:settings` (trimmed). */
 export const isFrugalSettingsCommand = (text) => typeof text === 'string' && text.trim() === '/frugal:settings';
@@ -12,15 +9,18 @@ export function deckFrugalItems(payload) {
   return payload.items.filter((item) => item && typeof item.key === 'string' && item.key && Array.isArray(item.views) && item.views.includes('deck'));
 }
 
-/** Group Deck-visible items in canonical group order, preserving item order within each group. */
-export function groupFrugalSettings(payload) {
-  const buckets = new Map(FRUGAL_GROUPS.map((group) => [group, []]));
-  for (const item of deckFrugalItems(payload)) {
-    const group = typeof item.group === 'string' && item.group ? item.group : 'general';
-    if (!buckets.has(group)) buckets.set(group, []);
-    buckets.get(group).push(item);
-  }
-  return [...buckets.entries()].filter(([, items]) => items.length > 0).map(([group, items]) => ({ group, items }));
+const VALUE_TYPES = {
+  bool: (value) => typeof value === 'boolean',
+  number: (value) => typeof value === 'number' && Number.isFinite(value),
+  choice: (value) => typeof value === 'string',
+  path: (value) => typeof value === 'string',
+};
+
+/** The Deck-visible item for a key, only when its type and value have the shape the row expects. */
+export function frugalItem(payload, key, type) {
+  if (payload?.supported === false) return undefined;
+  const item = deckFrugalItems(payload).find((each) => each.key === key);
+  return item && item.type === type && VALUE_TYPES[type]?.(item.value) ? item : undefined;
 }
 
 const noLookup = () => '';
@@ -59,15 +59,33 @@ export function optionEntry(option, lang, lookup = noLookup, itemKey = '') {
   return { value, label: known || own || value };
 }
 
-/** Build the `account.<id>.<field>` key for an account-type setting item. */
-export function accountSetKey(itemKey, field) {
-  const key = String(itemKey ?? '');
-  const base = key.startsWith('account.') ? key : `account.${key}`;
-  return `${base}.${field}`;
-}
-
 /** Serialize a control value for `settings.py set <key> <value>`. */
 export function serializeFrugalValue(type, value) {
   if (type === 'bool') return value ? 'true' : 'false';
   return String(value ?? '');
 }
+
+/** The value a serialized `set` argument stands for, to keep the cached list right until it is read again. */
+export function parseFrugalValue(type, text) {
+  if (type === 'bool') return text === 'true';
+  if (type === 'number') return Number(text);
+  return String(text ?? '');
+}
+
+/** Project folders without repeats (case and trailing separators ignored), in the order given, at most `limit`. */
+export function projectFolders(folders, limit = 40) {
+  const seen = new Set();
+  const list = [];
+  for (const folder of folders) {
+    if (typeof folder !== 'string' || !folder.trim()) continue;
+    const key = folder.replace(/[\\/]+$/, '').replaceAll('\\', '/').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(folder);
+    if (list.length >= limit) break;
+  }
+  return list;
+}
+
+/** The last segment of a folder path, or the path itself when it has none (a drive root). */
+export const projectName = (folder) => String(folder ?? '').split(/[\\/]/).filter(Boolean).at(-1) ?? String(folder ?? '');

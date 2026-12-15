@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {
-  ACCOUNT_PLANS,
-  FRUGAL_GROUPS,
-  accountSetKey,
   deckFrugalItems,
-  groupFrugalSettings,
+  frugalItem,
   isFrugalSettingsCommand,
   itemText,
   optionEntry,
+  parseFrugalValue,
+  projectFolders,
+  projectName,
   serializeFrugalValue,
 } from '../src/renderer/frugal-settings.mjs';
 
@@ -20,33 +20,35 @@ assert.equal(isFrugalSettingsCommand('/frugal:accounts'), false);
 assert.equal(isFrugalSettingsCommand(''), false);
 assert.equal(isFrugalSettingsCommand(null), false);
 
-// View filtering + canonical group ordering.
+// View filtering: only valid items the Deck shows.
 const payload = {
   version: 1,
   items: [
     { key: 'term_only', group: 'general', type: 'bool', value: true, views: ['terminal'] },
     { key: 'protect_tests', group: 'projects', type: 'bool', value: false, label_en: 'Protect tests', label_es: 'Proteger tests', help_en: 'Keep existing tests', help_es: 'Proteger tests existentes', views: ['deck', 'terminal'] },
     { key: 'heads_up', group: 'general', type: 'bool', value: true, label_en: 'Heads-up', views: ['deck'] },
-    { key: 'handoff_k', group: 'performance', type: 'number', value: 150, views: ['deck'] },
-    { key: 'main', group: 'accounts', type: 'account', value: { enabled: true, plan: 'auto' }, options: ACCOUNT_PLANS, views: ['deck'] },
-    { key: 'extra', group: 'custom', type: 'choice', value: 'a', options: ['a', 'b'], views: ['deck'] },
+    { key: 'handoff.tokens', group: 'general', type: 'number', value: 150000, views: ['deck'] },
+    { key: 'commits.style', group: 'general', type: 'choice', value: 'ask', options: ['ask', 'always', 'never'], views: ['deck'] },
+    { key: 'projects.root', group: 'projects', type: 'path', value: 'F:\\projects', views: ['deck'] },
+    { key: 'broken', group: 'general', type: 'bool', value: 'yes', views: ['deck'] },
   ],
 };
 
-assert.deepEqual(deckFrugalItems(payload).map((item) => item.key), ['protect_tests', 'heads_up', 'handoff_k', 'main', 'extra']);
-assert.deepEqual(
-  groupFrugalSettings(payload).map((entry) => [entry.group, entry.items.map((item) => item.key)]),
-  [
-    ['general', ['heads_up']],
-    ['accounts', ['main']],
-    ['performance', ['handoff_k']],
-    ['projects', ['protect_tests']],
-    ['custom', ['extra']],
-  ],
-);
-assert.deepEqual(groupFrugalSettings(null), []);
-assert.deepEqual(groupFrugalSettings({ version: 1, items: [null, { group: 'general', views: ['deck'] }] }), []);
-assert.equal(FRUGAL_GROUPS.includes('safety'), true);
+assert.deepEqual(deckFrugalItems(payload).map((item) => item.key), ['protect_tests', 'heads_up', 'handoff.tokens', 'commits.style', 'projects.root', 'broken']);
+assert.deepEqual(deckFrugalItems(null), []);
+assert.deepEqual(deckFrugalItems({ version: 1, items: [null, { group: 'general', views: ['deck'] }] }), []);
+
+// One row's item: right key, right type, a value of that type.
+assert.equal(frugalItem(payload, 'heads_up', 'bool').value, true);
+assert.equal(frugalItem(payload, 'handoff.tokens', 'number').value, 150000);
+assert.equal(frugalItem(payload, 'commits.style', 'choice').value, 'ask');
+assert.equal(frugalItem(payload, 'projects.root', 'path').value, 'F:\\projects');
+assert.equal(frugalItem(payload, 'term_only', 'bool'), undefined);
+assert.equal(frugalItem(payload, 'heads_up', 'choice'), undefined);
+assert.equal(frugalItem(payload, 'broken', 'bool'), undefined);
+assert.equal(frugalItem(payload, 'missing', 'bool'), undefined);
+assert.equal(frugalItem({ supported: false, reason: 'not-installed', items: payload.items }, 'heads_up', 'bool'), undefined);
+assert.equal(frugalItem(null, 'heads_up', 'bool'), undefined);
 
 // Localized labels and options.
 assert.deepEqual(itemText(payload.items[1], 'en'), { label: 'Protect tests', help: 'Keep existing tests' });
@@ -77,12 +79,24 @@ assert.deepEqual(optionEntry({ value: 'x', label_en: 'X', label_es: 'Equis' }, '
 assert.deepEqual(optionEntry({ value: 'x', label_en: 'X' }, 'de', optionLookup), { value: 'x', label: 'X' });
 assert.deepEqual(optionEntry({ value: 'ask', label_en: 'Ask' }, 'es', optionLookup), { value: 'ask', label: 'Preguntar' });
 
-// Account keys and value serialization.
-assert.equal(accountSetKey('claude-main', 'enabled'), 'account.claude-main.enabled');
-assert.equal(accountSetKey('account.claude-main', 'plan'), 'account.claude-main.plan');
+// Value serialization and its inverse.
 assert.equal(serializeFrugalValue('bool', true), 'true');
 assert.equal(serializeFrugalValue('bool', false), 'false');
 assert.equal(serializeFrugalValue('number', 200), '200');
 assert.equal(serializeFrugalValue('path', 'F:\\frugal-deck'), 'F:\\frugal-deck');
+assert.equal(parseFrugalValue('bool', 'true'), true);
+assert.equal(parseFrugalValue('bool', 'false'), false);
+assert.equal(parseFrugalValue('number', '200000'), 200000);
+assert.equal(parseFrugalValue('choice', 'never'), 'never');
+assert.equal(parseFrugalValue('path', 'F:\\frugal-deck'), 'F:\\frugal-deck');
+
+// Project folders for protect_tests: no repeats (case and trailing separators ignored), junk dropped, capped.
+assert.deepEqual(projectFolders(['F:\\a', 'f:\\A\\', '', null, 'F:\\b', 'F:/b', '/home/me/c']), ['F:\\a', 'F:\\b', '/home/me/c']);
+assert.deepEqual(projectFolders(['a', 'b', 'c'], 2), ['a', 'b']);
+assert.deepEqual(projectFolders([]), []);
+assert.equal(projectName('F:\\frugal-deck'), 'frugal-deck');
+assert.equal(projectName('/home/me/app/'), 'app');
+assert.equal(projectName('C:\\'), 'C:');
+assert.equal(projectName(''), '');
 
 console.log('frugal-settings check ok');

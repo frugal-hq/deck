@@ -1126,9 +1126,28 @@ fn frugal_script(app: &AppHandle) -> Result<PathBuf> {
 }
 
 // Frugal plugin settings: `hooks/settings.py list --json` and `set <key> <value>`.
+// A per-project setting (protect_tests) is read and written in that project's folder, which must be an existing absolute folder.
+fn settings_folder(folder: Option<String>) -> Result<Option<PathBuf>> {
+    let Some(folder) = folder else { return Ok(None) };
+    let path = PathBuf::from(&folder);
+    if folder.is_empty() || !valid_setting_value(&folder) || !path.is_absolute() || !path.is_dir() {
+        return Err(crate::i18n::t("error.invalid-request", &[]).into());
+    }
+    Ok(Some(path))
+}
+
+fn settings_command(script: PathBuf, args: &[&str], folder: Option<PathBuf>) -> Command {
+    let mut command = Command::new("python");
+    command.arg("-u").arg(script).args(args);
+    // The folder is a project the user may not trust: Windows would run a git.exe kept in it ahead of the real one.
+    if let Some(folder) = folder { command.current_dir(folder).env("NoDefaultCurrentDirectoryInExePath", "1"); }
+    command
+}
+
 #[tauri::command]
-pub async fn frugal_settings_list(app: AppHandle) -> std::result::Result<Value, String> {
+pub async fn frugal_settings_list(app: AppHandle, folder: Option<String>) -> std::result::Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || { (|| -> Result<Value> {
+        let folder = settings_folder(folder)?;
         let Ok(root) = frugal_plugin_root(&app) else {
             return Ok(json!({ "supported": false, "reason": "not-installed", "items": [] }));
         };
@@ -1136,9 +1155,7 @@ pub async fn frugal_settings_list(app: AppHandle) -> std::result::Result<Value, 
         if !script.is_file() {
             return Ok(json!({ "supported": false, "reason": "update-required", "items": [] }));
         }
-        let mut command = Command::new("python");
-        command.arg("-u").arg(script).args(["list", "--json"]);
-        let out = run(&mut command, Duration::from_secs(15))?;
+        let out = run(&mut settings_command(script, &["list", "--json"], folder), Duration::from_secs(15))?;
         let data: Value = serde_json::from_slice(&out)?;
         if !data["items"].is_array() {
             return Err(crate::i18n::t("error.invalid-request", &[]).into());
@@ -1152,18 +1169,17 @@ fn valid_setting_value(s: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn frugal_settings_set(app: AppHandle, key: String, value: String) -> std::result::Result<(), String> {
+pub async fn frugal_settings_set(app: AppHandle, key: String, value: String, folder: Option<String>) -> std::result::Result<(), String> {
     if !cli_word(&key) || !valid_setting_value(&value) {
         return Err(crate::i18n::t("error.invalid-request", &[]));
     }
     tauri::async_runtime::spawn_blocking(move || { (|| -> Result<()> {
+        let folder = settings_folder(folder)?;
         let script = frugal_plugin_root(&app)?.join("hooks/settings.py");
         if !script.is_file() {
             return Err(crate::i18n::t("error.update-frugal-for-settings", &[]).into());
         }
-        let mut command = Command::new("python");
-        command.arg("-u").arg(script).args(["set", &key, &value]);
-        run(&mut command, Duration::from_secs(15))?;
+        run(&mut settings_command(script, &["set", &key, &value], folder), Duration::from_secs(15))?;
         Ok(())
     })().map_err(|e| e.to_string().trim().to_string()) }).await.map_err(|e| e.to_string())?
 }
@@ -1680,6 +1696,18 @@ pub(crate) mod tests {
         assert!(set_frugal_order(&file, "custom", &ids(&["b", "c", "a"])).unwrap());
         assert_eq!(order(), json!(["b", "c", "a"]));
         let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn settings_folder_is_an_existing_absolute_folder() {
+        assert_eq!(settings_folder(None).unwrap(), None);
+        let dir = std::env::temp_dir();
+        assert_eq!(settings_folder(Some(dir.to_string_lossy().into_owned())).unwrap(), Some(dir.clone()));
+        let missing = dir.join("deck-no-such-folder").to_string_lossy().into_owned();
+        let bad = [String::new(), "relative\\folder".to_owned(), "..".to_owned(), format!("{}\nx", dir.display()), missing];
+        for folder in bad {
+            assert!(settings_folder(Some(folder.clone())).is_err(), "{folder:?}");
+        }
     }
 
     #[test]

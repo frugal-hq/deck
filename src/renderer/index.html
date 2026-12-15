@@ -558,6 +558,7 @@
           <button class="tab tab--sub" type="button" data-section="chats" data-sub="handoff"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-handoff"/></svg><span class="tab__t" data-i18n="settings.handoff.title">Handoff</span></button>
           <button class="tab tab--sub" type="button" data-section="chats" data-sub="summaries"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-summary"/></svg><span class="tab__t" data-i18n="settings.summaries.title">Summaries</span></button>
           <button class="tab tab--sub" type="button" data-section="chats" data-sub="details"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-info"/></svg><span class="tab__t" data-i18n="settings.chats.details.title">Chat details</span></button>
+          <button class="tab tab--sub" type="button" data-section="chats" data-sub="frugal"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-logo"/></svg><span class="tab__t" data-i18n="settings.frugal.title">Frugal</span></button>
         </div>
         <button class="tab" type="button" data-section="tools" aria-expanded="false" aria-controls="sub-tools"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg><span class="tab__t" data-i18n="settings.tools.title">Tools</span><svg class="icon icon--sm tab__chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
         <div class="nav__subs" id="sub-tools" hidden>
@@ -587,7 +588,6 @@
           <button class="tab tab--sub" type="button" data-section="extensions" data-sub="plugins"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-puzzle"/></svg><span class="tab__t" data-i18n="plugins.title">Plugins</span><span class="n" hidden></span></button>
           <button class="tab tab--sub" type="button" data-section="extensions" data-sub="mcp"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-server"/></svg><span class="tab__t" data-i18n="mcp.title">MCP servers</span><span class="n" hidden></span></button>
         </div>
-        <button class="tab" type="button" data-section="frugal" data-i18n="settings.frugal.title"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg>Frugal</button>
       </div>
       <div class="nav__group">
         <button class="tab" type="button" data-section="system" aria-expanded="false" aria-controls="sub-system"><svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg><span class="tab__t" data-i18n="settings.system.title">System</span><svg class="icon icon--sm tab__chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
@@ -605,7 +605,7 @@
     </nav>
     <div class="main">
       <div class="main__head">
-        <h2 class="main__title"><span class="tile"><svg class="icon icon--sm" aria-hidden="true"><use id="settings-head-icon" href="#i-sliders"/></svg></span><span id="settings-head-title"></span></h2>
+        <h2 class="main__title"><span class="tile"><svg class="icon icon--sm" aria-hidden="true"><use id="settings-head-icon" href="#i-sliders"/></svg></span><span id="settings-head-title"></span><span id="settings-head-tag" hidden></span></h2>
         <button class="btn btn--icon btn--ghost" type="button" id="settings-close" aria-label="Close" data-i18n-aria-label="common.close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <div class="body">
@@ -670,6 +670,9 @@
         </div>
         <div class="pv-panel" data-subp="details">
           <div class="group" data-group="details"><h3 class="group__title group__title--tool"><span class="tile"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-info"/></svg></span><span data-i18n="settings.chats.details.title">Chat details</span></h3><div class="group__rows"><div class="row"><div class="row__text"><label class="row__label" for="settings-details-refresh" data-i18n="settings.chats.details.refresh.label">Refresh chat details</label><p class="row__hint" data-i18n="settings.chats.details.refresh.hint">Less often uses fewer resources.</p></div><div class="row__ctl"><select id="settings-details-refresh"><button><selectedcontent></selectedcontent></button><option value="live" data-i18n="settings.chats.details.live">Live</option><option value="2" data-i18n="settings.chats.details.2">Every 2 s</option><option value="5" data-i18n="settings.chats.details.5">Every 5 s</option><option value="10" data-i18n="settings.chats.details.10">Every 10 s</option><option value="30" data-i18n="settings.chats.details.30">Every 30 s</option></select></div></div></div></div>
+        </div>
+        <div class="pv-panel" data-subp="frugal">
+          <div class="group" data-group="frugal"><h3 class="group__title group__title--tool"><span class="tile"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-logo"/></svg></span><span data-i18n="settings.frugal.title">Frugal</span></h3><div class="group__rows"></div></div>
         </div>
       </section>
             <section class="section" data-section="tools" aria-label="Tools" data-i18n-aria-label="settings.tools.title" hidden>
@@ -943,11 +946,6 @@
           <div class="pop-list catalog-list" aria-live="polite"></div>
         </div>
       </section>
-      <section class="section" data-section="frugal" aria-label="Frugal" data-i18n-aria-label="settings.frugal.title" hidden>
-        <p class="lead" data-i18n="settings.frugal.lead">Settings for the Frugal plugin. Changes apply across Deck and terminal chats.</p>
-        <div id="settings-frugal-state" class="empty" hidden><p role="status"></p><button class="btn" type="button" hidden data-i18n="common.retry">Retry</button></div>
-        <div id="settings-frugal-groups"></div>
-      </section>
       <section class="section" data-section="system" aria-label="System" data-i18n-aria-label="settings.system.title" hidden>
         <h2><span class="tile"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-cpu"/></svg></span><span data-i18n="settings.system.title">System</span></h2>
         <div class="pv-panel" data-subp="privacy">
@@ -978,6 +976,7 @@
           <div class="group__rows">
           <p id="perf-machine" class="spec" hidden></p>
           <div id="perf-body" class="perf" hidden>
+            <span id="perf-mode-label" class="row__label"></span>
             <div id="perf-dial" class="dial" role="radiogroup" aria-label="Mode" data-i18n-aria-label="settings.performance.mode.label" data-i18n-tip="settings.performance.hint">
               <label><input type="radio" name="perf-mode" value="light"><span data-i18n="settings.performance.light">Light</span></label>
               <label><input type="radio" name="perf-mode" value="balanced"><span data-i18n="settings.performance.balanced">Balanced</span></label>
