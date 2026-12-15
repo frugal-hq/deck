@@ -9529,9 +9529,15 @@ function makeSelect(options, value) {
   return select;
 }
 
+// A Deck locale key, or '' when the Deck has none, so the plugin's own text can take over.
+const frugalKnown = (key) => {
+  const text = t(key);
+  return text === key ? '' : text;
+};
+
 function frugalSettingRow(item) {
   const lang = currentLanguage();
-  const { label, help } = itemText(item, lang);
+  const { label, help } = itemText(item, lang, frugalKnown);
   const row = node('div', 'row');
   const text = node('div', 'row__text');
   const controlId = `frugal-setting-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -9556,7 +9562,7 @@ function frugalSettingRow(item) {
     }
     ctl.append(input);
   } else if (item.type === 'choice') {
-    const options = (item.options ?? []).map((opt) => optionEntry(opt, lang));
+    const options = (item.options ?? []).map((opt) => optionEntry(opt, lang, frugalKnown, item.key));
     const select = makeSelect(options, String(item.value ?? ''));
     select.id = controlId;
     select.onchange = () => saveFrugalSetting(item.key, item.key, select.value);
@@ -9602,7 +9608,7 @@ function frugalSettingRow(item) {
     const val = item.value && typeof item.value === 'object' ? item.value : {};
     const plans = (item.options ?? ACCOUNT_PLANS).map((opt) => {
       if (typeof opt === 'string' && ACCOUNT_PLANS.includes(opt)) return { value: opt, label: t(`settings.frugal.plan.${opt}`) };
-      return optionEntry(opt, lang);
+      return optionEntry(opt, lang, frugalKnown, item.key);
     });
     const select = makeSelect(plans, String(val.plan ?? 'auto'));
     select.setAttribute('aria-label', t('settings.frugal.account.plan', { name: label }));
@@ -9657,9 +9663,7 @@ function drawFrugalSettings() {
   const nodes = groups.map(({ group, items }) => {
     const groupEl = node('div', 'group');
     groupEl.dataset.group = `frugal-${group}`;
-    const titleKey = `settings.frugal.group.${group}`;
-    const translated = t(titleKey);
-    groupEl.append(node('h3', 'group__title', translated === titleKey ? group : translated));
+    groupEl.append(node('h3', 'group__title', frugalKnown(`settings.frugal.group.${group}`) || group));
     const rowsEl = node('div', 'group__rows');
     rowsEl.append(...items.map(frugalSettingRow));
     groupEl.append(rowsEl);

@@ -23,26 +23,40 @@ export function groupFrugalSettings(payload) {
   return [...buckets.entries()].filter(([, items]) => items.length > 0).map(([group, items]) => ({ group, items }));
 }
 
-const isSpanish = (lang) => typeof lang === 'string' && lang.toLowerCase().startsWith('es');
+const noLookup = () => '';
 
-/** Pick localized label and help text for a setting item. */
-export function itemText(item, lang) {
-  const es = isSpanish(lang);
-  const label = (es ? item.label_es : item.label_en) || item.label_en || item.label_es || item.key;
-  const help = (es ? item.help_es : item.help_en) || item.help_en || item.help_es || '';
+/** Plugin text for a language: `<field>_<lang>` exact, then its base language (`es-PE` -> `es`). */
+function pluginText(source, field, lang) {
+  if (!source || typeof lang !== 'string' || !lang) return '';
+  const tag = lang.toLowerCase();
+  for (const suffix of [tag, tag.split('-')[0]]) {
+    const exact = Object.keys(source).find((name) => name.toLowerCase() === `${field}_${suffix}`);
+    if (exact && typeof source[exact] === 'string' && source[exact]) return source[exact];
+  }
+  return '';
+}
+
+/**
+ * Pick localized label and help text for a setting item.
+ * Order: Deck locale key (`lookup`), the plugin's text for the language, the plugin's English text, then the raw key (help: empty).
+ */
+export function itemText(item, lang, lookup = noLookup) {
+  const label = lookup(`settings.frugal.item.${item.key}.label`) || pluginText(item, 'label', lang) || item.label_en || item.key;
+  const help = lookup(`settings.frugal.item.${item.key}.help`) || pluginText(item, 'help', lang) || item.help_en || '';
   return { label, help };
 }
 
-/** Extract { value, label } from a string or object choice option. */
-export function optionEntry(option, lang) {
-  if (option && typeof option === 'object') {
-    const value = String(option.value ?? '');
-    const es = isSpanish(lang);
-    const label = (es ? option.label_es : option.label_en) || option.label_en || option.label_es || value;
-    return { value, label };
-  }
-  const value = String(option ?? '');
-  return { value, label: value };
+/**
+ * Extract { value, label } from a string or object choice option.
+ * Order: Deck key for this item, Deck key for the value, the option's own text (object options), then the raw value.
+ * Only the label is translated; `value` stays the raw value that `set` sends.
+ */
+export function optionEntry(option, lang, lookup = noLookup, itemKey = '') {
+  const object = option && typeof option === 'object';
+  const value = String(object ? option.value ?? '' : option ?? '');
+  const known = (itemKey && lookup(`settings.frugal.option.${itemKey}.${value}`)) || lookup(`settings.frugal.option.${value}`);
+  const own = object ? pluginText(option, 'label', lang) || option.label_en : '';
+  return { value, label: known || own || value };
 }
 
 /** Build the `account.<id>.<field>` key for an account-type setting item. */
