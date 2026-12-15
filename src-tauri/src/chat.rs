@@ -508,6 +508,10 @@ fn launch(app: &AppHandle, id: &str, place: &str, folder: PathBuf, size: (u16, u
         command.args(["--mcp-config", &config.to_string()]);
     }
     command.args([if resume { "--resume" } else { "--session-id" }, id, "--settings", &settings.to_string()]);
+    // The Deck switches a chat's account on purpose, so resuming it on another account goes on without Claude Code's owner prompt.
+    if resume && crate::update::allows_account_switch(&claude) {
+        command.arg("--allow-account-switch");
+    }
     // A chat opened in the Deck belongs to the Deck.
     if let Err(error) = crate::index::mark_deck_session(id) {
         crate::debug_log!("chat", "{id}: could not mark Deck session: {error}");
