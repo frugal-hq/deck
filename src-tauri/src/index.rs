@@ -1530,7 +1530,9 @@ fn sidebar(index: &Value, since: Option<&str>, live: impl Fn(&str) -> bool) -> V
         if since.is_some_and(|since| s["lastAt"].as_str().is_none_or(|at| at < since)) && !open && !organized { continue; }
         let topic = early(format!("t:{}", s["topic"].as_str().unwrap_or_default()));
         let folder = early(format!("f:{}", s["cwd"].as_str().unwrap_or_default()));
-        if topic || folder || recent < SIDEBAR_LIMIT || organized || open {
+        // A chat with a topic lists with its whole group; the caps only trim chats without one.
+        let grouped = s["topic"].as_str().is_some_and(|name| !name.is_empty());
+        if topic || folder || recent < SIDEBAR_LIMIT || grouped || organized || open {
             chats.insert(s["chatId"].as_str().unwrap_or_default());
         }
         recent += 1;
@@ -2871,6 +2873,16 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_caps_spare_chats_with_a_topic() {
+        let loose = (0..SIDEBAR_LIMIT + 10).map(|i| json!({"id": format!("l{i}"), "chatId": format!("l{i}"), "lastAt": "2026-11-29"}));
+        let topic = (0..PER_GROUP + 5).map(|i| json!({"id": format!("t{i}"), "chatId": format!("t{i}"), "lastAt": "2026-11-11", "topic": "Kuraka", "cwd": "C:\\k"}));
+        let known = json!({"sessions": loose.chain(topic).collect::<Vec<_>>()});
+        let ids: Vec<String> = sidebar(&known, None, |_| false)["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(ids.iter().filter(|id| id.starts_with('t')).count(), PER_GROUP + 5, "every chat of a topic lists");
+        assert_eq!(ids.iter().filter(|id| id.starts_with('l')).count(), SIDEBAR_LIMIT, "chats without a topic stay capped");
+    }
+
+    #[test]
     fn migration_reindexes_sessions_preserving_user_tables() {
         let f = Fixture::new();
         f.short();
@@ -2920,7 +2932,7 @@ mod tests {
     fn sidebar_keeps_newest_organized_live_and_whole_chats() {
         let mut sessions: Vec<Value> = (0..530).map(|i| {
             let group = if i < 500 { "x" } else { "y" };
-            json!({"id": format!("s{i}"), "chatId": format!("s{i}"), "topic": group, "cwd": group, "pinned": false, "space": null, "tags": []})
+            json!({"id": format!("s{i}"), "chatId": format!("s{i}"), "topic": if i < 500 { json!(group) } else { Value::Null }, "cwd": group, "pinned": false, "space": null, "tags": []})
         }).collect();
         sessions[525]["pinned"] = json!(true);
         sessions[526]["tags"] = json!(["t"]);
